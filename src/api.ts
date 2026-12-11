@@ -405,6 +405,7 @@ export interface DashboardEntry {
   readonly rulesVersion: number;
   readonly phase: string;
   readonly underClause: boolean;
+  readonly claimantPaid?: boolean;
   readonly clauseReference?: string;
 }
 
@@ -427,6 +428,7 @@ export async function loadDashboard(): Promise<readonly DashboardEntry[]> {
       rulesVersion: typeof item.rulesVersion === "number" ? item.rulesVersion : 0,
       phase: typeof item.phase === "string" ? item.phase : "",
       underClause: item.underClause === true,
+      claimantPaid: typeof item.claimantPaid === "boolean" ? item.claimantPaid : undefined,
       clauseReference: typeof item.clauseReference === "string" ? item.clauseReference : undefined,
     });
   }
@@ -476,6 +478,62 @@ export async function fileDispute(input: FilingForm): Promise<FiledDispute> {
     rulesVersion: typeof item.rulesVersion === "number" ? item.rulesVersion : 0,
     phase: typeof item.phase === "string" ? item.phase : "",
   };
+}
+
+/** One started fee payment as the checkout answered: the fake intent, the fixed share in cents, and its confirm handle. */
+export interface PaymentCheckout {
+  readonly intentId: string;
+  readonly disputeId: string;
+  readonly party: string;
+  readonly amountCents: number;
+  readonly currency: string;
+  readonly status: string;
+  readonly redirectUrl: string;
+}
+
+const checkoutOf = (body: unknown): PaymentCheckout => {
+  const payment = isRecord(body) && isRecord(body.payment) ? body.payment : undefined;
+  if (
+    payment === undefined ||
+    typeof payment.intentId !== "string" ||
+    typeof payment.disputeId !== "string" ||
+    typeof payment.party !== "string" ||
+    typeof payment.amountCents !== "number" ||
+    typeof payment.currency !== "string" ||
+    typeof payment.status !== "string" ||
+    typeof payment.redirectUrl !== "string"
+  ) {
+    throw new Error("The server answered something that is not a payment checkout");
+  }
+  return {
+    intentId: payment.intentId,
+    disputeId: payment.disputeId,
+    party: payment.party,
+    amountCents: payment.amountCents,
+    currency: payment.currency,
+    status: payment.status,
+    redirectUrl: payment.redirectUrl,
+  };
+};
+
+/** Starts paying the signed-in claimant's share of this dispute's fixed fee at the local fake checkout; no charge is made anywhere yet. */
+export async function startPaymentCheckout(id: string): Promise<PaymentCheckout> {
+  return checkoutOf(await call(`/api/disputes/${id}/payments/checkout`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) }));
+}
+
+export interface PaymentConfirmation {
+  readonly state: Dispute;
+  readonly duplicate: boolean;
+}
+
+/** Confirms a test payment at the local fake checkout: the signed webhook is verified, and the payment recorded once. */
+export async function confirmFakePayment(id: string, intentId: string): Promise<PaymentConfirmation> {
+  const body = await call(`/api/disputes/${id}/payments/fake-confirm`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ intentId }),
+  });
+  return { state: stateOf(body), duplicate: isRecord(body) && body.duplicate === true };
 }
 
 /** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */
