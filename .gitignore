@@ -1,5 +1,6 @@
 # vibestack:start
 node_modules/
+.turbo/
 gen/
 .spec-cache/
 .studio/

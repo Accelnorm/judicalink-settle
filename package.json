@@ -38,7 +38,7 @@
     "alchemy": "2.0.0-beta.85",
     "playwright": "1.65.0",
     "tailwindcss": "4.3.5",
-    "typescript": "6.0.3",
+    "typescript": "^6.0.3",
     "vibelang": "0.0.13",
     "vibelang-vite": "0.0.13",
     "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.2/vibestack-0.4.2.tgz",
