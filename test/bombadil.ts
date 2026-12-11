@@ -7,7 +7,7 @@ import { extract } from "@antithesishq/bombadil/browser";
 export * from "@antithesishq/bombadil/browser/defaults";
 
 const shown = extract(({ document }) => ({
-  id: document.location.hash,
+  id: document.querySelector('[data-testid="dispute-id"]')?.textContent ?? null,
   entries: document.querySelectorAll('[data-testid="audit-log"] li').length,
   stage: document.querySelector('[data-testid="stage"]')?.textContent ?? null,
 }));

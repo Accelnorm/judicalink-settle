@@ -1,5 +1,5 @@
 // spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
 import { enabled, isClosed } from "../gen/dispute.ts";
 import { create, load, send } from "./api.ts";
@@ -33,18 +33,31 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
+  // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
+  // late, so that a slow read never shows an older state than the one the page already has.
+  const changes = useRef(0);
+  const opened = useRef(id);
   useEffect(() => {
-    if (id === undefined) return;
-    let live = true;
-    load(id).then((d) => live && setDispute(d), (e: unknown) => live && setError(String(e)));
-    return () => {
-      live = false;
-    };
+    const first = opened.current;
+    if (first === undefined) return;
+    const before = changes.current;
+    load(first).then(
+      (d) => changes.current === before && setDispute(d),
+      (e: unknown) => changes.current === before && setError(String(e)),
+    );
+  }, []);
+
+  // The address names the dispute shown, so that a reload shows it again.
+  useEffect(() => {
+    if (id !== undefined && location.hash !== `#${id}`) history.replaceState(null, "", `#${id}`);
   }, [id]);
 
   // While an event is on its way, the events are not offered and another click does nothing; New dispute stays offered.
+  const pending = useRef(false);
   const run = async (work: () => Promise<void>) => {
-    if (busy) return;
+    if (pending.current) return;
+    pending.current = true;
+    changes.current += 1;
     setBusy(true);
     setError(undefined);
     try {
@@ -52,16 +65,16 @@ export function App() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   };
 
   const open = () =>
     run(async () => {
-      const opened = await create();
-      history.replaceState(null, "", `#${opened.id}`);
-      setId(opened.id);
-      setDispute(opened.state);
+      const made = await create();
+      setId(made.id);
+      setDispute(made.state);
     });
 
   const take = (step: Step) =>
@@ -85,7 +98,7 @@ export function App() {
         <>
           <section aria-label="State">
             <p>
-              Dispute <code className="break-all">{id}</code>
+              Dispute <code className="break-all" data-testid="dispute-id">{id}</code>
             </p>
             <p>
               Stage: <strong data-testid="stage">{stage(dispute)}</strong> (phase <code data-testid="phase">{dispute.phase}</code>)
