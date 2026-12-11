@@ -42,6 +42,7 @@ export function App() {
     };
   }, [id]);
 
+  // While an event is on its way, the events are not offered and another click does nothing; New dispute stays offered.
   const run = async (work: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -73,7 +74,7 @@ export function App() {
     <main className="mx-auto flex max-w-3xl flex-col gap-6 p-6">
       <header className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold">Judicalink Settle</h1>
-        <button type="button" className="rounded border px-3 py-1" disabled={busy} onClick={() => void open()}>
+        <button type="button" className="rounded border px-3 py-1" onClick={() => void open()}>
           New dispute
         </button>
       </header>

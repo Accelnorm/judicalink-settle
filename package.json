@@ -14,7 +14,6 @@
     "test": "vitest run",
     "test:deploy": "ALCHEMY_FAST_DISTILLED=1 vitest run -c deploy/vitest.config.ts",
     "typecheck": "vibelang --noEmit -p tsconfig.json && vibelang --noEmit -p deploy/tsconfig.json",
-    "build": "vite build",
     "deploy": "ALCHEMY_FAST_DISTILLED=1 alchemy deploy --yes --no-input",
     "deploy:plan": "ALCHEMY_FAST_DISTILLED=1 alchemy plan"
   },
