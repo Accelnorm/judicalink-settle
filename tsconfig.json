@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "strict": true,
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsbuildinfo/tsconfig.tsbuildinfo",
+    "allowImportingTsExtensions": true,
+    "allowArbitraryExtensions": true,
+    "erasableSyntaxOnly": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node", "vite/client"],
+    "rootDir": ".",
+    "rootDirs": [".", ".vibe/declarations"]
+  },
+  "include": ["src", "test", "gen/*.ts", "gen/*.vibe", "vite.config.ts"],
+  "exclude": ["node_modules", "deploy", "web"],
+  "vibe": { "sidecarDir": ".vibe/declarations" }
+}
