@@ -244,7 +244,12 @@ export function App() {
         owner: doc.owner,
         tier: doc.tier,
         title: doc.title,
-        text: doc.translation ?? (doc.extraction === "extracted" ? doc.extractedText : "(text could not be extracted from this scanned or unreadable document)"),
+        text:
+          doc.extraction === "extracted"
+            ? doc.translation === undefined
+              ? doc.extractedText
+              : `${doc.extractedText} [AI translation: ${doc.translation}]`
+            : "(text could not be extracted from this scanned or unreadable document)",
       }))
     : (shownDemo?.evidence ?? []);
   const uploadsOn = uploadStatus?.uploads.uploadsOn ?? false;
@@ -325,12 +330,14 @@ export function App() {
             </label>
             <label htmlFor="upload-language">
               Document language
-              <select id="upload-language" className="ml-2 rounded border px-2 py-1" value={language} onChange={(e) => setLanguage(e.target.value)}>
-                <option value="en">English</option>
-                <option value="Spanish">Spanish</option>
-                <option value="French">French</option>
-                <option value="German">German</option>
-              </select>
+              <input
+                id="upload-language"
+                type="text"
+                placeholder="en, Spanish, Portuguese\u2026"
+                className="ml-2 rounded border px-2 py-1"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+              />
             </label>
             <label htmlFor="upload-owner">
               Uploading as

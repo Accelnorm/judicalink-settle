@@ -13,7 +13,7 @@
 //                                          encrypted in this dispute's object and deleted within 7 days
 //   GET  /api/disputes/:id/demo-upload     the switch state and this dispute's uploaded documents
 //   GET  /api/uploads/status               the upload switch state, with the notice and privilege warning
-//   POST /api/uploads/switch               the operator's switch steps, through the providers machine
+//   POST /api/uploads/switch               the operator's switch steps, through the providers machine, local only
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -210,7 +210,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private runAnswer(state: Dispute, run: StoredRun | undefined, status = 200): Response {
-    return json({ accepted: status === 200, state, run: run ?? null, config: modelConfig }, status);
+    const config =
+      run?.demoId === "upload" ? { ...modelConfig, termsConfirmed: uploadGate.status().termsConfirmed } : modelConfig;
+    return json({ accepted: status === 200, state, run: run ?? null, config, uploads: uploadGate.status() }, status);
   }
 
   private async demoRun(request: Request, action: string | undefined): Promise<Response> {
@@ -264,10 +266,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
             tier: doc.tier,
             title: doc.title,
             text:
-              doc.translation ??
-              (doc.extraction === "extracted"
-                ? doc.extractedText
-                : "(text could not be extracted from this scanned or unreadable document)"),
+              doc.extraction === "extracted"
+                ? doc.translation === undefined
+                  ? doc.extractedText
+                  : `${doc.extractedText}\n[AI translation: ${doc.translation}]`
+                : "(text could not be extracted from this scanned or unreadable document)",
           }))
         : [];
     if (run.demoId === "upload" && uploadedEvidence.length === 0) {
@@ -376,6 +379,9 @@ export default {
     }
     if (url.pathname === "/api/uploads/switch") {
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      if (url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
+        return json({ error: "the upload switch is a local operator step, not a public endpoint" }, 403);
+      }
       const by = actingAs(request.headers.get(ACTING_AS));
       if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
       let input: unknown;
