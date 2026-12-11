@@ -78,7 +78,7 @@ describe("accounts in the local-first emulator", () => {
     const signed = await signUp(store, "Claimant.User@Example.TEST", "a-long-enough-password", NOW);
     expect(signed.ok).toBe(true);
     if (!signed.ok) return;
-    expect(signed.user).toEqual({ id: signed.user.id, email: "claimant.user@example.test", emailVerified: false });
+    expect(signed.user).toEqual({ id: signed.user.id, email: "claimant.user@example.test", emailVerified: false, role: "party" });
     expect(claimantSender(signed.user)).toBeUndefined();
 
     const inbox = await devInbox(store);

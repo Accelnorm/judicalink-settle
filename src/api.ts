@@ -339,7 +339,7 @@ const accountOf = (body: unknown): AccountAnswer => {
   if (user === undefined || typeof user.id !== "string" || typeof user.email !== "string" || typeof user.emailVerified !== "boolean") {
     throw new Error("The server answered something that is not an account");
   }
-  return { user: { id: user.id, email: user.email, emailVerified: user.emailVerified } };
+  return { user: { id: user.id, email: user.email, emailVerified: user.emailVerified, role: user.role === "reviewer" ? "reviewer" : "party" } };
 };
 
 /** Creates an unverified account; its verification link waits in the local dev inbox. */
@@ -723,6 +723,13 @@ export async function submitOneSubmission(id: string, input: SubmissionForm): Pr
 }
 
 /** One step of a live run, as the Worker keeps it between requests: which step runs next and what has come back so far. */
+/** The review gate's status and label as a party may see them: no queue internals, no sample draw beyond the recorded outcome in the state. */
+export interface ReviewStatusView {
+  readonly status: "in-progress" | "not-required" | "awaiting-review" | "approved" | "delivered-reviewed" | "delivered-unreviewed" | "held-for-reviewer" | "sent-back";
+  readonly label: string | null;
+  readonly sampleDrawn: boolean;
+}
+
 export interface LiveRun {
   readonly stage:
     | "claimant-merits"
@@ -733,6 +740,7 @@ export interface LiveRun {
     | "done"
     | "awaiting-review"
     | "held-for-reviewer";
+  readonly review?: ReviewStatusView;
   readonly claimantCase?: AdvocateOutput;
   readonly respondentCase?: AdvocateOutput;
   readonly neutral?: NeutralOutput;
@@ -790,8 +798,17 @@ const liveRunOf = (body: unknown): LiveRun => {
   ) {
     throw new Error("The server answered something that is not a live run");
   }
+  const reviewRaw = isRecord(body) && isRecord(body.review) ? body.review : undefined;
   return {
     stage: raw.stage as LiveRun["stage"],
+    review:
+      reviewRaw !== undefined && typeof reviewRaw.status === "string"
+        ? {
+            status: reviewRaw.status as ReviewStatusView["status"],
+            label: typeof reviewRaw.label === "string" ? reviewRaw.label : null,
+            sampleDrawn: reviewRaw.sampleDrawn === true,
+          }
+        : undefined,
     claimantCase,
     respondentCase,
     neutral,
@@ -870,6 +887,7 @@ const proposalContentOf = (value: unknown): ProposalContent | undefined => {
     limitsSignal: value.limitsSignal,
     respondentAbsent: value.respondentAbsent === true,
     demoStamp: value.demoStamp === true,
+    reviewLabel: typeof value.reviewLabel === "string" ? value.reviewLabel : "not reviewed by a person",
   };
 };
 
@@ -883,6 +901,119 @@ export async function loadProposal(id: string): Promise<ProposalView> {
     throw new Error("The server answered something that is not a proposal");
   }
   return { proposal, proposalBytes: body.proposalBytes, hash: body.hash, version: typeof body.version === "number" ? body.version : proposal.version };
+}
+
+/** One proposal waiting in the reviewer queue, as the reviewer sees it. */
+export interface ReviewQueueEntryView {
+  readonly disputeId: string;
+  readonly version: number;
+  readonly amount: number;
+  readonly phase: string;
+  readonly reason: string;
+  readonly heldForReviewer: boolean;
+  readonly neutral: number;
+  readonly sampleDrawn: boolean;
+  readonly sampled: boolean;
+  readonly flagged: boolean;
+}
+
+const queueEntryOf = (value: unknown): ReviewQueueEntryView | undefined => {
+  if (!isRecord(value) || typeof value.disputeId !== "string") return undefined;
+  return {
+    disputeId: value.disputeId,
+    version: typeof value.version === "number" ? value.version : 0,
+    amount: typeof value.amount === "number" ? value.amount : 0,
+    phase: typeof value.phase === "string" ? value.phase : "",
+    reason: typeof value.reason === "string" ? value.reason : "",
+    heldForReviewer: value.heldForReviewer === true,
+    neutral: typeof value.neutral === "number" ? value.neutral : -1,
+    sampleDrawn: value.sampleDrawn === true,
+    sampled: value.sampled === true,
+    flagged: value.flagged === true,
+  };
+};
+
+/** The proposals awaiting a reviewer, for the signed-in dev reviewer only; a party or stranger is refused. */
+export async function loadReviewQueue(): Promise<readonly ReviewQueueEntryView[]> {
+  const body = await call("/api/review-queue");
+  const raw = isRecord(body) && Array.isArray(body.queue) ? body.queue.map(queueEntryOf) : undefined;
+  if (raw === undefined || raw.some((entry) => entry === undefined)) throw new Error("The server answered something that is not a review queue");
+  return raw as ReviewQueueEntryView[];
+}
+
+/** One queued proposal in full for the reviewer: the AI original (bytes preserved), any edit, and the recorded sample outcome. */
+export interface ReviewDetailView {
+  readonly entry: ReviewQueueEntryView | null;
+  readonly state: Dispute;
+  readonly original: ProposalContent | null;
+  readonly originalBytes: string | null;
+  readonly originalHash: string | null;
+  readonly editedBytes: string | null;
+  readonly heldCandidateDealTerms: string | null;
+  readonly sampleDrawn: boolean;
+  readonly sampled: boolean;
+  readonly assignedReviewerEmail: string | null;
+}
+
+export interface ReviewActionResult {
+  readonly state: Dispute;
+  readonly review: ReviewStatusView | undefined;
+}
+
+const reviewActionOf = (body: unknown): ReviewActionResult => {
+  const raw = isRecord(body) && isRecord(body.review) ? body.review : undefined;
+  return {
+    state: stateOf(body),
+    review:
+      raw !== undefined && typeof raw.status === "string"
+        ? { status: raw.status as ReviewStatusView["status"], label: typeof raw.label === "string" ? raw.label : null, sampleDrawn: raw.sampleDrawn === true }
+        : undefined,
+  };
+};
+
+/** The full review detail for this dispute, for the signed-in dev reviewer only. */
+export async function loadReviewDetail(id: string): Promise<ReviewDetailView> {
+  const body = await call(`/api/disputes/${id}/review`);
+  if (!isRecord(body)) throw new Error("The server answered something that is not a review detail");
+  return {
+    entry: queueEntryOf(body.entry) ?? null,
+    state: stateOf(body),
+    original: body.original === null || body.original === undefined ? null : (proposalContentOf(body.original) ?? null),
+    originalBytes: typeof body.originalBytes === "string" ? body.originalBytes : null,
+    originalHash: typeof body.originalHash === "string" ? body.originalHash : null,
+    editedBytes: typeof body.editedBytes === "string" ? body.editedBytes : null,
+    heldCandidateDealTerms: typeof body.heldCandidateDealTerms === "string" ? body.heldCandidateDealTerms : null,
+    sampleDrawn: body.sampleDrawn === true,
+    sampled: body.sampled === true,
+    assignedReviewerEmail: typeof body.assignedReviewerEmail === "string" ? body.assignedReviewerEmail : null,
+  };
+}
+
+/** Assigns the local dev neutral to this dispute (the seam ticket 11 replaces), as the signed-in dev reviewer. */
+export async function assignReviewNeutral(id: string): Promise<ReviewActionResult> {
+  return reviewActionOf(await call(`/api/disputes/${id}/review/assign`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** Approves this queued proposal, with the reviewer's edits when given, as the signed-in dev reviewer. */
+export async function approveReview(id: string, edit: { readonly editedDealTerms?: string; readonly editedReasoning?: string }): Promise<ReviewActionResult> {
+  return reviewActionOf(
+    await call(`/api/disputes/${id}/review/approve`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(edit) }),
+  );
+}
+
+/** Sends this queued proposal back to the run, as the signed-in dev reviewer; the proposal is not delivered. */
+export async function sendBackReview(id: string): Promise<ReviewActionResult> {
+  return reviewActionOf(await call(`/api/disputes/${id}/review/send-back`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** Flags this dispute into human review, as the signed-in party. */
+export async function flagForReview(id: string): Promise<ReviewActionResult> {
+  return reviewActionOf(await call(`/api/disputes/${id}/review/flag`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** Asks to turn review off, as the signed-in party; it takes effect only when both parties have asked (or the clause did). */
+export async function askReviewOff(id: string): Promise<ReviewActionResult> {
+  return reviewActionOf(await call(`/api/disputes/${id}/review/ask-off`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
 }
 
 /** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */

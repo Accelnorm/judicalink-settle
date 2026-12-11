@@ -18,11 +18,12 @@ export function actingAs(header: string | null): Sender<Actor> | undefined {
   return by === undefined ? undefined : authenticated(by)
 }
 
-/** The signed-in user as the filing paths see it: never a password, salt, or token. */
+/** The signed-in user as the filing paths see it: never a password, salt, or token. A reviewer is a local dev role only (ticket 11 assigns neutrals from the roster). */
 export interface SessionUser {
   readonly id: string
   readonly email: string
   readonly emailVerified: boolean
+  readonly role: "party" | "reviewer"
 }
 
 /** One entry of the local dev inbox: the verification link a real provider would email, shown only on localhost. */
@@ -47,6 +48,7 @@ interface UserRecord {
   readonly passwordHash: string
   readonly iterations: number
   emailVerified: boolean
+  role?: "party" | "reviewer"
   verifyTokenHash?: string
   verifyExpiresAtMs?: number
 }
@@ -118,7 +120,18 @@ async function userByEmail(store: StorageAdapter, email: string): Promise<UserRe
   return raw === undefined ? undefined : (JSON.parse(raw) as UserRecord)
 }
 
-const publicUser = (record: UserRecord): SessionUser => ({ id: record.id, email: record.email, emailVerified: record.emailVerified })
+const publicUser = (record: UserRecord): SessionUser => ({ id: record.id, email: record.email, emailVerified: record.emailVerified, role: record.role ?? "party" })
+
+/** Promotes a local account to the dev reviewer role (the seam ticket 11 replaces with roster assignment), or undefined when no such account exists. */
+export async function makeLocalReviewer(store: StorageAdapter, rawEmail: unknown): Promise<SessionUser | undefined> {
+  const email = normalizeEmail(rawEmail)
+  if (email === undefined) return undefined
+  const record = await userByEmail(store, email)
+  if (record === undefined) return undefined
+  const promoted: UserRecord = { ...record, role: "reviewer" }
+  await store.put(userKey(email), JSON.stringify(promoted))
+  return publicUser(promoted)
+}
 
 /** Creates an unverified account: the password is PBKDF2-hashed with a fresh salt, and a verification token is left in the dev inbox. */
 export async function signUp(store: StorageAdapter, rawEmail: unknown, password: unknown, nowMs: number): Promise<AuthResult> {
