@@ -159,6 +159,32 @@ export interface ProposalContent {
   readonly limitsSignal: Signal;
   readonly respondentAbsent: boolean;
   readonly demoStamp: boolean;
+  readonly reviewLabel: string;
+}
+
+// spec/dispute.md, "Every delivered proposal says whether a person reviewed it"
+/** The review label inside the canonical bytes: "Reviewed by [neutral]" once a reviewer approved, else "not reviewed by a person". */
+export function reviewLabelFor(reviewedByPerson: boolean, neutralName?: string): string {
+  return reviewedByPerson ? `Reviewed by ${neutralName !== undefined && neutralName !== "" ? neutralName : "a person"}` : "not reviewed by a person";
+}
+
+/** The same proposal under its final review label, for the bytes delivered after a reviewer approves. */
+export function withReviewLabel(content: ProposalContent, reviewLabel: string): ProposalContent {
+  return { ...content, reviewLabel };
+}
+
+/** A reviewer's edited proposal: deal terms and reasoning may change, the merits figures and cited evidence never do. */
+export function withReviewEdit(
+  content: ProposalContent,
+  edit: { readonly dealTerms?: string; readonly reasoning?: string },
+  reviewLabel: string,
+): ProposalContent {
+  return {
+    ...content,
+    dealTerms: edit.dealTerms !== undefined && edit.dealTerms !== "" ? edit.dealTerms : content.dealTerms,
+    merits: edit.reasoning !== undefined && edit.reasoning !== "" ? { ...content.merits, reasoning: edit.reasoning } : content.merits,
+    reviewLabel,
+  };
 }
 
 /** Builds the canonical proposal content once, from the fixed merits output, the final deal terms and the computed signal. */
@@ -169,6 +195,7 @@ export function buildProposalContent(args: {
   readonly citations: readonly CitationCheck[];
   readonly limitsSignal: Signal;
   readonly respondentAbsent: boolean;
+  readonly reviewLabel?: string;
 }): ProposalContent {
   const seen = new Set<string>();
   const citations: CanonicalCitation[] = [];
@@ -194,6 +221,7 @@ export function buildProposalContent(args: {
     limitsSignal: args.limitsSignal,
     respondentAbsent: args.respondentAbsent,
     demoStamp: false,
+    reviewLabel: args.reviewLabel ?? reviewLabelFor(false),
   };
 }
 
@@ -223,6 +251,7 @@ export interface DealResolution {
   readonly dealText: string | null;
   readonly citations: readonly string[];
   readonly regenerated: boolean;
+  readonly heldText?: string;
 }
 
 /**
@@ -258,7 +287,7 @@ export async function resolveDealTerms(args: {
   });
   const secondCheck = leakCheck([...shared, second.text], args.confidentialTexts, args.sharedRecordTexts);
   if (secondCheck.flagged) {
-    return { status: "held-for-reviewer", dealText: null, citations: [], regenerated: true };
+    return { status: "held-for-reviewer", dealText: null, citations: [], regenerated: true, heldText: second.text };
   }
   return { status: "regenerated-passed", dealText: second.text, citations: second.citations, regenerated: true };
 }

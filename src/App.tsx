@@ -23,8 +23,15 @@ import {
   loadLiveRun,
   loadProposal,
   loadSubmissions,
+  approveReview,
+  askReviewOff,
+  assignReviewNeutral,
+  flagForReview,
+  loadReviewDetail,
+  loadReviewQueue,
   respondentStep,
   send,
+  sendBackReview,
   submitOneSubmission,
   serveRespondentNotice,
   startLiveRun,
@@ -40,6 +47,8 @@ import {
   type DemoRun,
   type LiveRun,
   type ProposalView,
+  type ReviewDetailView,
+  type ReviewQueueEntryView,
   type PaymentCheckout,
   type RespondentNotice,
   type DevInboxEntry,
@@ -176,6 +185,11 @@ export function App() {
   const [liveRun, setLiveRun] = useState<LiveRun>();
   const [liveProposal, setLiveProposal] = useState<ProposalView>();
   const [liveMessage, setLiveMessage] = useState<string>();
+  const [reviewQueue, setReviewQueue] = useState<readonly ReviewQueueEntryView[]>([]);
+  const [reviewDetail, setReviewDetail] = useState<ReviewDetailView>();
+  const [reviewEditDealTerms, setReviewEditDealTerms] = useState("");
+  const [reviewEditReasoning, setReviewEditReasoning] = useState("");
+  const [reviewMessage, setReviewMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -304,6 +318,33 @@ export function App() {
         setLiveRun(undefined);
         setLiveProposal(undefined);
       }
+    }
+    try {
+      setReviewQueue(await loadReviewQueue());
+    } catch {
+      setReviewQueue([]);
+    }
+  };
+
+  const refreshReview = async () => {
+    if (id !== undefined) {
+      try {
+        setDispute(await load(id));
+      } catch {
+        // The action's own answer already carried the state; a reload failure changes nothing here.
+      }
+      try {
+        setLiveRun(await loadLiveRun(id));
+        setLiveProposal(await loadProposal(id));
+      } catch {
+        setLiveRun(undefined);
+        setLiveProposal(undefined);
+      }
+    }
+    try {
+      setReviewQueue(await loadReviewQueue());
+    } catch {
+      setReviewQueue([]);
     }
   };
 
@@ -436,6 +477,82 @@ export function App() {
         setLiveProposal(undefined);
       }
       await refreshDashboard();
+    });
+
+  const doFlagForReview = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await flagForReview(id);
+      changes.current += 1;
+      setDispute(answer.state);
+      setLiveMessage("Flagged by you into human review: no proposal is delivered until a reviewer approves it.");
+      await refreshReview();
+    });
+
+  const doAskReviewOff = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await askReviewOff(id);
+      changes.current += 1;
+      setDispute(answer.state);
+      setLiveMessage(
+        answer.state.reviewOffAsks.includes("Claimant") && answer.state.reviewOffAsks.includes("Respondent")
+          ? "Both parties have now asked to turn review off, so this proposal may be delivered without review and labelled accordingly."
+          : "Your ask to turn review off is recorded. Review stays on until both parties have asked or the clause turned it off: neither party can do it alone.",
+      );
+      await refreshReview();
+    });
+
+  const doLoadReview = () =>
+    run(async () => {
+      setReviewQueue(await loadReviewQueue());
+      if (id !== undefined) {
+        const detail = await loadReviewDetail(id);
+        setReviewDetail(detail);
+        setReviewEditDealTerms("");
+        setReviewEditReasoning("");
+      }
+    });
+
+  const doAssignReviewNeutral = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await assignReviewNeutral(id);
+      changes.current += 1;
+      setDispute(answer.state);
+      setReviewMessage("The local dev neutral is assigned to this dispute. Roster selection and conflict checks replace this dev step (ticket 11).");
+      setReviewDetail(await loadReviewDetail(id));
+      await refreshReview();
+    });
+
+  const doApproveReview = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const edit = {
+        ...(reviewEditDealTerms.trim() !== "" ? { editedDealTerms: reviewEditDealTerms } : {}),
+        ...(reviewEditReasoning.trim() !== "" ? { editedReasoning: reviewEditReasoning } : {}),
+      };
+      const answer = await approveReview(id, edit);
+      changes.current += 1;
+      setDispute(answer.state);
+      setReviewMessage(
+        edit.editedDealTerms !== undefined || edit.editedReasoning !== undefined
+          ? "Approved with your edits, recorded beside the AI original in the audit record. The edited version is the one delivered, labelled reviewed by you."
+          : "Approved without edits. The run's next delivery step now delivers it, labelled reviewed by you.",
+      );
+      setReviewDetail(await loadReviewDetail(id));
+      await refreshReview();
+    });
+
+  const doSendBackReview = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await sendBackReview(id);
+      changes.current += 1;
+      setDispute(answer.state);
+      setReviewMessage("Sent back: the proposal was not delivered and the dispute has returned to the run, where the next draft is a new version.");
+      setReviewDetail(await loadReviewDetail(id));
+      await refreshReview();
     });
 
   const doStartPayment = () =>
@@ -593,7 +710,7 @@ export function App() {
         : `Uploads are off for ${uploadStatus.uploads.provider} (data terms confirmed: ${uploadStatus.uploads.termsConfirmed ? "yes" : "no"}; US-only processing: ${uploadStatus.uploads.usOnly ? "yes" : "no"}). Uploads are refused and nothing is stored until the operator switches them on.`;
   const isFiledReal = id !== undefined && dashboard.some((entry) => entry.id === id);
   const myRole = dashboard.find((entry) => entry.id === id)?.role;
-  const gatedForFiled = ["pay", "acknowledge", "join", "recordService", "serve"];
+  const gatedForFiled = ["pay", "acknowledge", "join", "recordService", "serve", "deliver"];
   const shownSteps = (dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps).filter(
     (step) => !isFiledReal || !gatedForFiled.includes(step.event.type),
   );
@@ -1189,6 +1306,36 @@ export function App() {
                   )}
               </div>
               {liveMessage !== undefined && <p role="status" data-testid="live-result">{liveMessage}</p>}
+              <p data-testid="review-status">
+                Human review:{" "}
+                {liveRun?.review?.status === "awaiting-review"
+                  ? "this proposal is waiting for a reviewer and will not be delivered until they approve it."
+                  : liveRun?.review?.status === "held-for-reviewer"
+                    ? "this candidate is held for a human reviewer and has not been delivered."
+                    : liveRun?.review?.status === "approved"
+                      ? "a reviewer has approved this proposal; the run's delivery step delivers it next."
+                      : liveRun?.review?.label !== null && liveRun?.review?.label !== undefined
+                        ? `${liveRun.review.label}.`
+                        : "no proposal is waiting for review on this dispute."}
+              </p>
+              {!dispute.demo && dispute.phase !== "Delivered" && !isClosed(dispute.phase) && (
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.flagged} onClick={() => void doFlagForReview()}>
+                    Flag this case for human review
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded border px-3 py-1 disabled:opacity-40"
+                    disabled={busy || dispute.reviewOffAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
+                    onClick={() => void doAskReviewOff()}
+                  >
+                    Ask to turn review off (needs both parties)
+                  </button>
+                </div>
+              )}
+              {dispute.reviewOffAsks.length > 0 && (
+                <p data-testid="review-off-asks">Turn review off asks recorded from: {dispute.reviewOffAsks.join(", ")}. It takes both parties or the clause; neither party can do it alone.</p>
+              )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">
                   Held for a human reviewer (visible here as a flag only, with no tier 2 text or passage): no proposal was
@@ -1223,6 +1370,9 @@ export function App() {
                     <code data-testid="proposal-hash">{liveProposal.hash}</code>
                   </p>
                   {liveProposal.proposal.respondentAbsent && <p>Respondent did not participate: this proposal is labelled accordingly and binds nobody while they are absent.</p>}
+                  <p data-testid="review-label">
+                    Review label: <strong>{liveProposal.proposal.reviewLabel}</strong> — this label is inside the canonical proposal bytes, so both parties receive the same one.
+                  </p>
                   <p>
                     Merits number: <strong data-testid="live-merits">{money(liveProposal.proposal.merits.number)}</strong>
                   </p>
@@ -1298,6 +1448,87 @@ export function App() {
                   </p>
                 </article>
               )}
+            </section>
+          )}
+          {signedIn?.role === "reviewer" && (
+            <section aria-label="Reviewer queue" className="flex flex-col gap-3">
+              <h2 className="text-lg font-semibold">Human review queue (local dev reviewer)</h2>
+              <p>
+                Proposals that need review wait here — $50k and over unless both parties or the clause turned review off, a
+                sampled or flagged case below $50k, an escalated cross-check, or a leak-held candidate — and none is
+                delivered until you approve it. Approve, edit, or send it back. This local dev reviewer role and the
+                one-step neutral assignment below are the seam the roster replaces (ticket 11); parties never see this queue.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadReview()}>
+                  Load the review queue and this dispute&apos;s detail
+                </button>
+              </div>
+              {reviewQueue.length === 0 ? (
+                <p data-testid="review-queue-empty">No proposals are waiting for review.</p>
+              ) : (
+                <ul className="list-disc pl-6" data-testid="review-queue">
+                  {reviewQueue.map((entry) => (
+                    <li key={entry.disputeId}>
+                      Dispute <code>{entry.disputeId}</code> — proposal version {entry.version}, ${entry.amount.toLocaleString("en-US")}, {entry.reason}
+                      {entry.heldForReviewer ? " (leak-held, no draft yet)" : ""}, phase {entry.phase}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {reviewDetail !== undefined && (
+                <article data-testid="review-detail" className="flex flex-col gap-2 rounded border p-3">
+                  <h3 className="font-semibold">This dispute&apos;s queued proposal</h3>
+                  {reviewDetail.entry === null ? (
+                    <p>Nothing on this dispute is waiting for review right now.</p>
+                  ) : (
+                    <p>
+                      Waiting because: {reviewDetail.entry.reason}; version {reviewDetail.entry.version}
+                      {reviewDetail.sampleDrawn ? `; sample drawn: ${reviewDetail.sampled ? "sampled for review" : "not sampled"}` : ""}.
+                    </p>
+                  )}
+                  {reviewDetail.original !== null && (
+                    <>
+                      <div>
+                        <h4 className="font-semibold">The AI original (preserved in the audit record)</h4>
+                        <p className="whitespace-pre-wrap" data-testid="review-original-deal-terms">
+                          {reviewDetail.original.dealTerms}
+                        </p>
+                        <p>Original bytes hash: <code>{reviewDetail.originalHash}</code></p>
+                      </div>
+                      <label htmlFor="review-edit-deal-terms">
+                        Edited deal terms (optional; blank keeps the original)
+                        <textarea id="review-edit-deal-terms" rows={3} className="ml-2 block w-full rounded border px-2 py-1" value={reviewEditDealTerms} onChange={(e) => setReviewEditDealTerms(e.target.value)} />
+                      </label>
+                      <label htmlFor="review-edit-reasoning">
+                        Edited reasoning (optional; blank keeps the original)
+                        <textarea id="review-edit-reasoning" rows={3} className="ml-2 block w-full rounded border px-2 py-1" value={reviewEditReasoning} onChange={(e) => setReviewEditReasoning(e.target.value)} />
+                      </label>
+                      <p className="text-sm">An edit is recorded beside the AI original, is leak-checked again before it can be approved, and cannot change the merits number or the cited evidence. The edited version is the one delivered.</p>
+                    </>
+                  )}
+                  {reviewDetail.heldCandidateDealTerms !== null && reviewDetail.original === null && (
+                    <p className="whitespace-pre-wrap" data-testid="review-held-candidate">
+                      Leak-held candidate (reviewer only): {reviewDetail.heldCandidateDealTerms}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {dispute.neutral < 0 && (
+                      <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAssignReviewNeutral()}>
+                        Assign the local dev neutral (ticket 11 replaces this)
+                      </button>
+                    )}
+                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
+                      Approve{reviewEditDealTerms.trim() !== "" || reviewEditReasoning.trim() !== "" ? " with my edits" : ""}
+                    </button>
+                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doSendBackReview()}>
+                      Send back to the run
+                    </button>
+                  </div>
+                  {reviewDetail.assignedReviewerEmail !== null && <p>Assigned reviewer (dev): {reviewDetail.assignedReviewerEmail}</p>}
+                </article>
+              )}
+              {reviewMessage !== undefined && <p role="status" data-testid="review-result">{reviewMessage}</p>}
             </section>
           )}
           {(dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined && (

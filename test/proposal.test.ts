@@ -208,7 +208,11 @@ describe("live Mode B proposal", () => {
       confidentialTexts: [CLAIMANT_T2_TEXT],
       sharedRecordTexts: [SHARED_TEXT],
     });
-    expect(held).toEqual({ status: "held-for-reviewer", dealText: null, citations: [], regenerated: true });
+    expect(held.status).toBe("held-for-reviewer");
+    expect(held.dealText).toBeNull();
+    expect(held.citations).toEqual([]);
+    expect(held.regenerated).toBe(true);
+    expect(held.heldText).toContain(CLAIMANT_T2_TEXT);
   });
 
   // spec/dispute.md, "Deal terms can't change the merits number"; spec/submissions.md, "Story: Submit material in three tiers"
@@ -308,6 +312,7 @@ describe("live Mode B proposal", () => {
         number: first.merits.number,
       },
       version: first.version,
+      reviewLabel: first.reviewLabel,
     };
     const firstBytes = canonicalProposalBytes(first);
     expect(canonicalProposalBytes(second)).toBe(firstBytes);

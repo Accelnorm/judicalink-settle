@@ -1134,6 +1134,7 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
       evidence?: number[];
       citations?: { citation?: string; result?: string; shown?: string }[];
       limitsSignal?: string;
+      reviewLabel?: string;
     } | null;
     proposalBytes?: string | null;
     hash?: string | null;
@@ -1303,13 +1304,19 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   expect(awaiting.body.run?.stage).toBe("awaiting-review");
   expect(awaiting.body.state?.phase).toBe("Proposed");
   expect(awaiting.body.state?.log.some((entry) => entry.tag === "DeliveredEntry")).toBe(false);
-  expect((yield* send(base, main.id, "Platform", { type: "assignNeutral", neutral: 1 })).status).toBe(200);
-  expect((yield* send(base, main.id, "Neutral", { type: "approve", edited: false })).status).toBe(200);
+  const reviewerCookie = yield* signInVerified("t09-reviewer@example.test");
+  expect((yield* post("/api/dev-reviewer", { email: "t09-reviewer@example.test" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${main.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${main.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
   const delivered = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.respondentCookie);
   expect(delivered.body.run?.stage).toBe("done");
   expect(delivered.body.state?.phase).toBe("Delivered");
   expect(delivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
-  expect((yield* proposalFor(main.respondentCookie)).body.proposalBytes).toBe(claimantProposal.body.proposalBytes);
+  const deliveredBytes = (yield* proposalFor(main.respondentCookie)).body.proposalBytes;
+  expect((yield* proposalFor(main.claimantCookie)).body.proposalBytes).toBe(deliveredBytes);
+  expect(deliveredBytes).toContain(`"reviewLabel":"Reviewed by t09-reviewer@example.test"`);
+  expect(deliveredBytes).not.toBe(claimantProposal.body.proposalBytes);
+  expect(claimantProposal.body.proposal?.reviewLabel).toBe("not reviewed by a person");
   const respondentRunView = yield* callL(`${base}/api/disputes/${main.id}/live-run`, { headers: { cookie: main.respondentCookie } });
   expect(respondentRunView.raw).not.toContain(claimantT2);
   const claimantRunView = yield* callL(`${base}/api/disputes/${main.id}/live-run`, { headers: { cookie: main.claimantCookie } });
@@ -1334,9 +1341,23 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   expect(cleanProposal.body.proposal?.limitsSignal).toBe("NotWithinBothLimits");
   expect(cleanProposal.body.proposal?.merits?.number).toBe(10700);
   const cleanDelivered = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
-  expect(cleanDelivered.body.run?.stage).toBe("done");
-  expect(cleanDelivered.body.state?.phase).toBe("Delivered");
-  expect(cleanDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
+  if (cleanDelivered.body.run?.stage === "awaiting-review") {
+    expect(cleanDelivered.body.state?.phase).toBe("Proposed");
+    expect(cleanDelivered.body.state?.sampled).toBe(true);
+    expect((yield* post(`/api/disputes/${clean.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+    expect((yield* post(`/api/disputes/${clean.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+    const sampledDelivered = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
+    expect(sampledDelivered.body.run?.stage).toBe("done");
+    expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
+    expect((yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.claimantCookie } })).body.proposalBytes).toContain(
+      `"reviewLabel":"Reviewed by t09-reviewer@example.test"`,
+    );
+  } else {
+    expect(cleanDelivered.body.run?.stage).toBe("done");
+    expect(cleanDelivered.body.state?.phase).toBe("Delivered");
+    expect(cleanDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
+    expect(cleanProposal.body.proposal?.reviewLabel).toBe("not reviewed by a person");
+  }
 
   const unpaidClaimant = yield* signInVerified("t09c-claimant@example.test");
   const unpaidFiled = yield* post(
@@ -1364,4 +1385,261 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   expect(unpaidState.body.state?.round).toBe(0);
   expect(unpaidState.body.state?.paid).toEqual([]);
   expect((yield* post(`/api/disputes/${unpaidId}/live-run/start`, {})).status).toBe(401);
+}));
+
+// spec/dispute.md, "Story: Human review before delivery"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"; spec/dispute.md, "Turning review off takes both parties or the clause"; spec/dispute.md, "Every delivered proposal says whether a person reviewed it"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"
+test("the human review gate queues, edits, sends back and labels proposals, and refuses delivery until approval", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type Body = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    run?: { stage?: string; proposalHash?: string; proposalVersion?: number } | null;
+    review?: { status?: string; label?: string | null; sampleDrawn?: boolean };
+    entry?: { disputeId?: string; reason?: string; heldForReviewer?: boolean; version?: number } | null;
+    queue?: { disputeId?: string; reason?: string; heldForReviewer?: boolean }[];
+    original?: { dealTerms?: string } | null;
+    originalBytes?: string | null;
+    originalHash?: string | null;
+    editedBytes?: string | null;
+    heldCandidateDealTerms?: string | null;
+    sampleDrawn?: boolean;
+    sampled?: boolean;
+    proposal?: { dealTerms?: string; reviewLabel?: string; merits?: { number?: number } } | null;
+    proposalBytes?: string | null;
+    hash?: string | null;
+    payment?: { intentId?: string };
+    user?: { email?: string; emailVerified?: boolean; role?: string };
+    inbox?: { email?: string; token?: string }[];
+  };
+  const callL = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      return { status: response.status, raw, body: JSON.parse(raw) as Body };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string) =>
+    callL(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callL(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const session = yield* Effect.promise(async () => {
+        const response = await fetch(`${base}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        return cookieOf(response.headers).split(";")[0] ?? "";
+      });
+      return session;
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const fileAndJoin = (prefix: string, amount: number) =>
+    Effect.gen(function* () {
+      const claimantCookie = yield* signInVerified(`${prefix}-claimant@example.test`);
+      const respondentCookie = yield* signInVerified(`${prefix}-respondent@example.test`);
+      const filed = yield* post(
+        "/api/filings",
+        {
+          kind: "Saas",
+          respondentName: "Example Respondent Ltd",
+          respondentEmail: `${prefix}-respondent@example.test`,
+          claimantInUs: true,
+          respondentInUs: true,
+          amount,
+          underClause: true,
+          clauseReference: "Section 9",
+          contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+          noticeAcknowledged: true,
+        },
+        claimantCookie,
+      );
+      expect(filed.status).toBe(201);
+      const id = filed.body.id ?? "";
+      yield* payShare(id, claimantCookie);
+      expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+      yield* payShare(id, respondentCookie);
+      expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).status).toBe(200);
+      return { id, claimantCookie, respondentCookie };
+    });
+  const submitShared = (id: string, claimantCookie: string, respondentCookie: string, claimantTier2: string, respondentTier2: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Agreement", text: "Shared agreement text for the review gate test.", privilegeWarningSeen: true }, claimantCookie)).status).toBe(201);
+      expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "argument", text: "Shared respondent argument for the review gate test.", privilegeWarningSeen: true }, respondentCookie)).status).toBe(201);
+      expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier2Confidential", kind: "argument", text: claimantTier2, privilegeWarningSeen: true }, claimantCookie)).status).toBe(201);
+      expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier2Confidential", kind: "argument", text: respondentTier2, privilegeWarningSeen: true }, respondentCookie)).status).toBe(201);
+    });
+  const runToDelivery = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${id}/live-run/start`, {}, cookie)).status).toBe(200);
+      yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
+      yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
+      yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
+      return yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
+    });
+  const proposalFor = (id: string, cookie: string) => callL(`${base}/api/disputes/${id}/proposal`, { headers: { cookie } });
+
+  const reviewerEmail = "t10-reviewer@example.test";
+  const reviewerCookie = yield* signInVerified(reviewerEmail);
+  expect((yield* post("/api/dev-reviewer", { email: reviewerEmail })).status).toBe(200);
+  const strangerCookie = yield* signInVerified("t10-stranger@example.test");
+
+  const big = yield* fileAndJoin("t10a", 60000);
+  yield* submitShared(big.id, big.claimantCookie, big.respondentCookie, "Cash tight.", "Terms flexible.");
+  const bigDeal = yield* runToDelivery(big.id, big.claimantCookie);
+  expect(bigDeal.body.run?.stage).toBe("delivery");
+  expect(bigDeal.body.state?.phase).toBe("Proposed");
+  const bigAwaiting = yield* post(`/api/disputes/${big.id}/live-run/step`, {}, big.claimantCookie);
+  expect(bigAwaiting.body.run?.stage).toBe("awaiting-review");
+  expect(bigAwaiting.body.state?.phase).toBe("Proposed");
+  expect(bigAwaiting.body.state?.log.some((entry) => entry.tag === "DeliveredEntry")).toBe(false);
+  const bigAwaiting2 = yield* post(`/api/disputes/${big.id}/live-run/step`, {}, big.respondentCookie);
+  expect(bigAwaiting2.body.run?.stage).toBe("awaiting-review");
+  expect(bigAwaiting2.body.state?.phase).toBe("Proposed");
+
+  expect((yield* callL(`${base}/api/review-queue`, { headers: { cookie: big.claimantCookie } })).status).toBe(403);
+  expect((yield* callL(`${base}/api/review-queue`, { headers: { cookie: strangerCookie } })).status).toBe(403);
+  expect((yield* callL(`${base}/api/review-queue`)).status).toBe(401);
+  const queue = yield* callL(`${base}/api/review-queue`, { headers: { cookie: reviewerCookie } });
+  expect(queue.status).toBe(200);
+  expect(queue.body.queue?.some((entry) => entry.disputeId === big.id && entry.reason === "amount is $50k or more")).toBe(true);
+  expect((yield* callL(`${base}/api/disputes/${big.id}/review`, { headers: { cookie: big.claimantCookie } })).status).toBe(403);
+  expect((yield* callL(`${base}/api/disputes/${big.id}/review`, { headers: { cookie: strangerCookie } })).status).toBe(403);
+  const detail = yield* callL(`${base}/api/disputes/${big.id}/review`, { headers: { cookie: reviewerCookie } });
+  expect(detail.status).toBe(200);
+  expect(detail.body.entry?.disputeId).toBe(big.id);
+  expect(detail.body.sampleDrawn).toBe(false);
+  expect(typeof detail.body.originalBytes).toBe("string");
+  expect(detail.body.original?.dealTerms).toContain("payable in three monthly instalments");
+  expect((yield* post(`/api/disputes/${big.id}/review/approve`, {}, reviewerCookie)).status).toBe(409);
+  expect((yield* post(`/api/disputes/${big.id}/review/approve`, {}, big.claimantCookie)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${big.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${big.id}/review/assign`, {}, reviewerCookie)).status).toBe(409);
+  const edited = yield* post(`/api/disputes/${big.id}/review/approve`, { editedDealTerms: "Edited by the reviewer: payable in two monthly instalments." }, reviewerCookie);
+  expect(edited.status).toBe(200);
+  expect(edited.body.state?.approved).toBe(true);
+  expect(edited.body.state?.log).toContainEqual({ tag: "ReviewEntry", version: 1, edited: true });
+  const bigDelivered = yield* post(`/api/disputes/${big.id}/live-run/step`, {}, big.claimantCookie);
+  expect(bigDelivered.body.run?.stage).toBe("done");
+  expect(bigDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
+  const bigClaimantBytes = (yield* proposalFor(big.id, big.claimantCookie)).body.proposalBytes;
+  const bigRespondentBytes = (yield* proposalFor(big.id, big.respondentCookie)).body.proposalBytes;
+  expect(bigClaimantBytes).toBe(bigRespondentBytes);
+  expect(bigClaimantBytes).toContain("Edited by the reviewer: payable in two monthly instalments.");
+  expect(bigClaimantBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
+  expect(bigClaimantBytes).not.toBe(detail.body.originalBytes);
+  expect(createHash("sha256").update(bigClaimantBytes ?? "").digest("hex")).toBe((yield* proposalFor(big.id, big.claimantCookie)).body.hash);
+  const bigDetailAfter = yield* callL(`${base}/api/disputes/${big.id}/review`, { headers: { cookie: reviewerCookie } });
+  expect(bigDetailAfter.body.originalBytes).toBe(detail.body.originalBytes);
+  expect(bigDetailAfter.body.editedBytes).toBe(bigClaimantBytes);
+  expect((yield* send(base, big.id, "Neutral", { type: "approve", edited: false })).status).toBe(409);
+  expect((yield* post(`/api/disputes/${big.id}/review/flag`, {}, big.claimantCookie)).status).toBe(409);
+
+  const flagged = yield* fileAndJoin("t10b", 20000);
+  yield* submitShared(flagged.id, flagged.claimantCookie, flagged.respondentCookie, "Cash tight.", "Terms flexible.");
+  yield* runToDelivery(flagged.id, flagged.claimantCookie);
+  const flagAnswer = yield* post(`/api/disputes/${flagged.id}/review/flag`, {}, flagged.respondentCookie);
+  expect(flagAnswer.status).toBe(200);
+  expect(flagAnswer.body.state?.flagged).toBe(true);
+  const flaggedAwaiting = yield* post(`/api/disputes/${flagged.id}/live-run/step`, {}, flagged.claimantCookie);
+  expect(flaggedAwaiting.body.run?.stage).toBe("awaiting-review");
+  expect(flaggedAwaiting.body.state?.phase).toBe("Proposed");
+  expect((yield* post(`/api/disputes/${flagged.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  const sentBack = yield* post(`/api/disputes/${flagged.id}/review/send-back`, {}, reviewerCookie);
+  expect(sentBack.status).toBe(200);
+  expect(sentBack.body.state?.phase).toBe("Drafting");
+  expect(sentBack.body.state?.log).toContainEqual({ tag: "SentBackEntry", version: 1 });
+  expect((yield* proposalFor(flagged.id, flagged.claimantCookie)).body.proposal).toBeNull();
+  const redrafted = yield* post(`/api/disputes/${flagged.id}/live-run/step`, {}, flagged.claimantCookie);
+  expect(redrafted.body.run?.stage).toBe("delivery");
+  expect(redrafted.body.state?.current.version).toBe(2);
+  const flaggedAwaiting2 = yield* post(`/api/disputes/${flagged.id}/live-run/step`, {}, flagged.claimantCookie);
+  expect(flaggedAwaiting2.body.run?.stage).toBe("awaiting-review");
+  expect((yield* post(`/api/disputes/${flagged.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+  const flaggedDelivered = yield* post(`/api/disputes/${flagged.id}/live-run/step`, {}, flagged.respondentCookie);
+  expect(flaggedDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 2, reviewedByPerson: true });
+  expect((yield* proposalFor(flagged.id, flagged.claimantCookie)).body.proposalBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
+
+  const sampledCase = yield* fileAndJoin("t10c", 20000);
+  yield* submitShared(sampledCase.id, sampledCase.claimantCookie, sampledCase.respondentCookie, "Cash tight.", "Terms flexible.");
+  const sampledDeal = yield* runToDelivery(sampledCase.id, sampledCase.claimantCookie);
+  expect(sampledDeal.body.run?.stage).toBe("delivery");
+  const sampledDetail = yield* callL(`${base}/api/disputes/${sampledCase.id}/review`, { headers: { cookie: reviewerCookie } });
+  expect(sampledDetail.body.sampleDrawn).toBe(true);
+  expect(sampledDetail.body.sampled).toBe(sampledDeal.body.state?.sampled);
+  const firstStep = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
+  if (sampledDeal.body.state?.sampled === true) {
+    expect(firstStep.body.run?.stage).toBe("awaiting-review");
+    expect((yield* post(`/api/disputes/${sampledCase.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+    expect((yield* post(`/api/disputes/${sampledCase.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+    const sampledDelivered = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
+    expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
+    expect((yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposalBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
+  } else {
+    expect(firstStep.body.run?.stage).toBe("done");
+    expect(firstStep.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
+    expect((yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposalBytes).toContain(`"reviewLabel":"not reviewed by a person"`);
+  }
+
+  const bothOff = yield* fileAndJoin("t10d", 60000);
+  yield* submitShared(bothOff.id, bothOff.claimantCookie, bothOff.respondentCookie, "Cash tight.", "Terms flexible.");
+  const claimantAsk = yield* post(`/api/disputes/${bothOff.id}/review/ask-off`, {}, bothOff.claimantCookie);
+  expect(claimantAsk.status).toBe(200);
+  expect(claimantAsk.body.state?.reviewOffAsks).toEqual(["Claimant"]);
+  yield* runToDelivery(bothOff.id, bothOff.claimantCookie);
+  const onePartyStep = yield* post(`/api/disputes/${bothOff.id}/live-run/step`, {}, bothOff.claimantCookie);
+  expect(onePartyStep.body.run?.stage).toBe("awaiting-review");
+  expect(onePartyStep.body.state?.phase).toBe("Proposed");
+  const respondentAsk = yield* post(`/api/disputes/${bothOff.id}/review/ask-off`, {}, bothOff.respondentCookie);
+  expect(respondentAsk.status).toBe(200);
+  expect(respondentAsk.body.state?.reviewOffAsks).toEqual(expect.arrayContaining(["Claimant", "Respondent"]));
+  const bothOffDelivered = yield* post(`/api/disputes/${bothOff.id}/live-run/step`, {}, bothOff.claimantCookie);
+  expect(bothOffDelivered.body.run?.stage).toBe("done");
+  expect(bothOffDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
+  expect((yield* proposalFor(bothOff.id, bothOff.respondentCookie)).body.proposalBytes).toContain(`"reviewLabel":"not reviewed by a person"`);
+
+  const held = yield* fileAndJoin("t10e", 60000);
+  const template = "The claimant's case (recorded response) relies on evidence from the shared record. ".repeat(6);
+  yield* submitShared(held.id, held.claimantCookie, held.respondentCookie, template, "Terms flexible.");
+  expect((yield* post(`/api/disputes/${held.id}/live-run/start`, {}, held.claimantCookie)).status).toBe(200);
+  yield* post(`/api/disputes/${held.id}/live-run/step`, {}, held.claimantCookie);
+  yield* post(`/api/disputes/${held.id}/live-run/step`, {}, held.claimantCookie);
+  yield* post(`/api/disputes/${held.id}/live-run/step`, {}, held.claimantCookie);
+  const heldAnswer = yield* post(`/api/disputes/${held.id}/live-run/step`, {}, held.claimantCookie);
+  expect(heldAnswer.body.run?.stage).toBe("held-for-reviewer");
+  const heldQueue = yield* callL(`${base}/api/review-queue`, { headers: { cookie: reviewerCookie } });
+  expect(heldQueue.body.queue?.some((entry) => entry.disputeId === held.id && entry.heldForReviewer === true)).toBe(true);
+  const heldDetail = yield* callL(`${base}/api/disputes/${held.id}/review`, { headers: { cookie: reviewerCookie } });
+  expect(heldDetail.body.heldCandidateDealTerms).toContain("recorded response");
+  expect((yield* post(`/api/disputes/${held.id}/review/approve`, {}, reviewerCookie)).status).toBe(409);
+  expect((yield* post(`/api/disputes/${held.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  const heldApproved = yield* post(`/api/disputes/${held.id}/review/approve`, { editedDealTerms: "Edited held deal terms: payable in two monthly instalments." }, reviewerCookie);
+  expect(heldApproved.status).toBe(200);
+  expect(heldApproved.body.state?.log).toContainEqual({ tag: "ReviewEntry", version: 1, edited: true });
+  const heldDelivered = yield* post(`/api/disputes/${held.id}/live-run/step`, {}, held.claimantCookie);
+  expect(heldDelivered.body.run?.stage).toBe("done");
+  expect(heldDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
+  const heldBytes = (yield* proposalFor(held.id, held.claimantCookie)).body.proposalBytes;
+  expect(heldBytes).toContain("Edited held deal terms: payable in two monthly instalments.");
+  expect(heldBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
 }));
