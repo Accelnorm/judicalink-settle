@@ -51,7 +51,7 @@ export async function send(id: string, event: Event, by: Actor): Promise<Dispute
 
 /** One step of a demo run, as the Worker keeps it between requests: which step runs next, what has come back so far, and the logged citation checks. */
 export interface DemoRun {
-  readonly demoId: DemoId;
+  readonly demoId: DemoId | "upload";
   readonly stage: "claimant" | "respondent" | "neutral" | "done";
   readonly claimantCase?: AdvocateOutput;
   readonly respondentCase?: AdvocateOutput;
@@ -131,7 +131,7 @@ const runOf = (body: unknown): DemoRun => {
   if (stage !== "claimant" && stage !== "respondent" && stage !== "neutral" && stage !== "done") {
     throw new Error("The server answered something that is not a demo run");
   }
-  if (raw.demoId !== "safe" && raw.demoId !== "saas" && raw.demoId !== "services") {
+  if (raw.demoId !== "safe" && raw.demoId !== "saas" && raw.demoId !== "services" && raw.demoId !== "upload") {
     throw new Error("The server answered something that is not a demo run");
   }
   if (typeof config.model !== "string" || typeof config.inferenceGeo !== "string" || typeof config.termsConfirmed !== "boolean") {
@@ -188,6 +188,137 @@ export async function stepDemo(id: string): Promise<DemoProgress> {
       method: "POST",
       headers: { "content-type": "application/json", "x-acting-as": "Platform" },
       body: JSON.stringify({}),
+    }),
+  );
+}
+
+export interface UploadSwitch {
+  readonly provider: "Claude" | "Gemini";
+  readonly termsConfirmed: boolean;
+  readonly usOnly: boolean;
+  readonly uploadsOn: boolean;
+}
+
+export interface UploadStatus {
+  readonly uploads: UploadSwitch;
+  readonly notice: string;
+  readonly privilegeWarning: string;
+}
+
+export interface UploadedDocument {
+  readonly id: number;
+  readonly title: string;
+  readonly owner: Actor;
+  readonly tier: "Shared" | "Confidential";
+  readonly language: string;
+  readonly extractedText: string;
+  readonly extraction: "extracted" | "unavailable";
+  readonly translation?: string;
+  readonly authoritativeText: "original";
+}
+
+export interface DemoUpload {
+  readonly uploads: UploadSwitch;
+  readonly notice: string;
+  readonly privilegeWarning: string;
+  readonly documents: readonly UploadedDocument[];
+  readonly deletionLog: readonly unknown[];
+  readonly amount: number | null;
+}
+
+const switchOf = (value: unknown): UploadSwitch | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (value.provider !== "Claude" && value.provider !== "Gemini") return undefined;
+  if (typeof value.termsConfirmed !== "boolean" || typeof value.usOnly !== "boolean" || typeof value.uploadsOn !== "boolean") return undefined;
+  return { provider: value.provider, termsConfirmed: value.termsConfirmed, usOnly: value.usOnly, uploadsOn: value.uploadsOn };
+};
+
+const uploadedDocumentOf = (value: unknown): UploadedDocument | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.id !== "number" || typeof value.title !== "string" || typeof value.language !== "string") return undefined;
+  if (value.owner !== "Claimant" && value.owner !== "Respondent" && value.owner !== "Neutral" && value.owner !== "Platform" && value.owner !== "Operator") return undefined;
+  if (value.tier !== "Shared" && value.tier !== "Confidential") return undefined;
+  if (typeof value.extractedText !== "string" || (value.extraction !== "extracted" && value.extraction !== "unavailable")) return undefined;
+  return {
+    id: value.id,
+    title: value.title,
+    owner: value.owner,
+    tier: value.tier,
+    language: value.language,
+    extractedText: value.extractedText,
+    extraction: value.extraction,
+    translation: typeof value.translation === "string" ? value.translation : undefined,
+    authoritativeText: "original",
+  };
+};
+
+const uploadStatusOf = (body: unknown): UploadStatus => {
+  const uploads = isRecord(body) ? switchOf(body.uploads) : undefined;
+  if (uploads === undefined || !isRecord(body) || typeof body.notice !== "string" || typeof body.privilegeWarning !== "string") {
+    throw new Error("The server answered something that is not an upload status");
+  }
+  return { uploads, notice: body.notice, privilegeWarning: body.privilegeWarning };
+};
+
+const demoUploadOf = (body: unknown): DemoUpload => {
+  const status = uploadStatusOf(body);
+  const rawDocuments = isRecord(body) ? body.documents : undefined;
+  const documents = Array.isArray(rawDocuments) ? rawDocuments.map(uploadedDocumentOf) : undefined;
+  if (documents === undefined || documents.some((doc) => doc === undefined) || !isRecord(body)) {
+    throw new Error("The server answered something that is not a demo upload");
+  }
+  return {
+    ...status,
+    documents: documents as UploadedDocument[],
+    deletionLog: Array.isArray(body.deletionLog) ? body.deletionLog : [],
+    amount: typeof body.amount === "number" ? body.amount : null,
+  };
+};
+
+/** The upload switch state, with the notice and the privilege warning shown before any upload. */
+export async function loadUploadStatus(): Promise<UploadStatus> {
+  return uploadStatusOf(await call("/api/uploads/status"));
+}
+
+/** This dispute's uploaded demo documents and the switch state, for the page that comes back to them. */
+export async function loadDemoUpload(id: string): Promise<DemoUpload> {
+  return demoUploadOf(await call(`/api/disputes/${id}/demo-upload`));
+}
+
+/** One file to upload, as base64 bytes beside its name. */
+export interface UploadFile {
+  readonly title: string;
+  readonly contentBase64: string;
+}
+
+/** Uploads a visitor's own documents to this dispute, as the uploading party; the server refuses while the switch is off and stores nothing. */
+export async function uploadDemoDocuments(
+  id: string,
+  owner: Actor,
+  input: {
+    readonly amount: number;
+    readonly language: string;
+    readonly noticeAcknowledged: boolean;
+    readonly privilegeWarningSeen: boolean;
+    readonly documents: readonly UploadFile[];
+  },
+): Promise<DemoUpload> {
+  return demoUploadOf(
+    await call(`/api/disputes/${id}/demo-upload`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-acting-as": owner },
+      body: JSON.stringify(input),
+    }),
+  );
+}
+
+/** Opens the demo run over this dispute's uploaded documents, stamped demo like every demo run. */
+export async function startUploadDemo(id: string): Promise<DemoProgress> {
+  return progressOf(
+    await call(`/api/disputes/${id}/demo-run/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-acting-as": "Platform" },
+      body: JSON.stringify({ upload: true }),
     }),
   );
 }

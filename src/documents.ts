@@ -1,0 +1,465 @@
+// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/providers.md, "Story: Switch a provider on for customer data"
+// Document storage and text extraction at the outside-world boundary: each dispute's documents sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days, logging only what was deleted and the day.
+import {
+  DEMO_DAYS,
+  enabled as recordsEnabled,
+  initial as recordsInitial,
+  step as recordsStep,
+  type Entry as RecordsEntry,
+  type Records,
+} from "../gen/records.ts";
+import type { Actor, Tier } from "../gen/submissions.ts";
+
+export const DAY_MS = 86_400_000;
+
+/** The day number the records machine counts in: whole days since the epoch, from the moment handed in. */
+export function epochDay(nowMs: number): number {
+  return Math.floor(nowMs / DAY_MS);
+}
+
+/** UTF-8 bytes for a text. */
+export function textBytes(text: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
+}
+
+/** Base64 for bytes, in chunks so a large file never overflows the argument limit. */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/** Bytes for base64 text. */
+export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+function bytesToLatin1(bytes: Uint8Array): string {
+  let text = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return text;
+}
+
+function latin1ToBytes(text: string): Uint8Array {
+  return Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff);
+}
+
+async function inflate(bytes: Uint8Array, format: "deflate" | "deflate-raw" | "gzip"): Promise<Uint8Array | undefined> {
+  try {
+    const stream = new Blob([bytes.slice().buffer]).stream().pipeThrough(new DecompressionStream(format));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    return undefined;
+  }
+}
+
+/** What extraction made of one uploaded file: the text found, or none where the file carries no readable text (a scanned page, say). The file is stored either way. */
+export interface Extraction {
+  readonly text: string;
+  readonly extracted: boolean;
+}
+
+function unescapePdfString(raw: string): string {
+  return raw.replace(/\\(n|r|t|b|f|\((?:)|\)|\\)|\\([0-7]{1,3})|\\[\r\n]?/g, (_match, esc: string, octal: string | undefined) => {
+    if (octal !== undefined) return String.fromCharCode(parseInt(octal, 8) & 0xff);
+    return { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f" }[esc] ?? esc;
+  });
+}
+
+function pdfTextFrom(content: string): string {
+  const blocks = [...content.matchAll(/BT([\s\S]*?)ET/g)].map((match) => match[1] ?? "");
+  const regions = blocks.length > 0 ? blocks.join("\n") : content;
+  const parts: string[] = [];
+  for (const match of regions.matchAll(/\(((?:\\.|[^()\\])*)\)/g)) {
+    parts.push(unescapePdfString(match[1] ?? ""));
+  }
+  for (const match of regions.matchAll(/<([0-9A-Fa-f\s]{16,})>/g)) {
+    const hex = (match[1] ?? "").replace(/\s+/g, "");
+    if (hex.length % 2 !== 0) continue;
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    const text = bytesToLatin1(bytes);
+    if (/[ -~]{4,}/.test(text) && !text.includes("\u0000")) parts.push(text);
+  }
+  return parts.join(" ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+}
+
+async function pdfExtraction(bytes: Uint8Array): Promise<string> {
+  const whole = bytesToLatin1(bytes);
+  const candidates = [whole];
+  const marker = "stream";
+  for (let i = 0; i + marker.length <= whole.length; i++) {
+    if (!whole.startsWith(marker, i) || whole.startsWith("endstream", i)) continue;
+    let start = i + marker.length;
+    if (whole[start] === "\r") start++;
+    if (whole[start] === "\n") start++;
+    const end = whole.indexOf("endstream", start);
+    if (end < 0) break;
+    let stop = end;
+    if (whole[stop - 1] === "\n") stop--;
+    if (whole[stop - 1] === "\r") stop--;
+    const inflated = await inflate(bytes.subarray(start, stop), "deflate");
+    if (inflated !== undefined) candidates.push(bytesToLatin1(inflated));
+    i = end + "endstream".length - 1;
+  }
+  return candidates.map(pdfTextFrom).sort((a, b) => b.length - a.length)[0] ?? "";
+}
+
+function zipEntries(bytes: Uint8Array): { name: string; offset: number; length: number; method: number }[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= 0; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return [];
+  const count = view.getUint16(eocd + 10, true);
+  let cursor = view.getUint32(eocd + 16, true);
+  const entries: { name: string; offset: number; length: number; method: number }[] = [];
+  for (let n = 0; n < count && cursor + 46 <= bytes.length; n++) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) break;
+    const method = view.getUint16(cursor + 10, true);
+    const length = view.getUint32(cursor + 20, true);
+    const nameLength = view.getUint16(cursor + 28, true);
+    const extraLength = view.getUint16(cursor + 30, true);
+    const commentLength = view.getUint16(cursor + 32, true);
+    const localOffset = view.getUint32(cursor + 42, true);
+    if (localOffset + 30 > bytes.length) break;
+    const name = new TextDecoder().decode(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    const localExtraLength = view.getUint16(localOffset + 28, true);
+    entries.push({ name, offset: localOffset + 30 + localNameLength + localExtraLength, length, method });
+    cursor += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+
+async function docxExtraction(bytes: Uint8Array): Promise<string> {
+  const entry = zipEntries(bytes).find((item) => item.name === "word/document.xml");
+  if (entry === undefined) return "";
+  const raw = bytes.subarray(entry.offset, entry.offset + entry.length);
+  const data = entry.method === 8 ? await inflate(raw, "deflate-raw") : entry.method === 0 ? raw : undefined;
+  if (data === undefined) return "";
+  const xml = new TextDecoder().decode(data)
+    .replace(/<\/w:p\s*>/g, "\n")
+    .replace(/<w:tab[^>]*\/>/g, "\t")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_match, code: string) => String.fromCharCode(Number(code)))
+    .replace(/&amp;/g, "&");
+  return xml.replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+}
+
+function htmlText(text: string): string {
+  return text
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
+    .trim();
+}
+
+const TEXT_EXTENSIONS = new Set(["txt", "md", "csv", "json", "log", "html", "htm"]);
+
+/**
+ * The readable text of one uploaded file, best effort: plain-text formats directly, a text-bearing PDF from its
+ * content streams (uncompressed or flate), a DOCX from its document.xml. A scanned or unreadable file extracts
+ * nothing and says so; storing the file never depends on this.
+ */
+export async function extractText(bytes: Uint8Array, name: string): Promise<Extraction> {
+  try {
+    const lower = name.toLowerCase();
+    const extension = lower.includes(".") ? lower.slice(lower.lastIndexOf(".") + 1) : "";
+    const head = bytesToLatin1(bytes.subarray(0, 5));
+    let text = "";
+    if (head.startsWith("%PDF-") || extension === "pdf") text = await pdfExtraction(bytes);
+    else if (extension === "docx") text = await docxExtraction(bytes);
+    else if (TEXT_EXTENSIONS.has(extension) || extension === "") {
+      const decoded = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(bytes);
+      if (!decoded.includes("\u0000")) text = extension === "html" || extension === "htm" ? htmlText(decoded) : decoded.trim();
+    }
+    return text.length > 0 ? { text, extracted: true } : { text: "", extracted: false };
+  } catch {
+    return { text: "", extracted: false };
+  }
+}
+
+/** The storage one dispute's documents live in, seen as plain key-value puts and gets of strings. */
+export interface StorageAdapter {
+  get(key: string): Promise<string | undefined>;
+  put(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+  keysWithPrefix(prefix: string): Promise<string[]>;
+}
+
+/** A plain in-memory adapter, for local runs and tests: one dispute's storage, nothing shared between disputes. */
+export function memoryAdapter(): StorageAdapter {
+  const values = new Map<string, string>();
+  return {
+    get: async (key) => values.get(key),
+    put: async (key, value) => {
+      values.set(key, value);
+    },
+    delete: async (key) => {
+      values.delete(key);
+    },
+    keysWithPrefix: async (prefix) => [...values.keys()].filter((key) => key.startsWith(prefix)),
+  };
+}
+
+interface SyncKv {
+  get(key: string): string | undefined;
+  put(key: string, value: string): void;
+  delete(key: string): void;
+  list(options: { prefix: string }): Iterable<[string, string]>;
+}
+
+/** A durable object's synchronous key-value storage as the adapter above, so one dispute's encrypted documents live in its own object. */
+export function kvAdapter(kv: SyncKv): StorageAdapter {
+  return {
+    get: async (key) => kv.get(key),
+    put: async (key, value) => {
+      kv.put(key, value);
+    },
+    delete: async (key) => {
+      kv.delete(key);
+    },
+    keysWithPrefix: async (prefix) => [...kv.list({ prefix } as { prefix: string })].map(([key]) => key),
+  };
+}
+
+/** One document to store: its bytes and the text already extracted and translated for it at the boundary. */
+export interface DocumentToStore {
+  readonly title: string;
+  readonly owner: Actor;
+  readonly tier: Tier;
+  readonly language: string;
+  readonly bytes: Uint8Array;
+  readonly extractedText: string;
+  readonly extraction: "extracted" | "unavailable";
+  readonly translation?: string;
+}
+
+/** A stored document as its own dispute may read it back: the extracted original text, its translation where there is one, and which of the two is authoritative. */
+export interface DocumentView {
+  readonly id: number;
+  readonly title: string;
+  readonly owner: Actor;
+  readonly tier: Tier;
+  readonly language: string;
+  readonly extractedText: string;
+  readonly extraction: "extracted" | "unavailable";
+  readonly translation?: string;
+  readonly authoritativeText: "original";
+}
+
+interface StoredPayload extends Omit<DocumentToStore, "bytes"> {
+  readonly id: number;
+  readonly bytesBase64: string;
+}
+
+interface DocumentIndex {
+  readonly nextId: number;
+  readonly amount: number;
+  readonly uploadedAtMs: number;
+  readonly ids: number[];
+}
+
+const KEY_STORAGE_KEY = "encryptionKey";
+const INDEX_STORAGE_KEY = "documentIndex";
+const RECORDS_STORAGE_KEY = "records";
+const documentKey = (id: number) => `document:${id}`;
+
+/**
+ * One dispute's encrypted document store. Every document and the index are AES-GCM ciphertext under a per-dispute
+ * key generated here and kept in this dispute's storage under its own key, apart from the ciphertext; nothing is
+ * readable at rest, and another dispute's key cannot read it. The records machine's clock state is kept beside it
+ * (it holds no content), and its DeleteDocuments effect removes the documents, the index and the key.
+ */
+export class EncryptedDocumentStore {
+  private keyPromise: Promise<CryptoKey | undefined> | undefined;
+  private readonly adapter: StorageAdapter;
+
+  constructor(adapter: StorageAdapter) {
+    this.adapter = adapter;
+  }
+
+  private async key(create: boolean): Promise<CryptoKey | undefined> {
+    this.keyPromise ??= (async () => {
+      const stored = await this.adapter.get(KEY_STORAGE_KEY);
+      if (stored !== undefined) {
+        return crypto.subtle.importKey("jwk", JSON.parse(stored) as JsonWebKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]) as Promise<CryptoKey>;
+      }
+      if (!create) return undefined;
+      const made = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
+      await this.adapter.put(KEY_STORAGE_KEY, JSON.stringify(await crypto.subtle.exportKey("jwk", made)));
+      return made;
+    })();
+    const made = await this.keyPromise;
+    if (made === undefined) this.keyPromise = undefined;
+    return made;
+  }
+
+  private async encryptJson(value: unknown): Promise<string> {
+    const key = await this.key(true);
+    if (key === undefined) throw new Error("the document key is missing");
+    const iv = crypto.getRandomValues(new Uint8Array(12)) as Uint8Array<ArrayBuffer>;
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, textBytes(JSON.stringify(value)));
+    return JSON.stringify({ iv: bytesToBase64(iv), data: bytesToBase64(new Uint8Array(data)) });
+  }
+
+  /** The value encrypted under `raw` in this dispute's storage, decrypted with this dispute's key; another dispute's ciphertext does not decrypt here. */
+  async decryptJson<T>(raw: string): Promise<T> {
+    const key = await this.key(false);
+    if (key === undefined) throw new Error("the document key is missing");
+    const parsed = JSON.parse(raw) as { iv: string; data: string };
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToBytes(parsed.iv) }, key, base64ToBytes(parsed.data));
+    return JSON.parse(new TextDecoder().decode(plain)) as T;
+  }
+
+  private async records(): Promise<Records> {
+    const raw = await this.adapter.get(RECORDS_STORAGE_KEY);
+    return raw === undefined ? recordsInitial : (JSON.parse(raw) as Records);
+  }
+
+  private async saveRecords(records: Records): Promise<void> {
+    await this.adapter.put(RECORDS_STORAGE_KEY, JSON.stringify(records));
+  }
+
+  /** The content-free deletion log: what was deleted and the day, never any of the deleted content. */
+  async deletionLog(): Promise<RecordsEntry[]> {
+    return (await this.records()).log.filter((entry) => entry.tag === "Deleted");
+  }
+
+  /** When this demo upload comes due for deletion, in the moment handed in by the caller, for the host to schedule. */
+  async expiresAtMs(): Promise<number | undefined> {
+    const records = await this.records();
+    return records.started ? (records.since + DEMO_DAYS) * DAY_MS : undefined;
+  }
+
+  /**
+   * The records machine's clock, run to the day of `nowMs` (the lazy sweep on access): when a demo upload is due,
+   * its DeleteDocuments effect deletes every document, the index and the encryption key, and the log keeps only the
+   * content-free Deleted entry.
+   */
+  async sweep(nowMs: number): Promise<{ deleted: boolean; log: RecordsEntry[] }> {
+    const records = await this.records();
+    const day = epochDay(nowMs);
+    if (!records.started || !records.docsHeld || day <= records.today) {
+      return { deleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
+    }
+    const event = { type: "clock", day } as const;
+    if (!recordsEnabled(records, event, "Platform")) return { deleted: false, log: [] };
+    const outcome = recordsStep(records, event, "Platform");
+    await this.saveRecords(outcome.state);
+    const deleted = outcome.out.includes("DeleteDocuments");
+    if (deleted) {
+      for (const key of await this.adapter.keysWithPrefix("document:")) await this.adapter.delete(key);
+      await this.adapter.delete(INDEX_STORAGE_KEY);
+      await this.adapter.delete(KEY_STORAGE_KEY);
+      this.keyPromise = undefined;
+    }
+    return { deleted, log: outcome.state.log.filter((entry) => entry.tag === "Deleted") };
+  }
+
+  /** Whether the demo material in this store has already been deleted by the clock. */
+  async isDeleted(): Promise<boolean> {
+    const records = await this.records();
+    return records.started && !records.docsHeld;
+  }
+
+  private async index(create: boolean): Promise<DocumentIndex | undefined> {
+    const raw = await this.adapter.get(INDEX_STORAGE_KEY);
+    if (raw === undefined) return create ? { nextId: 1, amount: 0, uploadedAtMs: 0, ids: [] } : undefined;
+    return this.decryptJson<DocumentIndex>(raw);
+  }
+
+  /** Stores `items` encrypted under this dispute's key, starting the demo retention clock at `nowMs`; the views read back are this dispute's alone. */
+  async addDocuments(items: readonly DocumentToStore[], amount: number, nowMs: number): Promise<DocumentView[]> {
+    const records = await this.records();
+    if (records.started && !records.docsHeld) throw new Error("the demo upload was deleted");
+    if (!records.started) {
+      const day = epochDay(nowMs);
+      const event = { type: "startDemo", day } as const;
+      if (recordsEnabled(records, event, "Platform")) await this.saveRecords(recordsStep(records, event, "Platform").state);
+    }
+    const index = await this.index(true);
+    if (index === undefined) throw new Error("the document index is missing");
+    const views: DocumentView[] = [];
+    let nextId = index.nextId;
+    const ids = [...index.ids];
+    for (const item of items) {
+      const id = nextId++;
+      const { bytes, ...rest } = item;
+      const payload: StoredPayload = { ...rest, id, bytesBase64: bytesToBase64(bytes) };
+      await this.adapter.put(documentKey(id), await this.encryptJson(payload));
+      ids.push(id);
+      views.push({
+        id,
+        title: item.title,
+        owner: item.owner,
+        tier: item.tier,
+        language: item.language,
+        extractedText: item.extractedText,
+        extraction: item.extraction,
+        translation: item.translation,
+        authoritativeText: "original",
+      });
+    }
+    const updated: DocumentIndex = {
+      nextId,
+      amount,
+      uploadedAtMs: index.uploadedAtMs === 0 ? nowMs : index.uploadedAtMs,
+      ids,
+    };
+    await this.adapter.put(INDEX_STORAGE_KEY, await this.encryptJson(updated));
+    return views;
+  }
+
+  /** The amount in dispute recorded with this dispute's upload, where one was stored. */
+  async amount(): Promise<number | undefined> {
+    return (await this.index(false))?.amount;
+  }
+
+  /** This dispute's documents, decrypted for this dispute only; an empty list where nothing is stored or the upload was deleted. */
+  async listDocuments(): Promise<DocumentView[]> {
+    const index = await this.index(false);
+    if (index === undefined) return [];
+    const views: DocumentView[] = [];
+    for (const id of index.ids) {
+      const raw = await this.adapter.get(documentKey(id));
+      if (raw === undefined) continue;
+      const payload = await this.decryptJson<StoredPayload>(raw);
+      views.push({
+        id: payload.id,
+        title: payload.title,
+        owner: payload.owner,
+        tier: payload.tier,
+        language: payload.language,
+        extractedText: payload.extractedText,
+        extraction: payload.extraction,
+        translation: payload.translation,
+        authoritativeText: "original",
+      });
+    }
+    return views;
+  }
+}

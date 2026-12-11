@@ -190,3 +190,112 @@ test("a made-up advocate citation is checked and flagged unverified before the p
   ]);
   expect(done.body.run?.citationLog?.some((check) => check.result === "CheckFailed")).toBe(false);
 }));
+
+// spec/providers.md, "Story: Switch a provider on for customer data"; spec/providers.md, "Uploads stay off for a provider until its data terms are confirmed and processing is US-only"; spec/records.md, "A demo upload is deleted within 7 days"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "A demo dispute never reaches a signing or binding state"
+test("uploads stay off until the operator switches them on, then an uploaded demo dispute runs stamped demo with its documents kept separate", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type UploadBody = {
+    id?: string;
+    state?: Dispute;
+    error?: string;
+    uploads?: { provider?: string; termsConfirmed?: boolean; usOnly?: boolean; uploadsOn?: boolean };
+    notice?: string;
+    privilegeWarning?: string;
+    amount?: number | null;
+    documents?: { id?: number; title?: string; extractedText?: string; translation?: string; authoritativeText?: string }[];
+    deletionLog?: unknown[];
+    run?: {
+      demoId?: string;
+      stage?: string;
+      neutral?: { merits?: number; evidence?: number[] };
+      citationLog?: { citation?: string; source?: string; result?: string; shown?: string }[];
+    } | null;
+    config?: { provider?: string; model?: string; inferenceGeo?: string; termsConfirmed?: boolean };
+  };
+  const callUp = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as UploadBody };
+    });
+  const postUp = (path: string, by: string, body: unknown) =>
+    callUp(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-acting-as": by }, body: JSON.stringify(body) });
+  const english = "[demo sample] Services agreement: the client pays $12,000 on delivery of the work.";
+  const spanish =
+    "Contrato de servicios demo: el precio es 12000. La factura fue aceptada y la entrega completó el trabajo. El cliente debe el pago completo en la fecha acordada.";
+
+  const statusOff = yield* callUp(`${base}/api/uploads/status`);
+  expect(statusOff.body.uploads).toMatchObject({ provider: "Claude", termsConfirmed: false, usOnly: false, uploadsOn: false });
+  expect(statusOff.body.notice).toBe("This platform does not represent you or give you legal advice.");
+  expect(statusOff.body.privilegeWarning).toContain("waive privilege");
+
+  const made = yield* callUp(`${base}/api/disputes`, { method: "POST" });
+  const id = made.body.id ?? "";
+  const uploadBody = {
+    amount: 12000,
+    noticeAcknowledged: true,
+    privilegeWarningSeen: true,
+    documents: [
+      { title: "demo contract.txt", owner: "Claimant", text: english },
+      { title: "contrato demo.txt", owner: "Respondent", language: "Spanish", text: spanish },
+    ],
+  };
+  const refused = yield* postUp(`/api/disputes/${id}/demo-upload`, "Claimant", uploadBody);
+  expect(refused.status).toBe(409);
+  expect(refused.body.uploads?.uploadsOn).toBe(false);
+  const afterRefusal = yield* callUp(`${base}/api/disputes/${id}/demo-upload`);
+  expect(afterRefusal.body.documents).toEqual([]);
+
+  expect((yield* postUp("/api/uploads/switch", "Claimant", { event: "confirmTerms", provider: "Claude" })).status).toBe(403);
+  expect((yield* postUp("/api/uploads/switch", "Operator", { event: "switchUploadsOn", provider: "Claude" })).status).toBe(403);
+  expect((yield* postUp("/api/uploads/switch", "Operator", { event: "confirmTerms", provider: "Claude" })).status).toBe(200);
+  expect((yield* postUp("/api/uploads/switch", "Operator", { event: "setUsOnly", provider: "Claude" })).status).toBe(200);
+  const switched = yield* postUp("/api/uploads/switch", "Operator", { event: "switchUploadsOn", provider: "Claude" });
+  expect(switched.status).toBe(200);
+  expect(switched.body.uploads).toMatchObject({ termsConfirmed: true, usOnly: true, uploadsOn: true });
+
+  const uploaded = yield* postUp(`/api/disputes/${id}/demo-upload`, "Claimant", uploadBody);
+  expect(uploaded.status).toBe(200);
+  expect(uploaded.body.documents?.map((doc) => doc.title)).toEqual(["demo contract.txt", "contrato demo.txt"]);
+  expect(uploaded.body.documents?.[1]?.extractedText).toBe(spanish);
+  expect(uploaded.body.documents?.[1]?.translation).toContain("contract of services");
+  expect(uploaded.body.documents?.[1]?.authoritativeText).toBe("original");
+  expect(uploaded.body.amount).toBe(12000);
+
+  const started = yield* postUp(`/api/disputes/${id}/demo-run/start`, "Platform", { upload: true });
+  expect(started.status).toBe(200);
+  expect(started.body.run?.demoId).toBe("upload");
+  expect(started.body.state?.demo).toBe(true);
+  yield* postUp(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  yield* postUp(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  const done = yield* postUp(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  expect(done.body.run?.stage).toBe("done");
+  expect(done.body.run?.neutral?.merits).toBe(6420);
+  expect(done.body.run?.neutral?.evidence).toEqual([1, 2]);
+  expect(done.body.state?.phase).toBe("Delivered");
+  expect(done.body.state?.current.demoStamp).toBe(true);
+  expect(done.body.run?.citationLog?.every((check) => check.result === "Verified")).toBe(true);
+
+  const stream = "BT /F1 12 Tf (Demo contract payment due on delivery) Tj ET";
+  const pdf = `%PDF-1.4\n1 0 obj\n<</Length ${stream.length}>>\nstream\n${stream}\nendstream\ntrailer\n%%EOF`;
+  const second = yield* callUp(`${base}/api/disputes`, { method: "POST" });
+  const secondId = second.body.id ?? "";
+  const noNotice = yield* postUp(`/api/disputes/${secondId}/demo-upload`, "Claimant", {
+    amount: 1000,
+    noticeAcknowledged: false,
+    privilegeWarningSeen: true,
+    documents: [{ title: "demo.pdf", owner: "Claimant", contentBase64: btoa(pdf) }],
+  });
+  expect(noNotice.status).toBe(400);
+  const pdfUpload = yield* postUp(`/api/disputes/${secondId}/demo-upload`, "Claimant", {
+    amount: 1000,
+    noticeAcknowledged: true,
+    privilegeWarningSeen: true,
+    documents: [{ title: "demo.pdf", owner: "Claimant", contentBase64: btoa(pdf) }],
+  });
+  expect(pdfUpload.status).toBe(200);
+  expect(pdfUpload.body.documents?.map((doc) => doc.title)).toEqual(["demo.pdf"]);
+  expect(pdfUpload.body.documents?.[0]?.extractedText).toContain("Demo contract payment due on delivery");
+  const kept = yield* callUp(`${base}/api/disputes/${id}/demo-upload`);
+  expect(kept.body.documents?.map((doc) => doc.title)).toEqual(["demo contract.txt", "contrato demo.txt"]);
+}));

@@ -6,7 +6,8 @@ import type { Provider } from "../gen/models.ts";
 import { initial as providersInitial, statusOf } from "../gen/providers.ts";
 import type { AdvocateInput, MeritsInput } from "../gen/submissions.ts";
 import type { Actor } from "../gen/submissions.ts";
-import { DEMO_CASES, type DemoCase, type DemoEvidence } from "./demo.ts";
+import { CITATION_JACOB_YOUNGS } from "./citations.ts";
+import { DEMO_CASES, type DemoCase, type DemoEvidence, type DemoMeritsInputs } from "./demo.ts";
 
 /** The configured model for every run: Claude, by the name the ticket gives it, through this one interface. */
 export const MODEL_PROVIDER: Provider = "Claude";
@@ -69,11 +70,25 @@ export interface NeutralOutput {
   readonly citations: readonly string[];
 }
 
-/** The single model interface: one advocate method and one neutral method, so another provider can be added behind it. */
+/** One translation request through the same interface: a document's extracted text and the language it is in. */
+export interface TranslationRequest {
+  readonly text: string;
+  readonly language: string;
+}
+
+/** One translation answer: the English text, and the language it came from, kept beside it so the original stays authoritative. */
+export interface TranslationOutput {
+  readonly text: string;
+  readonly language: string;
+  readonly sourceLanguage: string;
+}
+
+/** The single model interface: one advocate method, one neutral method and one translation method, so another provider can be added behind it. */
 export interface ModelClient {
   readonly config: ModelConfig;
   advocate(request: AdvocateRequest): Promise<AdvocateOutput>;
   neutral(request: NeutralRequest): Promise<NeutralOutput>;
+  translate(request: TranslationRequest): Promise<TranslationOutput>;
 }
 
 function evidenceLine(doc: { id: number; owner: Actor }, byId: ReadonlyMap<number, DemoEvidence>): string {
@@ -129,23 +144,91 @@ export function meritsNumber(chancePercent: number, damages: number, claimantCos
   return Math.max(0, expected - averageCosts + timeAdjustment);
 }
 
-function caseForPrompt(prompt: string): DemoCase {
-  const found = DEMO_CASES.find((demo) => demo.evidence.every((item) => prompt.includes(item.title)));
-  if (found === undefined) throw new Error("the recorded model has no response for this record");
-  return found;
+function caseForPrompt(prompt: string): DemoCase | undefined {
+  return DEMO_CASES.find((demo) => demo.evidence.every((item) => prompt.includes(item.title)));
 }
 
-/** The recorded-response model: deterministic canned answers for the demo disputes, at the model boundary only. */
+const recordedGlossary: Record<string, string> = {
+  contrato: "contract", de: "of", servicios: "services", servicio: "service", precio: "price", pago: "payment",
+  factura: "invoice", entrega: "delivery", cliente: "client", proveedor: "provider", incumplimiento: "breach",
+  notificación: "notice", notificacion: "notice", fecha: "date", monto: "amount", daños: "damages", danios: "damages",
+  acuerdo: "agreement", plazo: "deadline", trabajo: "work", aceptada: "accepted", aceptado: "accepted", recibió: "received",
+  completo: "complete", completa: "complete", completó: "completed", el: "the", la: "the", los: "the", las: "the",
+  un: "a", una: "a", es: "is", fue: "was", y: "and", en: "in", debe: "owes", acordada: "agreed",
+  contrat: "contract", des: "of", les: "the", pour: "for", dans: "in", avec: "with", sans: "without", paiement: "payment",
+  livraison: "delivery", accord: "agreement", prix: "price",
+  vertrag: "contract", der: "the", die: "the", das: "the", und: "and", ist: "is", zahlung: "payment",
+};
+
+function recordedTranslation(text: string): string {
+  return text.replace(/[\p{L}]+/gu, (word) => recordedGlossary[word.toLowerCase()] ?? word);
+}
+
+function uploadMeritsFigures(prompt: string): DemoMeritsInputs {
+  const match = /Amount in dispute: \$?([\d,]+)/.exec(prompt);
+  const damages = match === null ? 0 : Number((match[1] ?? "0").replaceAll(",", ""));
+  return {
+    chancePercent: 60,
+    damages,
+    claimantCosts: Math.round(damages * 0.05),
+    respondentCosts: Math.round(damages * 0.04),
+    timeAdjustment: -Math.round(damages * 0.02),
+    evidence: [],
+    citations: [CITATION_JACOB_YOUNGS],
+  };
+}
+
+/** The recorded-response model: deterministic canned answers for the demo disputes and for an uploaded demo dispute, at the model boundary only. */
 export function recordedModel(): ModelClient {
   return {
     config: modelConfig,
     advocate: async ({ input, prompt }) => {
       const demo = caseForPrompt(prompt);
-      const recorded = input.side === "Respondent" ? demo.respondentCase : demo.claimantCase;
-      return { side: input.side, text: recorded.text, evidence: [...recorded.evidence], citations: [...recorded.citations] };
+      if (demo !== undefined) {
+        const recorded = input.side === "Respondent" ? demo.respondentCase : demo.claimantCase;
+        return { side: input.side, text: recorded.text, evidence: [...recorded.evidence], citations: [...recorded.citations] };
+      }
+      const cited = input.record.map((doc) => doc.id);
+      return {
+        side: input.side,
+        text: `The ${input.side}'s case on this demo upload (recorded response) relies on evidence ${cited.join(", ")} from the shared record.`,
+        evidence: cited,
+        citations: [CITATION_JACOB_YOUNGS],
+      };
     },
-    neutral: async ({ prompt }) => {
+    translate: async ({ text, language }) => ({
+      text: recordedTranslation(text),
+      language: "en",
+      sourceLanguage: language,
+    }),
+    neutral: async ({ input, prompt }) => {
       const demo = caseForPrompt(prompt);
+      if (demo === undefined) {
+        const figures = uploadMeritsFigures(prompt);
+        const cited = input.record.map((doc) => doc.id);
+        const m: DemoMeritsInputs = { ...figures, evidence: cited };
+        const merits = meritsNumber(m.chancePercent, m.damages, m.claimantCosts, m.respondentCosts, m.timeAdjustment);
+        const reasoning = [
+          `Chance of the claimant prevailing: ${m.chancePercent}%.`,
+          `Damages if the claimant prevails: ${money(m.damages)}.`,
+          `Costs adjustment: less ${money(Math.round((m.claimantCosts + m.respondentCosts) / 2))}, the average of the claimant's expected costs (${money(m.claimantCosts)}) and the respondent's expected costs (${money(m.respondentCosts)}).`,
+          `Time adjustment: less ${money(-m.timeAdjustment)}, for the time a decision would take.`,
+          `Merits number: ${money(merits)}.`,
+          `Evidence relied on: ${cited.map((id) => `Evidence ${id}`).join(", ")}.`,
+          "This is a demo figure from a recorded response over the uploaded documents, shown so the arithmetic can be checked; it is not a proposal and binds nobody.",
+        ].join("\n");
+        return {
+          merits,
+          chancePercent: m.chancePercent,
+          damages: m.damages,
+          claimantCosts: m.claimantCosts,
+          respondentCosts: m.respondentCosts,
+          timeAdjustment: m.timeAdjustment,
+          reasoning,
+          evidence: cited,
+          citations: [...m.citations],
+        };
+      }
       const m = demo.merits;
       const expected = Math.round((m.chancePercent / 100) * m.damages);
       const averageCosts = Math.round((m.claimantCosts + m.respondentCosts) / 2);
