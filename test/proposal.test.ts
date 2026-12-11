@@ -1,0 +1,384 @@
+// spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"
+// The live Mode B proposal at the model boundary (src/proposal.ts over src/model.ts and the encrypted store in
+// src/submissions.ts): merits inputs carry no tier 2 or tier 3 canary, cited evidence stays on tier 1, the deal
+// step cannot move the merits, the leak check flags planted passages and holds, and the canonical bytes are one
+// byte-identical content for both parties. Every canary below is invented for these tests.
+import { describe, expect, it } from "vitest";
+import { clock, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, initial as disputeInitial } from "../gen/dispute.ts";
+import { citesOnlySharedRecord } from "../gen/submissions.ts";
+import { CITATION_JACOB_YOUNGS, CITATION_MADE_UP, checkCitations, citationLabel, presentsAsEstablished, recordedCitationChecker } from "../src/citations.ts";
+import { EncryptedDocumentStore, memoryAdapter, type DocumentView, type StorageAdapter } from "../src/documents.ts";
+import { sampleFiling } from "../src/lifecycle.ts";
+import { buildAdvocatePrompt, buildNeutralPrompt, meritsNumber, recordedModel } from "../src/model.ts";
+import {
+  LEAK_NEAR_RATIO,
+  LEAK_VERBATIM_TOKENS,
+  buildProposalContent,
+  canonicalProposalBytes,
+  leakCheck,
+  liveRunStartGate,
+  meritsEvidenceOnSharedRecord,
+  proposalHash,
+  resolveDealTerms,
+  type ProposalContent,
+} from "../src/proposal.ts";
+import {
+  advocateRequest,
+  docsOf,
+  meritsRequest,
+  parseSubmissionInput,
+  proposalSignalFor,
+  submitSubmission,
+  type Party,
+} from "../src/submissions.ts";
+import type { CitationCheck } from "../src/citations.ts";
+
+const CLAIMANT_T2_TITLE = "Claimant secrets title 9101";
+const CLAIMANT_T2_TEXT = "ClaimantWordsNineOne payroll vanished during the quiet harbour rehearsal week.";
+const RESPONDENT_T2_TITLE = "Respondent secrets title 9202";
+const RESPONDENT_T2_TEXT = "RespondentWordsNineTwo ferry tickets vanished beneath the amber workshop roof yesterday.";
+const SHARED_TEXT = "Shared record text 9000: the signed services agreement payment clause.";
+const CLAIMANT_LIMIT = 12345001;
+const RESPONDENT_LIMIT = 98765002;
+
+async function seeded(t2: { readonly claimant: string; readonly respondent: string }) {
+  const adapter: StorageAdapter = memoryAdapter();
+  const store = new EncryptedDocumentStore(adapter);
+  const submit = (actor: Party, raw: unknown) =>
+    submitSubmission(store, adapter, actor, (() => {
+      const parsed = parseSubmissionInput(raw);
+      if (!parsed.ok) throw new Error(parsed.message);
+      return parsed.input;
+    })());
+  expect((await submit("Claimant", { tier: "Tier1Shared", kind: "document", title: "Agreement", text: SHARED_TEXT, privilegeWarningSeen: true })).ok).toBe(true);
+  expect((await submit("Claimant", { tier: "Tier2Confidential", kind: "document", title: CLAIMANT_T2_TITLE, text: t2.claimant, privilegeWarningSeen: true })).ok).toBe(true);
+  expect((await submit("Respondent", { tier: "Tier1Shared", kind: "argument", text: "Respondent shared argument 9000 about delivery.", privilegeWarningSeen: true })).ok).toBe(true);
+  expect((await submit("Respondent", { tier: "Tier2Confidential", kind: "argument", text: t2.respondent, privilegeWarningSeen: true })).ok).toBe(true);
+  expect((await submit("Claimant", { tier: "Tier3PrivateLimit", amount: CLAIMANT_LIMIT, privilegeWarningSeen: true })).ok).toBe(true);
+  expect((await submit("Respondent", { tier: "Tier3PrivateLimit", amount: RESPONDENT_LIMIT, privilegeWarningSeen: true })).ok).toBe(true);
+  return { adapter, store };
+}
+
+const docView = (id: number, owner: "Claimant" | "Respondent", tier: "Shared" | "Confidential"): DocumentView => ({
+  id,
+  owner,
+  tier,
+  title: `Doc ${id}`,
+  language: "en",
+  extractedText: `text ${id}`,
+  extraction: "extracted",
+  authoritativeText: "original",
+});
+
+async function meritsRun(documents: readonly DocumentView[]) {
+  const model = recordedModel();
+  const claimantBuilt = advocateRequest(documents, "Claimant", "Merits");
+  const respondentBuilt = advocateRequest(documents, "Respondent", "Merits");
+  const claimantCase = await model.advocate({ input: claimantBuilt.input, prompt: claimantBuilt.prompt, evidence: claimantBuilt.evidence });
+  const respondentCase = await model.advocate({ input: respondentBuilt.input, prompt: respondentBuilt.prompt, evidence: respondentBuilt.evidence });
+  const built = meritsRequest(documents, claimantCase, respondentCase);
+  const neutral = await model.neutral({
+    input: built.input,
+    claimantCase,
+    respondentCase,
+    prompt: `${built.prompt}\nAmount in dispute: $60,000`,
+    amountInDispute: 60000,
+    realSubmission: true,
+  });
+  return { model, claimantBuilt, respondentBuilt, claimantCase, respondentCase, built, neutral };
+}
+
+describe("live Mode B proposal", () => {
+  // spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/submissions.md, "Every piece of evidence the merits number cites is on the shared record"
+  it("runs the merits advocates and neutral on tier 1 only, with no tier 2 or tier 3 canary in any merits input or output", async () => {
+    const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
+    const documents = await store.listDocuments();
+    const run = await meritsRun(documents);
+    const sharedIds = documents.filter((doc) => doc.tier === "Shared").map((doc) => doc.id);
+    expect(sharedIds).toEqual([1, 3]);
+    for (const payload of [run.claimantBuilt.prompt, run.respondentBuilt.prompt, run.built.prompt]) {
+      expect(payload).toContain(SHARED_TEXT);
+      expect(payload).not.toContain(CLAIMANT_T2_TEXT);
+      expect(payload).not.toContain(CLAIMANT_T2_TITLE);
+      expect(payload).not.toContain(RESPONDENT_T2_TEXT);
+      expect(payload).not.toContain(RESPONDENT_T2_TITLE);
+      expect(payload).not.toContain(String(CLAIMANT_LIMIT));
+      expect(payload).not.toContain(String(RESPONDENT_LIMIT));
+    }
+    for (const output of [run.claimantCase.text, run.respondentCase.text, run.neutral.reasoning]) {
+      expect(output).not.toContain(CLAIMANT_T2_TEXT);
+      expect(output).not.toContain(RESPONDENT_T2_TEXT);
+      expect(output).not.toContain(String(CLAIMANT_LIMIT));
+      expect(output).not.toContain(String(RESPONDENT_LIMIT));
+    }
+    expect(run.claimantCase.evidence).toEqual([1, 3]);
+    expect(run.neutral.evidence).toEqual([1, 3]);
+    expect(citesOnlySharedRecord(docsOf(documents), [...run.neutral.evidence])).toBe(true);
+    expect(meritsEvidenceOnSharedRecord(documents, run.neutral.evidence)).toBe(true);
+    expect(meritsEvidenceOnSharedRecord(documents, [2])).toBe(false);
+    expect(meritsEvidenceOnSharedRecord(documents, [1, 4])).toBe(false);
+    expect(run.neutral.merits).toBe(
+      meritsNumber(run.neutral.chancePercent, run.neutral.damages, run.neutral.claimantCosts, run.neutral.respondentCosts, run.neutral.timeAdjustment),
+    );
+    expect(run.neutral.reasoning).toContain("60%");
+    expect(run.neutral.reasoning).toContain("$60,000");
+    expect(run.neutral.reasoning).toContain("$32,100");
+    expect(run.neutral.reasoning).not.toContain("demo figure");
+    expect(run.neutral.reasoning).not.toContain("not a proposal");
+    expect(buildNeutralPrompt(run.built.input, run.claimantCase, run.respondentCase, run.built.evidence)).toContain(SHARED_TEXT);
+    expect(buildAdvocatePrompt(run.claimantBuilt.input, run.claimantBuilt.evidence)).toContain(SHARED_TEXT);
+  });
+
+  // spec/dispute.md, "Deal terms can't change the merits number"
+  it("shapes deal terms from each side's own tier 2 in a later step that leaves the merits byte-identical, regenerating tier-2-free when the leak check flags", async () => {
+    const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
+    const documents = await store.listDocuments();
+    const run = await meritsRun(documents);
+    const meritsBefore = { ...run.neutral, evidence: [...run.neutral.evidence], citations: [...run.neutral.citations] };
+
+    const claimantDealBuilt = advocateRequest(documents, "Claimant", "DealTerms");
+    const respondentDealBuilt = advocateRequest(documents, "Respondent", "DealTerms");
+    expect(claimantDealBuilt.prompt).toContain(CLAIMANT_T2_TEXT);
+    expect(claimantDealBuilt.prompt).not.toContain(RESPONDENT_T2_TEXT);
+    expect(respondentDealBuilt.prompt).toContain(RESPONDENT_T2_TEXT);
+    expect(respondentDealBuilt.prompt).not.toContain(CLAIMANT_T2_TEXT);
+    const claimantDeal = await run.model.advocate({ input: claimantDealBuilt.input, prompt: claimantDealBuilt.prompt, evidence: claimantDealBuilt.evidence });
+    const respondentDeal = await run.model.advocate({ input: respondentDealBuilt.input, prompt: respondentDealBuilt.prompt, evidence: respondentDealBuilt.evidence });
+
+    const confidentialTexts = documents.filter((doc) => doc.tier === "Confidential").flatMap((doc) => [doc.title, doc.extractedText]);
+    const sharedRecordTexts = documents.filter((doc) => doc.tier === "Shared").flatMap((doc) => [doc.title, doc.extractedText]);
+    const resolution = await resolveDealTerms({
+      model: run.model,
+      merits: run.neutral,
+      firstCases: { claimant: claimantDeal, respondent: respondentDeal },
+      regeneratedCases: { claimant: run.claimantCase, respondent: run.respondentCase },
+      confidentialTexts,
+      sharedRecordTexts,
+    });
+    expect(resolution.status).toBe("regenerated-passed");
+    expect(resolution.regenerated).toBe(true);
+    expect(resolution.dealText).not.toBeNull();
+    expect(resolution.dealText).not.toContain(CLAIMANT_T2_TEXT);
+    expect(resolution.dealText).not.toContain(RESPONDENT_T2_TEXT);
+    expect(resolution.dealText).toContain("$32,100");
+    expect({ ...run.neutral, evidence: [...run.neutral.evidence], citations: [...run.neutral.citations] }).toEqual(meritsBefore);
+
+    const signal = proposalSignalFor({ given: true, amount: 10000 }, { given: true, amount: 90000 }, run.neutral.merits);
+    const checks = (await checkCitations(recordedCitationChecker(), "neutral", run.neutral.citations)).checks;
+    const content = buildProposalContent({
+      version: 1,
+      merits: run.neutral,
+      dealTerms: resolution.dealText ?? "",
+      citations: [...checks],
+      limitsSignal: signal,
+      respondentAbsent: false,
+    });
+    expect(content.merits.number).toBe(meritsBefore.merits);
+    expect(canonicalProposalBytes(content)).toContain(`"number":${meritsBefore.merits}`);
+  });
+
+  // spec/submissions.md, "Story: Submit material in three tiers"
+  it("flags a planted verbatim tier 2 passage and a near-verbatim one, passes a clean passage, and holds when regeneration still flags", async () => {
+    expect(LEAK_VERBATIM_TOKENS).toBe(5);
+    expect(LEAK_NEAR_RATIO).toBe(0.3);
+    const planted = leakCheck([`Reasoning. ${CLAIMANT_T2_TEXT.toUpperCase()}!!`], [CLAIMANT_T2_TEXT], [SHARED_TEXT]);
+    expect(planted).toEqual({ flagged: true, verbatim: true, nearVerbatim: true });
+
+    const nearText = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima";
+    const nearShared = "alpha bravo charlie xray echo foxtrot golf xray india juliet kilo xray";
+    const near = leakCheck([nearShared], [nearText], []);
+    expect(near.flagged).toBe(true);
+    expect(near.verbatim).toBe(false);
+
+    const clean = leakCheck(["The claimant was likely to succeed and damages were agreed at sixty thousand dollars."], [CLAIMANT_T2_TEXT], [SHARED_TEXT]);
+    expect(clean).toEqual({ flagged: false, verbatim: false, nearVerbatim: false });
+
+    const onRecord = leakCheck([SHARED_TEXT], [SHARED_TEXT], [SHARED_TEXT]);
+    expect(onRecord.flagged).toBe(false);
+
+    const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
+    const documents = await store.listDocuments();
+    const run = await meritsRun(documents);
+    const leakingCase = { side: "Claimant" as const, text: `Position: ${CLAIMANT_T2_TEXT}`, evidence: [1], citations: [] };
+    const held = await resolveDealTerms({
+      model: run.model,
+      merits: run.neutral,
+      firstCases: { claimant: leakingCase, respondent: run.respondentCase },
+      regeneratedCases: { claimant: leakingCase, respondent: run.respondentCase },
+      confidentialTexts: [CLAIMANT_T2_TEXT],
+      sharedRecordTexts: [SHARED_TEXT],
+    });
+    expect(held).toEqual({ status: "held-for-reviewer", dealText: null, citations: [], regenerated: true });
+  });
+
+  // spec/dispute.md, "Deal terms can't change the merits number"; spec/submissions.md, "Story: Submit material in three tiers"
+  it("passes a clean short tier 2 passage on the first deal attempt without regenerating", async () => {
+    const { store } = await seeded({ claimant: "Cash tight.", respondent: "Terms flexible." });
+    const documents = await store.listDocuments();
+    const run = await meritsRun(documents);
+    const claimantDealBuilt = advocateRequest(documents, "Claimant", "DealTerms");
+    const respondentDealBuilt = advocateRequest(documents, "Respondent", "DealTerms");
+    const claimantDeal = await run.model.advocate({ input: claimantDealBuilt.input, prompt: claimantDealBuilt.prompt, evidence: claimantDealBuilt.evidence });
+    const respondentDeal = await run.model.advocate({ input: respondentDealBuilt.input, prompt: respondentDealBuilt.prompt, evidence: respondentDealBuilt.evidence });
+    const resolution = await resolveDealTerms({
+      model: run.model,
+      merits: run.neutral,
+      firstCases: { claimant: claimantDeal, respondent: respondentDeal },
+      regeneratedCases: { claimant: run.claimantCase, respondent: run.respondentCase },
+      confidentialTexts: ["Cash tight.", "Terms flexible."],
+      sharedRecordTexts: [SHARED_TEXT],
+    });
+    expect(resolution.status).toBe("passed");
+    expect(resolution.regenerated).toBe(false);
+    expect(resolution.dealText).toContain("Cash tight.");
+  });
+
+  // spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"
+  it("computes the limits signal for every version, identically, including the no-limit answer, and never carries an amount", async () => {
+    const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
+    const documents = await store.listDocuments();
+    const run = await meritsRun(documents);
+    const cases: { readonly floor: { given: boolean; amount: number }; readonly ceiling: { given: boolean; amount: number }; readonly expected: string }[] = [
+      { floor: { given: true, amount: 10000 }, ceiling: { given: true, amount: 90000 }, expected: "WithinBothLimits" },
+      { floor: { given: true, amount: 40000 }, ceiling: { given: true, amount: 90000 }, expected: "NotWithinBothLimits" },
+      { floor: { given: true, amount: 10000 }, ceiling: { given: true, amount: 30000 }, expected: "NotWithinBothLimits" },
+      { floor: { given: false, amount: 0 }, ceiling: { given: true, amount: 90000 }, expected: "NotWithinBothLimits" },
+      { floor: { given: true, amount: 10000 }, ceiling: { given: false, amount: 0 }, expected: "NotWithinBothLimits" },
+      { floor: { given: false, amount: 12345001 }, ceiling: { given: false, amount: 98765002 }, expected: "NotWithinBothLimits" },
+    ];
+    for (const item of cases) {
+      const signal = proposalSignalFor(item.floor, item.ceiling, run.neutral.merits);
+      expect(signal).toBe(item.expected);
+      const content = buildProposalContent({
+        version: 3,
+        merits: run.neutral,
+        dealTerms: "Payable in three monthly instalments.",
+        citations: [],
+        limitsSignal: signal,
+        respondentAbsent: false,
+      });
+      const bytes = canonicalProposalBytes(content);
+      expect(bytes).toContain(`"limitsSignal":"${item.expected}"`);
+      expect(bytes).not.toContain(String(CLAIMANT_LIMIT));
+      expect(bytes).not.toContain(String(RESPONDENT_LIMIT));
+      expect(bytes).not.toContain("12345001");
+      expect(bytes).not.toContain("98765002");
+    }
+    const limits = await store.privateLimits();
+    expect(proposalSignalFor(limits.claimant, limits.respondent, run.neutral.merits)).toBe("NotWithinBothLimits");
+  });
+
+  // spec/dispute.md, "Both parties receive the same proposal"
+  it("canonicalises one proposal whose bytes and hash are identical however the content object is built", async () => {
+    const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
+    const documents = await store.listDocuments();
+    const run = await meritsRun(documents);
+    const checks = (await checkCitations(recordedCitationChecker(), "neutral", run.neutral.citations)).checks;
+    const signal = proposalSignalFor({ given: true, amount: 10000 }, { given: true, amount: 90000 }, run.neutral.merits);
+    const first = buildProposalContent({
+      version: 1,
+      merits: run.neutral,
+      dealTerms: "Payable in three monthly instalments.",
+      citations: [...checks],
+      limitsSignal: signal,
+      respondentAbsent: false,
+    });
+    const second = buildProposalContent({
+      version: 1,
+      merits: run.neutral,
+      dealTerms: "Payable in three monthly instalments.",
+      citations: [...checks],
+      limitsSignal: signal,
+      respondentAbsent: false,
+    });
+    const shuffled: ProposalContent = {
+      demoStamp: first.demoStamp,
+      respondentAbsent: first.respondentAbsent,
+      limitsSignal: first.limitsSignal,
+      citations: first.citations.map((check) => ({ shown: check.shown, result: check.result, source: check.source, citation: check.citation })),
+      evidence: [...first.evidence],
+      dealTerms: first.dealTerms,
+      merits: {
+        reasoning: first.merits.reasoning,
+        timeAdjustment: first.merits.timeAdjustment,
+        respondentCosts: first.merits.respondentCosts,
+        claimantCosts: first.merits.claimantCosts,
+        damages: first.merits.damages,
+        chancePercent: first.merits.chancePercent,
+        number: first.merits.number,
+      },
+      version: first.version,
+    };
+    const firstBytes = canonicalProposalBytes(first);
+    expect(canonicalProposalBytes(second)).toBe(firstBytes);
+    expect(canonicalProposalBytes(shuffled)).toBe(firstBytes);
+    expect(await proposalHash(firstBytes)).toBe(await proposalHash(canonicalProposalBytes(shuffled)));
+    expect(await proposalHash(firstBytes)).toMatch(/^[0-9a-f]{64}$/);
+    const otherDeal = buildProposalContent({
+      version: 1,
+      merits: run.neutral,
+      dealTerms: "Payable in six monthly instalments.",
+      citations: [...checks],
+      limitsSignal: signal,
+      respondentAbsent: false,
+    });
+    expect(canonicalProposalBytes(otherDeal)).not.toBe(firstBytes);
+    expect(JSON.stringify(otherDeal.merits)).toBe(JSON.stringify(first.merits));
+  });
+
+  // spec/citations.md, "A citation is shown as established law only when the checker verified it"; spec/citations.md, "A proposal presents its citations as established only when every one was verified"
+  it("never presents an unverified citation as established inside the canonical proposal", async () => {
+    const outcome = await checkCitations(recordedCitationChecker(), "neutral", [CITATION_JACOB_YOUNGS, CITATION_MADE_UP]);
+    const byCitation = new Map(outcome.checks.map((check) => [check.citation, check]));
+    expect(byCitation.get(CITATION_JACOB_YOUNGS)?.shown).toBe("Established");
+    expect(byCitation.get(CITATION_MADE_UP)?.shown).toBe("Unverified");
+    const madeUp = byCitation.get(CITATION_MADE_UP);
+    if (madeUp === undefined) throw new Error("missing check");
+    expect(citationLabel(madeUp)).toContain("unverified");
+    expect(presentsAsEstablished(outcome.checks)).toBe(false);
+    expect(presentsAsEstablished([byCitation.get(CITATION_JACOB_YOUNGS) as CitationCheck])).toBe(true);
+
+    const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
+    const run = await meritsRun(await store.listDocuments());
+    const content = buildProposalContent({
+      version: 1,
+      merits: run.neutral,
+      dealTerms: "Payable in three monthly instalments.",
+      citations: outcome.checks,
+      limitsSignal: "WithinBothLimits",
+      respondentAbsent: false,
+    });
+    expect(content.citations).toEqual([
+      { citation: CITATION_JACOB_YOUNGS, source: "neutral", result: "Verified", shown: "Established" },
+      { citation: CITATION_MADE_UP, source: "neutral", result: "NotFound", shown: "Unverified" },
+    ]);
+    expect(canonicalProposalBytes(content)).toContain('"shown":"Unverified"');
+    expect(canonicalProposalBytes(content)).not.toContain("established law");
+  });
+
+  // spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"
+  it("refuses a live run start for an unpaid, unjoined, unsubmitted or demo dispute, and allows a joined paid both-submitted one", () => {
+    const filed = file(disputeInitial, "Claimant", sampleFiling);
+    expect(liveRunStartGate(filed, [docView(1, "Claimant", "Shared")], []).ok).toBe(false);
+    const claimantPaid = pay(filed, "Claimant");
+    const served = recordService(claimantPaid, "Platform");
+    expect(liveRunStartGate(served, [docView(1, "Claimant", "Shared")], ["Claimant"]).ok).toBe(false);
+    const acknowledged = acknowledge(served, "Respondent");
+    const bothPaid = pay(acknowledged, "Respondent");
+    const joined = join(bothPaid, "Respondent");
+    expect(joined.phase).toBe("Open");
+    expect(liveRunStartGate(joined, [], []).ok).toBe(false);
+    expect(liveRunStartGate(joined, [docView(1, "Claimant", "Shared")], []).ok).toBe(false);
+    expect(liveRunStartGate(joined, [docView(1, "Claimant", "Shared"), docView(2, "Respondent", "Shared")], [])).toEqual({ ok: true });
+    expect(liveRunStartGate(joined, [docView(1, "Claimant", "Shared")], ["Respondent"])).toEqual({ ok: true });
+    expect(liveRunStartGate(joined, [docView(1, "Claimant", "Confidential"), docView(2, "Respondent", "Confidential")], []).ok).toBe(false);
+    const demo = openDemo(disputeInitial, "Platform", 1000);
+    expect(liveRunStartGate(demo, [docView(1, "Claimant", "Shared"), docView(2, "Respondent", "Shared")], []).ok).toBe(false);
+    const absentServed = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform");
+    const absentClocked = clock(absentServed, "Platform", 15);
+    const absent = goAheadWithout(absentClocked, "Platform");
+    expect(absent.phase).toBe("Open");
+    expect(absent.respondentAbsent).toBe(true);
+    expect(liveRunStartGate(absent, [docView(1, "Claimant", "Shared")], [])).toEqual({ ok: true });
+  });
+});

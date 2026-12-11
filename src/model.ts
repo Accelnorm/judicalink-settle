@@ -39,6 +39,7 @@ export const providerTermsConfirmed: Record<Provider, boolean> = {
 export interface AdvocateRequest {
   readonly input: AdvocateInput;
   readonly prompt: string;
+  readonly evidence?: readonly DemoEvidence[];
 }
 
 /** What one advocate run returned: the case text, the evidence it cites, and the legal authorities it cites. */
@@ -55,6 +56,22 @@ export interface NeutralRequest {
   readonly claimantCase: AdvocateOutput;
   readonly respondentCase: AdvocateOutput;
   readonly prompt: string;
+  readonly amountInDispute?: number;
+  readonly realSubmission?: boolean;
+}
+
+/** The deal-terms step's run: the fixed merits output, both sides' deal-terms cases, and its prompt. The merits number is an input here, never an output. */
+export interface DealTermsRequest {
+  readonly merits: NeutralOutput;
+  readonly claimantCase: AdvocateOutput;
+  readonly respondentCase: AdvocateOutput;
+  readonly prompt: string;
+}
+
+/** What the deal-terms step returned: the deal terms text and any legal authorities it cited. It carries no merits number. */
+export interface DealTermsOutput {
+  readonly text: string;
+  readonly citations: readonly string[];
 }
 
 /** What the neutral step returned: the merits number, the figures behind it, the full reasoning and its citations. */
@@ -83,11 +100,12 @@ export interface TranslationOutput {
   readonly sourceLanguage: string;
 }
 
-/** The single model interface: one advocate method, one neutral method and one translation method, so another provider can be added behind it. */
+/** The single model interface: one advocate method, one neutral method, one deal-terms method and one translation method, so another provider can be added behind it. */
 export interface ModelClient {
   readonly config: ModelConfig;
   advocate(request: AdvocateRequest): Promise<AdvocateOutput>;
   neutral(request: NeutralRequest): Promise<NeutralOutput>;
+  dealTerms(request: DealTermsRequest): Promise<DealTermsOutput>;
   translate(request: TranslationRequest): Promise<TranslationOutput>;
 }
 
@@ -132,6 +150,20 @@ export function buildNeutralPrompt(
     `Shared record:\n${record}`,
     `The Claimant's case: ${claimantCase.text}`,
     `The Respondent's case: ${respondentCase.text}`,
+  ].join("\n");
+}
+
+/** The deal-terms prompt: the already-fixed merits number and both sides' deal-terms cases. It asks for terms only; the merits number cannot be changed here. */
+export function buildDealTermsPrompt(
+  merits: NeutralOutput,
+  claimantCase: AdvocateOutput,
+  respondentCase: AdvocateOutput,
+): string {
+  return [
+    "You are the deal-terms step. The merits number below is already fixed and must not change. Propose only the form of the deal: payment schedule, timing and non-money terms.",
+    `Merits number (fixed): $${merits.merits.toLocaleString("en-US")}. Evidence relied on for the merits: ${merits.evidence.join(", ")}.`,
+    `The Claimant's deal-terms case: ${claimantCase.text}`,
+    `The Respondent's deal-terms case: ${respondentCase.text}`,
   ].join("\n");
 }
 
@@ -182,16 +214,33 @@ function uploadMeritsFigures(prompt: string): DemoMeritsInputs {
 export function recordedModel(): ModelClient {
   return {
     config: modelConfig,
-    advocate: async ({ input, prompt }) => {
+    advocate: async ({ input, prompt, evidence }) => {
       const demo = caseForPrompt(prompt);
       if (demo !== undefined) {
         const recorded = input.side === "Respondent" ? demo.respondentCase : demo.claimantCase;
         return { side: input.side, text: recorded.text, evidence: [...recorded.evidence], citations: [...recorded.citations] };
       }
+      if (input.purpose === "DealTerms") {
+        const byId = new Map((evidence ?? []).map((item) => [item.id, item] as const));
+        const cited = [...input.record, ...input.confidential].map((doc) => doc.id);
+        const priorities = input.confidential
+          .map((doc) => byId.get(doc.id)?.text)
+          .filter((text): text is string => text !== undefined)
+          .join(" | ");
+        return {
+          side: input.side,
+          text:
+            priorities === ""
+              ? `The ${input.side}'s deal-terms case (recorded response) relies on evidence ${cited.join(", ")}.`
+              : `The ${input.side}'s deal-terms case (recorded response) relies on evidence ${cited.join(", ")} and states this side's confidential priorities: ${priorities}`,
+          evidence: cited,
+          citations: [CITATION_JACOB_YOUNGS],
+        };
+      }
       const cited = input.record.map((doc) => doc.id);
       return {
         side: input.side,
-        text: `The ${input.side}'s case on this demo upload (recorded response) relies on evidence ${cited.join(", ")} from the shared record.`,
+        text: `The ${input.side}'s case (recorded response) relies on evidence ${cited.join(", ")} from the shared record.`,
         evidence: cited,
         citations: [CITATION_JACOB_YOUNGS],
       };
@@ -201,10 +250,18 @@ export function recordedModel(): ModelClient {
       language: "en",
       sourceLanguage: language,
     }),
-    neutral: async ({ input, prompt }) => {
+    dealTerms: async ({ merits, claimantCase, respondentCase }) => ({
+      text: [
+        `Deal terms (recorded response): the merits number ${money(merits.merits)} is payable in three monthly instalments after signing, with a mutual release on payment in full.`,
+        `Claimant deal position taken into account: ${claimantCase.text}`,
+        `Respondent deal position taken into account: ${respondentCase.text}`,
+      ].join("\n"),
+      citations: [],
+    }),
+    neutral: async ({ input, prompt, amountInDispute, realSubmission }) => {
       const demo = caseForPrompt(prompt);
       if (demo === undefined) {
-        const figures = uploadMeritsFigures(prompt);
+        const figures = amountInDispute === undefined ? uploadMeritsFigures(prompt) : { ...uploadMeritsFigures(prompt), damages: amountInDispute, claimantCosts: Math.round(amountInDispute * 0.05), respondentCosts: Math.round(amountInDispute * 0.04), timeAdjustment: -Math.round(amountInDispute * 0.02) };
         const cited = input.record.map((doc) => doc.id);
         const m: DemoMeritsInputs = { ...figures, evidence: cited };
         const merits = meritsNumber(m.chancePercent, m.damages, m.claimantCosts, m.respondentCosts, m.timeAdjustment);
@@ -215,7 +272,9 @@ export function recordedModel(): ModelClient {
           `Time adjustment: less ${money(-m.timeAdjustment)}, for the time a decision would take.`,
           `Merits number: ${money(merits)}.`,
           `Evidence relied on: ${cited.map((id) => `Evidence ${id}`).join(", ")}.`,
-          "This is a demo figure from a recorded response over the uploaded documents, shown so the arithmetic can be checked; it is not a proposal and binds nobody.",
+          realSubmission === true
+            ? "Computed by the recorded fake provider at the model boundary over the shared record above; a live model is not called in this build. The arithmetic is shown so it can be checked."
+            : "This is a demo figure from a recorded response over the uploaded documents, shown so the arithmetic can be checked; it is not a proposal and binds nobody.",
         ].join("\n");
         return {
           merits,

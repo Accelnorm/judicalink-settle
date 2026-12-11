@@ -11,6 +11,9 @@ import type { CitationCheck, CitationSource } from "./citations.ts";
 export type { SessionUser };
 import type { DemoId } from "./demo.ts";
 import type { AdvocateOutput, ModelConfig, NeutralOutput } from "./model.ts";
+import type { ProposalContent } from "./proposal.ts";
+
+export type { ProposalContent };
 
 export interface Opened {
   readonly id: string;
@@ -717,6 +720,169 @@ export interface SubmissionForm {
 /** Submits one tier 1, tier 2 or tier 3 item as the signed-in party; the server refuses until the privilege warning was seen. */
 export async function submitOneSubmission(id: string, input: SubmissionForm): Promise<SubmissionsView> {
   return submissionsViewOf(await call(`/api/disputes/${id}/submissions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) }));
+}
+
+/** One step of a live run, as the Worker keeps it between requests: which step runs next and what has come back so far. */
+export interface LiveRun {
+  readonly stage:
+    | "claimant-merits"
+    | "respondent-merits"
+    | "neutral-merits"
+    | "deal-terms"
+    | "delivery"
+    | "done"
+    | "awaiting-review"
+    | "held-for-reviewer";
+  readonly claimantCase?: AdvocateOutput;
+  readonly respondentCase?: AdvocateOutput;
+  readonly neutral?: NeutralOutput;
+  readonly dealTerms?: string;
+  readonly regenerated?: boolean;
+  readonly leakStatus?: "passed" | "regenerated-passed" | "held-for-reviewer";
+  readonly limitsSignal?: string;
+  readonly proposalHash?: string;
+  readonly proposalVersion?: number;
+  readonly citationLog: readonly CitationCheck[];
+  readonly config: ModelConfig;
+}
+
+export interface LiveProgress {
+  readonly state: Dispute;
+  readonly run: LiveRun;
+}
+
+export interface ProposalView {
+  readonly proposal: ProposalContent | null;
+  readonly proposalBytes: string | null;
+  readonly hash: string | null;
+  readonly version: number;
+}
+
+const liveStages = [
+  "claimant-merits",
+  "respondent-merits",
+  "neutral-merits",
+  "deal-terms",
+  "delivery",
+  "done",
+  "awaiting-review",
+  "held-for-reviewer",
+] as const;
+
+const liveRunOf = (body: unknown): LiveRun => {
+  const raw = isRecord(body) ? body.run : undefined;
+  const config = isRecord(body) ? body.config : undefined;
+  if (!isRecord(raw) || !isRecord(config)) throw new Error("The server answered something that is not a live run");
+  if (!(liveStages as readonly string[]).includes(raw.stage as string)) throw new Error("The server answered something that is not a live run");
+  if (typeof config.model !== "string" || typeof config.inferenceGeo !== "string" || typeof config.termsConfirmed !== "boolean") {
+    throw new Error("The server answered something that is not a live run");
+  }
+  if (config.provider !== "Claude" && config.provider !== "Gemini") throw new Error("The server answered something that is not a live run");
+  const claimantCase = raw.claimantCase === undefined ? undefined : advocateOf(raw.claimantCase);
+  const respondentCase = raw.respondentCase === undefined ? undefined : advocateOf(raw.respondentCase);
+  const neutral = raw.neutral === undefined ? undefined : neutralOf(raw.neutral);
+  const citationLog = citationLogOf(raw.citationLog);
+  if (
+    (raw.claimantCase !== undefined && claimantCase === undefined) ||
+    (raw.respondentCase !== undefined && respondentCase === undefined) ||
+    (raw.neutral !== undefined && neutral === undefined) ||
+    citationLog === undefined
+  ) {
+    throw new Error("The server answered something that is not a live run");
+  }
+  return {
+    stage: raw.stage as LiveRun["stage"],
+    claimantCase,
+    respondentCase,
+    neutral,
+    dealTerms: typeof raw.dealTerms === "string" ? raw.dealTerms : undefined,
+    regenerated: typeof raw.regenerated === "boolean" ? raw.regenerated : undefined,
+    leakStatus:
+      raw.leakStatus === "passed" || raw.leakStatus === "regenerated-passed" || raw.leakStatus === "held-for-reviewer" ? raw.leakStatus : undefined,
+    limitsSignal: typeof raw.limitsSignal === "string" ? raw.limitsSignal : undefined,
+    proposalHash: typeof raw.proposalHash === "string" ? raw.proposalHash : undefined,
+    proposalVersion: typeof raw.proposalVersion === "number" ? raw.proposalVersion : undefined,
+    citationLog,
+    config: {
+      provider: config.provider,
+      model: config.model,
+      inferenceGeo: "us",
+      termsConfirmed: config.termsConfirmed,
+    },
+  };
+};
+
+const liveProgressOf = (body: unknown): LiveProgress => ({ state: stateOf(body), run: liveRunOf(body) });
+
+/** Starts the live run on this dispute, as the signed-in party; the server refuses until the dispute is open, paid and both sides have submitted. */
+export async function startLiveRun(id: string): Promise<LiveProgress> {
+  return liveProgressOf(await call(`/api/disputes/${id}/live-run/start`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** Runs the live run's next step (one advocate, the neutral step, deal terms with its leak check, or delivery); the stage it led to and the dispute state. */
+export async function stepLiveRun(id: string): Promise<LiveProgress> {
+  return liveProgressOf(await call(`/api/disputes/${id}/live-run/step`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** The live run kept for this dispute for the signed-in party, if one was started; a dispute with no run answers undefined. */
+export async function loadLiveRun(id: string): Promise<LiveRun | undefined> {
+  const response = await fetch(`/api/disputes/${id}/live-run`, { credentials: "same-origin" });
+  const body: unknown = await response.json();
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error((body as { error?: string } | null)?.error ?? `HTTP ${response.status}`);
+  return isRecord(body) && body.run == null ? undefined : liveRunOf(body);
+}
+
+const canonicalCitationOf = (value: unknown): ProposalContent["citations"][number] | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.citation !== "string" || typeof value.source !== "string" || typeof value.result !== "string" || typeof value.shown !== "string") {
+    return undefined;
+  }
+  return { citation: value.citation, source: value.source, result: value.result, shown: value.shown };
+};
+
+const proposalContentOf = (value: unknown): ProposalContent | undefined => {
+  if (!isRecord(value) || typeof value.version !== "number" || typeof value.dealTerms !== "string") return undefined;
+  if (!isRecord(value.merits) || typeof value.merits.reasoning !== "string") return undefined;
+  const meritsRecord = value.merits;
+  const figures = ["number", "chancePercent", "damages", "claimantCosts", "respondentCosts", "timeAdjustment"] as const;
+  if (!figures.every((field) => typeof meritsRecord[field] === "number")) return undefined;
+  const evidence = numbers(value.evidence);
+  if (evidence === undefined || !Array.isArray(value.citations)) return undefined;
+  const citations = value.citations.map(canonicalCitationOf);
+  if (citations.some((citation) => citation === undefined)) return undefined;
+  if (value.limitsSignal !== "WithinBothLimits" && value.limitsSignal !== "NotWithinBothLimits") return undefined;
+  const pick = (field: (typeof figures)[number]) => meritsRecord[field] as number;
+  return {
+    version: value.version,
+    merits: {
+      number: pick("number"),
+      chancePercent: pick("chancePercent"),
+      damages: pick("damages"),
+      claimantCosts: pick("claimantCosts"),
+      respondentCosts: pick("respondentCosts"),
+      timeAdjustment: pick("timeAdjustment"),
+      reasoning: meritsRecord.reasoning as string,
+    },
+    dealTerms: value.dealTerms,
+    evidence,
+    citations: citations as ProposalContent["citations"],
+    limitsSignal: value.limitsSignal,
+    respondentAbsent: value.respondentAbsent === true,
+    demoStamp: value.demoStamp === true,
+  };
+};
+
+/** The one stored proposal for this dispute, as the signed-in party: the same canonical bytes whichever party asks. */
+export async function loadProposal(id: string): Promise<ProposalView> {
+  const body = await call(`/api/disputes/${id}/proposal`);
+  if (!isRecord(body)) throw new Error("The server answered something that is not a proposal");
+  if (body.proposal === null) return { proposal: null, proposalBytes: null, hash: null, version: 0 };
+  const proposal = proposalContentOf(body.proposal);
+  if (proposal === undefined || typeof body.proposalBytes !== "string" || typeof body.hash !== "string") {
+    throw new Error("The server answered something that is not a proposal");
+  }
+  return { proposal, proposalBytes: body.proposalBytes, hash: body.hash, version: typeof body.version === "number" ? body.version : proposal.version };
 }
 
 /** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */

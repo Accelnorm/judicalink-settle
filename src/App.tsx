@@ -20,12 +20,16 @@ import {
   loadUploadStatus,
   logIn,
   logOut,
+  loadLiveRun,
+  loadProposal,
   loadSubmissions,
   respondentStep,
   send,
   submitOneSubmission,
   serveRespondentNotice,
+  startLiveRun,
   startPaymentCheckout,
+  stepLiveRun,
   signUp,
   startDemo,
   startUploadDemo,
@@ -34,6 +38,8 @@ import {
   verifyEmail,
   type DashboardEntry,
   type DemoRun,
+  type LiveRun,
+  type ProposalView,
   type PaymentCheckout,
   type RespondentNotice,
   type DevInboxEntry,
@@ -86,6 +92,18 @@ function runLabel(run: DemoRun): string {
   if (run.stage === "respondent") return "Building the respondent's case\u2026";
   if (run.stage === "neutral") return "Running the neutral step and checking its citations\u2026";
   return "Demo complete \u2014 demo, not a proposal";
+}
+
+/** What the page says while a live run works through its steps, one step at a time. */
+function liveRunLabel(run: LiveRun): string {
+  if (run.stage === "claimant-merits") return "Next step: build the claimant's merits case from tier 1 only.";
+  if (run.stage === "respondent-merits") return "Next step: build the respondent's merits case from tier 1 only.";
+  if (run.stage === "neutral-merits") return "Next step: run the neutral merits step from tier 1 and both merits cases.";
+  if (run.stage === "deal-terms") return "Next step: deal terms from each side's own tier 2, then the leak check before anything is drafted.";
+  if (run.stage === "delivery") return "Next step: deliver the proposal if the rules allow delivery now.";
+  if (run.stage === "awaiting-review") return "Proposal drafted and waiting: delivery follows only when the rules allow it (human review may be required).";
+  if (run.stage === "held-for-reviewer") return "Held for a human reviewer and not delivered: the leak check flagged the candidate twice.";
+  return "Live run complete.";
 }
 
 /** One step's legal citations, each with the checker's answer beside it: checked only when verified. */
@@ -155,6 +173,9 @@ export function App() {
   const [subLimit, setSubLimit] = useState("");
   const [subPrivilegeSeen, setSubPrivilegeSeen] = useState(false);
   const [subMessage, setSubMessage] = useState<string>();
+  const [liveRun, setLiveRun] = useState<LiveRun>();
+  const [liveProposal, setLiveProposal] = useState<ProposalView>();
+  const [liveMessage, setLiveMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -205,6 +226,14 @@ export function App() {
       (view) => changes.current === before && setScoped(view),
       () => undefined,
     );
+    loadLiveRun(first).then(
+      (stored) => changes.current === before && setLiveRun(stored),
+      () => undefined,
+    );
+    loadProposal(first).then(
+      (stored) => changes.current === before && setLiveProposal(stored),
+      () => undefined,
+    );
   }, []);
 
   // The address names the dispute shown, so that a reload shows it again.
@@ -239,6 +268,9 @@ export function App() {
       setUploaded([]);
       setDeletionLog([]);
       setScoped(undefined);
+      setLiveRun(undefined);
+      setLiveProposal(undefined);
+      setLiveMessage(undefined);
     });
 
   const take = (step: Step) =>
@@ -262,6 +294,15 @@ export function App() {
         setRespondentNotices(await loadRespondentNotices(id));
       } catch {
         setRespondentNotices([]);
+      }
+    }
+    if (id !== undefined) {
+      try {
+        setLiveRun(await loadLiveRun(id));
+        setLiveProposal(await loadProposal(id));
+      } catch {
+        setLiveRun(undefined);
+        setLiveProposal(undefined);
       }
     }
   };
@@ -361,6 +402,40 @@ export function App() {
           ? "Private limit stored for code alone. You see only that a limit was given; no amount is shown to you here or to the other side."
           : "Submitted. The other side sees only tier 1 material; your tier 2 submission is shown to you, your own advocate for deal terms, the neutral step and the reviewer only.",
       );
+    });
+
+  const doStartLive = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const progress = await startLiveRun(id);
+      changes.current += 1;
+      setDispute(progress.state);
+      setLiveRun(progress.run);
+      setLiveMessage("Live run started. Run the next step to build the claimant's merits case from tier 1 only.");
+    });
+
+  const doStepLive = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const progress = await stepLiveRun(id);
+      changes.current += 1;
+      setDispute(progress.state);
+      setLiveRun(progress.run);
+      setLiveMessage(
+        progress.run.stage === "held-for-reviewer"
+          ? "Held for a human reviewer: the leak check flagged the candidate, regeneration with tier-2-free inputs still flagged, and nothing was drafted or delivered."
+          : progress.run.stage === "awaiting-review"
+            ? "Proposal drafted. It is not delivered yet: delivery follows only when the rules allow it, which may mean a human reviewer must approve first."
+            : progress.run.stage === "done"
+              ? "Live run complete. The proposal below is the same stored content for both parties."
+              : "Step complete. Run the next step to continue; the run is kept in this dispute if the page reloads.",
+      );
+      try {
+        setLiveProposal(await loadProposal(id));
+      } catch {
+        setLiveProposal(undefined);
+      }
+      await refreshDashboard();
     });
 
   const doStartPayment = () =>
@@ -1072,6 +1147,156 @@ export function App() {
                 </>
               ) : (
                 <p>Sign in as a party to this dispute to see your scoped submissions.</p>
+              )}
+            </section>
+          )}
+          {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
+            <section aria-label="Live proposal run" className="flex flex-col gap-3">
+              <h2 className="text-lg font-semibold">Live proposal run on the real submissions</h2>
+              <p>
+                Once this dispute is open, the required fee shares are paid and both sides have submitted, the merits
+                advocates and the neutral step run on tier 1 and advocate output built from tier 1 alone. A later deal-terms
+                step may use each side&apos;s own tier 2 and cannot change the merits number. In this build the model calls are
+                the recorded fake provider at the model boundary (deterministic, in-process; nothing leaves this machine and
+                a live model is blocked on the owner), and every citation is checked before it is shown.
+              </p>
+              <p data-testid="live-leak-note">
+                Before delivery, a leak check compares the proposal text and reasoning with each party&apos;s tier 2 text:
+                normalised passages of 5 or more tokens flag verbatim, and 30% or more of a tier 2 text&apos;s normalised
+                3-token passages flags near-verbatim. A flagged candidate is regenerated once with tier-2-free inputs, or held
+                for a human reviewer and not delivered. This is a check, not a proof: it cannot catch every paraphrase, short
+                phrase or other leak.
+              </p>
+              {liveRun === undefined ? (
+                <p data-testid="live-progress">No live run yet. It starts only when the dispute is open, the required shares are paid and both sides have submitted.</p>
+              ) : (
+                <p role="status" data-testid="live-progress">
+                  {liveRunLabel(liveRun)}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {liveRun === undefined && (
+                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStartLive()}>
+                    Start the live run
+                  </button>
+                )}
+                {liveRun !== undefined &&
+                  liveRun.stage !== "done" &&
+                  liveRun.stage !== "held-for-reviewer" && (
+                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStepLive()}>
+                      Run the next step
+                    </button>
+                  )}
+              </div>
+              {liveMessage !== undefined && <p role="status" data-testid="live-result">{liveMessage}</p>}
+              {liveRun?.stage === "held-for-reviewer" && (
+                <p data-testid="live-held">
+                  Held for a human reviewer (visible here as a flag only, with no tier 2 text or passage): no proposal was
+                  drafted from the flagged candidate and nothing was delivered.
+                </p>
+              )}
+              {liveRun?.leakStatus !== undefined && liveRun.stage !== "held-for-reviewer" && (
+                <p data-testid="live-leak-status">
+                  Leak check: {liveRun.leakStatus === "passed" ? "passed on the first candidate." : "flagged the first candidate; the regenerated tier-2-free candidate passed."}{" "}
+                  The check is not a proof that no tier 2 text leaked.
+                </p>
+              )}
+              {liveRun?.claimantCase !== undefined && (
+                <article>
+                  <h3 className="font-semibold">Claimant merits case (built from tier 1 only)</h3>
+                  <p>{liveRun.claimantCase.text}</p>
+                  <p>Cites evidence: {liveRun.claimantCase.evidence.join(", ")}</p>
+                </article>
+              )}
+              {liveRun?.respondentCase !== undefined && (
+                <article>
+                  <h3 className="font-semibold">Respondent merits case (built from tier 1 only)</h3>
+                  <p>{liveRun.respondentCase.text}</p>
+                  <p>Cites evidence: {liveRun.respondentCase.evidence.join(", ")}</p>
+                </article>
+              )}
+              {liveProposal?.proposal !== null && liveProposal?.proposal !== undefined && (
+                <article data-testid="live-proposal" className="flex flex-col gap-2 rounded border p-3">
+                  <h3 className="font-semibold">Proposal version {liveProposal.proposal.version} — the same for both parties</h3>
+                  <p>
+                    This proposal content is stored once and served byte-identically to both parties. Its SHA-256 hash:{" "}
+                    <code data-testid="proposal-hash">{liveProposal.hash}</code>
+                  </p>
+                  {liveProposal.proposal.respondentAbsent && <p>Respondent did not participate: this proposal is labelled accordingly and binds nobody while they are absent.</p>}
+                  <p>
+                    Merits number: <strong data-testid="live-merits">{money(liveProposal.proposal.merits.number)}</strong>
+                  </p>
+                  <ul className="list-disc pl-6">
+                    <li>Chance of the claimant prevailing: {liveProposal.proposal.merits.chancePercent}%</li>
+                    <li>Damages if the claimant prevails: {money(liveProposal.proposal.merits.damages)}</li>
+                    <li>Claimant&apos;s expected costs: {money(liveProposal.proposal.merits.claimantCosts)}</li>
+                    <li>Respondent&apos;s expected costs: {money(liveProposal.proposal.merits.respondentCosts)}</li>
+                    <li>
+                      Time adjustment:{" "}
+                      {liveProposal.proposal.merits.timeAdjustment < 0
+                        ? `less ${money(-liveProposal.proposal.merits.timeAdjustment)}`
+                        : money(liveProposal.proposal.merits.timeAdjustment)}
+                    </li>
+                  </ul>
+                  <div data-testid="live-reasoning">
+                    {liveProposal.proposal.merits.reasoning.split("\n").map((line, index) => (
+                      <p key={index}>{line}</p>
+                    ))}
+                  </div>
+                  <div>
+                    <h4 className="font-semibold">Deal terms</h4>
+                    <p className="whitespace-pre-wrap" data-testid="live-deal-terms">
+                      {liveProposal.proposal.dealTerms}
+                    </p>
+                  </div>
+                  <div>
+                    <h4 className="font-semibold">Evidence the merits number cites (all on the shared record)</h4>
+                    <ul className="list-disc pl-6" data-testid="live-evidence">
+                      {liveProposal.proposal.evidence.map((evidenceId) => {
+                        const item = scoped?.submissions.find((entry) => entry.id === evidenceId && entry.tier === "Tier1Shared");
+                        return (
+                          <li key={evidenceId}>
+                            Evidence {evidenceId}
+                            {item === undefined ? "" : ` (${item.title ?? "shared record"}, submitted by ${item.owner})`}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                  <div data-testid="live-citations">
+                    <h4 className="font-semibold">Legal citations in this proposal, checked before it was shown</h4>
+                    {liveProposal.proposal.citations.length === 0 ? (
+                      <p>No legal citations were cited.</p>
+                    ) : (
+                      citationList(
+                        liveProposal.proposal.citations.map((check) => ({
+                          citation: check.citation,
+                          source: "neutral" as CitationCheck["source"],
+                          result: check.result as CitationCheck["result"],
+                          shown: check.shown as CitationCheck["shown"],
+                        })),
+                      )
+                    )}
+                    {liveProposal.proposal.citations.length > 0 &&
+                      (presentsAsEstablished(
+                        liveProposal.proposal.citations.map((check) => ({
+                          citation: check.citation,
+                          source: "neutral" as CitationCheck["source"],
+                          result: check.result as CitationCheck["result"],
+                          shown: check.shown as CitationCheck["shown"],
+                        })),
+                      ) ? (
+                        <p>Every legal citation above was verified, so this proposal presents them as established law.</p>
+                      ) : (
+                        <p>Not every legal citation was verified. Unverified citations are flagged above and are not presented as established law.</p>
+                      ))}
+                  </div>
+                  <p data-testid="live-limits-signal">
+                    Limits signal:{" "}
+                    {liveProposal.proposal.limitsSignal === "WithinBothLimits" ? "within both private limits" : "not within both private limits"} — boolean
+                    only, no amount is shown to either party, and both parties see this same wording.
+                  </p>
+                </article>
               )}
             </section>
           )}
