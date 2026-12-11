@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -6,7 +6,8 @@
 //   GET  /api/disputes/:id         the dispute's state, audit log included
 //   POST /api/disputes/:id/events  an event, sent by the party the `x-acting-as` header names (src/acting.auth.vibe)
 //   POST /api/disputes/:id/demo-run/start  open a ready-made demo dispute; the advocates and neutral step run
-//   POST /api/disputes/:id/demo-run/step   one step of that run at a time, so progress shows between steps
+//   POST /api/disputes/:id/demo-run/step   one step of that run at a time, so progress shows between steps; each
+//                                          step's legal citations are checked and logged before the step is shown
 //   GET  /api/disputes/:id/demo-run        the run kept so far, for a page that comes back to it
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -15,6 +16,7 @@ import type { AppEnv } from "../alchemy.run.ts";
 import type { Dispute } from "../gen/dispute.ts";
 import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import { ACTING_AS, actingAs } from "../src/acting.auth.vibe";
+import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoId } from "../src/demo.ts";
 import { current, dispute, received } from "../src/dispute.vibe";
 import {
@@ -48,6 +50,7 @@ interface StoredRun {
   claimantCase?: AdvocateOutput;
   respondentCase?: AdvocateOutput;
   neutral?: NeutralOutput;
+  citationLog?: CitationCheck[];
 }
 
 type Sender = NonNullable<ReturnType<typeof actingAs>>;
@@ -143,16 +146,21 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (demo === undefined) return json({ error: "no such demo dispute" }, 400);
     const docs = demoDocs(demo);
     const model = recordedModel();
+    const checker = recordedCitationChecker();
+    const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
+      ...(await checkCitations(checker, source, citations)).checks,
+    ];
     try {
       if (run.stage === "claimant" || run.stage === "respondent") {
         const side = run.stage === "claimant" ? "Claimant" : "Respondent";
         const built = advocateInput(docs, side, "Merits");
         const prompt = buildAdvocatePrompt(built, demo.evidence);
         const output = await model.advocate({ input: built, prompt });
+        const citationLog = [...(run.citationLog ?? []), ...(await checked(run.stage, output.citations))];
         const next: StoredRun =
           side === "Claimant"
-            ? { ...run, claimantCase: output, stage: "respondent" }
-            : { ...run, respondentCase: output, stage: "neutral" };
+            ? { ...run, claimantCase: output, stage: "respondent", citationLog }
+            : { ...run, respondentCase: output, stage: "neutral", citationLog };
         this.saveRun(next);
         return this.runAnswer(await this.stateNow(), next);
       }
@@ -167,6 +175,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (!citesOnlySharedRecord(docs, [...neutral.evidence])) {
         return json({ error: "the neutral step cited evidence outside the shared record" }, 500);
       }
+      const citationLog = [...(run.citationLog ?? []), ...(await checked("neutral", neutral.citations))];
       let state = await this.stateNow();
       const events: unknown[] = [];
       if (state.phase === "Open") events.push({ type: "startRun" });
@@ -181,7 +190,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if ("error" in applied) return this.runAnswer(applied.state, run, applied.status);
         state = applied.state;
       }
-      const next: StoredRun = { ...run, neutral, stage: "done" };
+      const next: StoredRun = { ...run, neutral, stage: "done", citationLog };
       this.saveRun(next);
       return this.runAnswer(state, next);
     } catch (error) {
