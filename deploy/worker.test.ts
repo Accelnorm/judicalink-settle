@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
 import Stack from "../alchemy.run.ts";
 import type { Dispute } from "../gen/dispute.ts";
+import { CITATION_ERIE, CITATION_HOWEY, CITATION_MADE_UP } from "../src/citations.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
 
 const stage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
@@ -75,6 +76,7 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
       claimantCase?: { text?: string };
       respondentCase?: { text?: string };
       neutral?: { merits?: number; evidence?: number[]; reasoning?: string };
+      citationLog?: { citation?: string; source?: string; result?: string; shown?: string }[];
     } | null;
     config?: { provider?: string; model?: string; inferenceGeo?: string; termsConfirmed?: boolean };
   };
@@ -105,6 +107,9 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
   const afterClaimant = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
   expect(afterClaimant.body.run?.stage).toBe("respondent");
   expect(afterClaimant.body.run?.claimantCase?.text).toContain("99.9%");
+  expect(afterClaimant.body.run?.citationLog).toContainEqual({
+    citation: CITATION_ERIE, source: "claimant", result: "Verified", shown: "Established",
+  });
   const afterRespondent = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
   expect(afterRespondent.body.run?.stage).toBe("neutral");
   expect(afterRespondent.body.run?.respondentCase?.text).toContain("service credits the remedy");
@@ -122,6 +127,10 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
   expect(done.body.state?.current.demoStamp).toBe(true);
   expect(done.body.state?.current.merits).toBe(52500);
   expect(done.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 4], respondentAbsent: false });
+  expect(done.body.run?.citationLog?.filter((check) => check.source === "neutral")).toEqual([
+    { citation: CITATION_ERIE, source: "neutral", result: "Verified", shown: "Established" },
+  ]);
+  expect(done.body.run?.citationLog?.every((check) => check.result === "Verified")).toBe(true);
 
   const signed = yield* send(base, id, "Claimant", { type: "sign", authority: true });
   expect(signed.status).toBe(409);
@@ -132,4 +141,52 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
   expect(again.status).toBe(200);
   expect(again.body.run?.stage).toBe("done");
   expect(again.body.state).toEqual(done.body.state);
+}));
+
+// spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/citations.md, "A citation is shown as established law only when the checker verified it"; spec/citations.md, "A proposal presents its citations as established only when every one was verified"
+test("a made-up advocate citation is checked and flagged unverified before the proposal is shown, and the neutral cites only a verified one", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type RunBody = {
+    id?: string;
+    state?: Dispute;
+    error?: string;
+    run?: {
+      stage?: string;
+      citationLog?: { citation?: string; source?: string; result?: string; shown?: string }[];
+    } | null;
+  };
+  const callRun = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as RunBody };
+    });
+  const post = (path: string, by: string, body: unknown) =>
+    callRun(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-acting-as": by },
+      body: JSON.stringify(body),
+    });
+
+  const made = yield* callRun(`${base}/api/disputes`, { method: "POST" });
+  const id = made.body.id ?? "";
+  expect((yield* post(`/api/disputes/${id}/demo-run/start`, "Platform", { demoId: "safe" })).status).toBe(200);
+
+  const afterClaimant = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  expect(afterClaimant.body.run?.citationLog).toContainEqual({
+    citation: CITATION_HOWEY, source: "claimant", result: "Verified", shown: "Established",
+  });
+  expect(afterClaimant.body.run?.citationLog).toContainEqual({
+    citation: CITATION_MADE_UP, source: "claimant", result: "NotFound", shown: "Unverified",
+  });
+  expect(afterClaimant.body.state?.phase).toBe("Open");
+
+  yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  const done = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  expect(done.body.run?.stage).toBe("done");
+  expect(done.body.state?.phase).toBe("Delivered");
+  expect(done.body.run?.citationLog?.filter((check) => check.source === "neutral")).toEqual([
+    { citation: CITATION_HOWEY, source: "neutral", result: "Verified", shown: "Established" },
+  ]);
+  expect(done.body.run?.citationLog?.some((check) => check.result === "CheckFailed")).toBe(false);
 }));

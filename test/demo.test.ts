@@ -77,6 +77,7 @@ describe("demo disputes", () => {
         expect(output.side).toBe(side);
         expect(output.text).toBe(recorded.text);
         expect([...output.evidence]).toEqual([...recorded.evidence]);
+        expect([...output.citations]).toEqual([...recorded.citations]);
         expect(citesOnlySharedRecord(docs, [...output.evidence])).toBe(true);
       }
       const input = meritsInput(docs);
@@ -92,6 +93,7 @@ describe("demo disputes", () => {
       expect(neutral.merits).toBe(expectedMerits[demo.id]);
       expect(neutral.merits).toBe(meritsNumber(m.chancePercent, m.damages, m.claimantCosts, m.respondentCosts, m.timeAdjustment));
       expect([...neutral.evidence]).toEqual([...m.evidence]);
+      expect([...neutral.citations]).toEqual([...m.citations]);
       expect(citesOnlySharedRecord(docs, [...neutral.evidence])).toBe(true);
       expect(neutral.reasoning).toContain(`${m.chancePercent}%`);
       expect(neutral.reasoning).toContain(`$${m.damages.toLocaleString("en-US")}`);
