@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -29,11 +29,16 @@
 //   GET  /api/disputes/:id/respondent-notice  the served notice: the verified respondent by session, or localhost dev
 //   POST /api/disputes/:id/respondent/(acknowledge|join|agree)  the respondent's own session-gated steps
 //   GET|POST /api/disputes/:id/submissions  a filed dispute party's own scoped submissions (src/submissions.ts), session-gated
+//   POST /api/disputes/:id/live-run/start   a filed dispute party starts the live Mode B run (src/proposal.ts), session-gated;
+//   POST /api/disputes/:id/live-run/step    one resumable step of it at a time; the deal step leak-checks and drafts, the last
+//                                           step delivers only when the machine's deliver guard allows it
+//   GET  /api/disputes/:id/live-run         the live run so far, for a page that comes back to it
+//   GET  /api/disputes/:id/proposal         the one stored canonical proposal bytes, identical for both parties
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import type { AppEnv } from "../alchemy.run.ts";
-import { canSetQuote, isClosed, type Dispute } from "../gen/dispute.ts";
+import { canDeliver, canSetQuote, isClosed, type Dispute } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
 import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import {
@@ -61,7 +66,24 @@ import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
 import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
-import { parseSubmissionInput, scopedPayload, submitSubmission, type Party as SubmissionParty } from "../src/submissions.ts";
+import {
+  advocateRequest,
+  meritsRequest,
+  parseSubmissionInput,
+  proposalSignalFor,
+  scopedPayload,
+  submitSubmission,
+  type Party as SubmissionParty,
+} from "../src/submissions.ts";
+import {
+  buildProposalContent,
+  canonicalProposalBytes,
+  liveRunStartGate,
+  meritsEvidenceOnSharedRecord,
+  proposalHash,
+  resolveDealTerms,
+  type ProposalContent,
+} from "../src/proposal.ts";
 import {
   buildAdvocatePrompt,
   buildNeutralPrompt,
@@ -75,6 +97,8 @@ const MAX_BODY_BYTES = 16 * 1024;
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const DISPUTE_ID = /^[0-9a-f]{64}$/;
 const RUN_KEY = "demoRun";
+const LIVE_RUN_KEY = "liveRun";
+const LIVE_PROPOSAL_KEY = "liveProposal";
 
 const headers = {
   "content-type": "application/json; charset=utf-8",
@@ -95,6 +119,36 @@ interface StoredRun {
   respondentCase?: AdvocateOutput;
   neutral?: NeutralOutput;
   citationLog?: CitationCheck[];
+}
+
+type LiveStage =
+  | "claimant-merits"
+  | "respondent-merits"
+  | "neutral-merits"
+  | "deal-terms"
+  | "delivery"
+  | "done"
+  | "awaiting-review"
+  | "held-for-reviewer";
+
+interface StoredLiveRun {
+  stage: LiveStage;
+  claimantCase?: AdvocateOutput;
+  respondentCase?: AdvocateOutput;
+  neutral?: NeutralOutput;
+  dealTerms?: string;
+  regenerated?: boolean;
+  leakStatus?: "passed" | "regenerated-passed" | "held-for-reviewer";
+  limitsSignal?: string;
+  proposalHash?: string;
+  proposalVersion?: number;
+  citationLog: CitationCheck[];
+}
+
+interface StoredProposal {
+  bytes: string;
+  hash: string;
+  version: number;
 }
 
 type Sender = NonNullable<ReturnType<typeof actingAs>>;
@@ -389,6 +443,20 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   private saveRun(run: StoredRun): void {
     this.ctx.storage.kv.put(RUN_KEY, JSON.stringify(run));
+  }
+
+  private readLiveRun(): StoredLiveRun | undefined {
+    const raw = this.ctx.storage.kv.get<string>(LIVE_RUN_KEY);
+    return raw === undefined ? undefined : (JSON.parse(raw) as StoredLiveRun);
+  }
+
+  private saveLiveRun(run: StoredLiveRun): void {
+    this.ctx.storage.kv.put(LIVE_RUN_KEY, JSON.stringify(run));
+  }
+
+  private readLiveProposal(): StoredProposal | undefined {
+    const raw = this.ctx.storage.kv.get<string>(LIVE_PROPOSAL_KEY);
+    return raw === undefined ? undefined : (JSON.parse(raw) as StoredProposal);
   }
 
   private documentStore(): EncryptedDocumentStore {
@@ -778,6 +846,228 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
   }
 
+  private liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Response {
+    return json({ accepted: status === 200, state, run: run ?? null, config: modelConfig }, status);
+  }
+
+  private async proposalView(request: Request): Promise<Response> {
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "the proposal is served to a party of this dispute" }, 403);
+    const stored = this.readLiveProposal();
+    if (stored === undefined) return json({ proposal: null, proposalBytes: null, hash: null, version: 0 });
+    return json({ proposal: JSON.parse(stored.bytes) as ProposalContent, proposalBytes: stored.bytes, hash: stored.hash, version: stored.version });
+  }
+
+  private async liveRun(request: Request, action: string | undefined): Promise<Response> {
+    if (request.method === "GET" && action === undefined) {
+      return this.liveAnswer(await this.stateNow(), this.readLiveRun());
+    }
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Platform") return json({ error: "the live run is the platform's step" }, 403);
+    const text = await request.text();
+    if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+    if (text.trim() !== "") {
+      try {
+        JSON.parse(text) as unknown;
+      } catch {
+        return json({ error: "not JSON" }, 400);
+      }
+    }
+    const store = this.documentStore();
+    const documents = await store.listDocuments();
+    if (action === "start") {
+      const state = await this.stateNow();
+      const existing = this.readLiveRun();
+      if (existing !== undefined && existing.stage !== "done" && existing.stage !== "held-for-reviewer") {
+        const settledRound = existing.stage === "awaiting-review" && state.phase === "Open";
+        if (!settledRound) return this.liveAnswer(state, existing, 409);
+      }
+      if (existing !== undefined && existing.stage === "done" && state.phase !== "Open") {
+        return this.liveAnswer(state, existing, 409);
+      }
+      const limitOwners: SubmissionParty[] = [];
+      for (const owner of ["Claimant", "Respondent"] as const) {
+        if ((await store.privateLimitOf(owner)) !== undefined) limitOwners.push(owner);
+      }
+      const gate = liveRunStartGate(state, documents, limitOwners);
+      if (!gate.ok) return json({ accepted: false, error: gate.message, state, run: existing ?? null, config: modelConfig }, 409);
+      const run: StoredLiveRun = { stage: "claimant-merits", citationLog: [] };
+      this.saveLiveRun(run);
+      return this.liveAnswer(state, run);
+    }
+    if (action !== "step") return json({ error: "method not allowed" }, 405);
+    const run = this.readLiveRun();
+    if (run === undefined) return json({ error: "no live run was started for this dispute" }, 404);
+    if (run.stage === "done" || run.stage === "held-for-reviewer") return this.liveAnswer(await this.stateNow(), run);
+    const model = recordedModel();
+    const checker = recordedCitationChecker();
+    const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
+      ...(await checkCitations(checker, source, citations)).checks,
+    ];
+    try {
+      const state0 = await this.stateNow();
+      if (run.stage === "awaiting-review") {
+        if (state0.phase === "Delivered") {
+          const next: StoredLiveRun = { ...run, stage: "done" };
+          this.saveLiveRun(next);
+          return this.liveAnswer(state0, next);
+        }
+        if (!canDeliver(state0, by)) return this.liveAnswer(state0, run);
+        const appliedDeliver = await this.apply({ type: "deliver" }, by);
+        if ("error" in appliedDeliver) return this.liveAnswer(appliedDeliver.state, run, appliedDeliver.status);
+        const next: StoredLiveRun = { ...run, stage: "done" };
+        this.saveLiveRun(next);
+        return this.liveAnswer(appliedDeliver.state, next);
+      }
+      if (run.stage === "claimant-merits" && state0.phase === "Open") {
+        const started = await this.apply({ type: "startRun" }, by);
+        if ("error" in started) return this.liveAnswer(started.state, run, started.status);
+      }
+      if (run.stage === "claimant-merits" || run.stage === "respondent-merits") {
+        const side = run.stage === "claimant-merits" ? "Claimant" : "Respondent";
+        const built = advocateRequest(documents, side, "Merits");
+        const output = await model.advocate({ input: built.input, prompt: built.prompt, evidence: built.evidence });
+        const citationLog = [...run.citationLog, ...(await checked(side === "Claimant" ? "claimant" : "respondent", output.citations))];
+        const next: StoredLiveRun =
+          side === "Claimant"
+            ? { ...run, claimantCase: output, stage: "respondent-merits", citationLog }
+            : { ...run, respondentCase: output, stage: "neutral-merits", citationLog };
+        this.saveLiveRun(next);
+        return this.liveAnswer(await this.stateNow(), next);
+      }
+      if (run.stage === "neutral-merits") {
+        const claimantCase = run.claimantCase;
+        const respondentCase = run.respondentCase;
+        if (claimantCase === undefined || respondentCase === undefined) return this.liveAnswer(await this.stateNow(), run, 409);
+        const state = await this.stateNow();
+        const built = meritsRequest(documents, claimantCase, respondentCase);
+        const prompt = `${built.prompt}\nAmount in dispute: $${state.amount.toLocaleString("en-US")}`;
+        const neutral = await model.neutral({
+          input: built.input,
+          claimantCase,
+          respondentCase,
+          prompt,
+          amountInDispute: state.amount,
+          realSubmission: true,
+        });
+        if (!meritsEvidenceOnSharedRecord(documents, neutral.evidence) || neutral.evidence.length === 0) {
+          return json(
+            {
+              accepted: false,
+              error: "the neutral step cited evidence outside the shared record, so nothing was drafted",
+              state: await this.stateNow(),
+              run,
+              config: modelConfig,
+            },
+            409,
+          );
+        }
+        const citationLog = [...run.citationLog, ...(await checked("neutral", neutral.citations))];
+        const next: StoredLiveRun = { ...run, neutral, stage: "deal-terms", citationLog };
+        this.saveLiveRun(next);
+        return this.liveAnswer(await this.stateNow(), next);
+      }
+      if (run.stage === "deal-terms") {
+        const merits = run.neutral;
+        const claimantCase = run.claimantCase;
+        const respondentCase = run.respondentCase;
+        if (merits === undefined || claimantCase === undefined || respondentCase === undefined) {
+          return this.liveAnswer(await this.stateNow(), run, 409);
+        }
+        if (!meritsEvidenceOnSharedRecord(documents, merits.evidence) || merits.evidence.length === 0) {
+          return json(
+            { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: await this.stateNow(), run, config: modelConfig },
+            409,
+          );
+        }
+        const claimantDealBuilt = advocateRequest(documents, "Claimant", "DealTerms");
+        const respondentDealBuilt = advocateRequest(documents, "Respondent", "DealTerms");
+        const claimantDeal = await model.advocate({
+          input: claimantDealBuilt.input,
+          prompt: claimantDealBuilt.prompt,
+          evidence: claimantDealBuilt.evidence,
+        });
+        const respondentDeal = await model.advocate({
+          input: respondentDealBuilt.input,
+          prompt: respondentDealBuilt.prompt,
+          evidence: respondentDealBuilt.evidence,
+        });
+        const confidentialTexts = documents
+          .filter((doc) => doc.tier === "Confidential")
+          .flatMap((doc) => [doc.title, doc.extraction === "extracted" ? doc.extractedText : ""]);
+        const sharedRecordTexts = documents
+          .filter((doc) => doc.tier === "Shared")
+          .flatMap((doc) => [doc.title, doc.extraction === "extracted" ? doc.extractedText : ""]);
+        const resolution = await resolveDealTerms({
+          model,
+          merits,
+          firstCases: { claimant: claimantDeal, respondent: respondentDeal },
+          regeneratedCases: { claimant: claimantCase, respondent: respondentCase },
+          confidentialTexts,
+          sharedRecordTexts,
+        });
+        if (resolution.status === "held-for-reviewer" || resolution.dealText === null) {
+          const next: StoredLiveRun = { ...run, stage: "held-for-reviewer", leakStatus: "held-for-reviewer", regenerated: resolution.regenerated };
+          this.saveLiveRun(next);
+          return this.liveAnswer(await this.stateNow(), next);
+        }
+        const citationLog = [...run.citationLog, ...(await checked("neutral", resolution.citations))];
+        const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: merits.merits }, by);
+        if ("error" in drafted) return this.liveAnswer(drafted.state, run, drafted.status);
+        if (drafted.state.current.merits !== merits.merits) {
+          return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: drafted.state, run, config: modelConfig }, 500);
+        }
+        const limits = await store.privateLimits();
+        const limitsSignal = proposalSignalFor(limits.claimant, limits.respondent, merits.merits);
+        const content = buildProposalContent({
+          version: drafted.state.current.version,
+          merits,
+          dealTerms: resolution.dealText,
+          citations: citationLog.filter((check) => check.source === "neutral"),
+          limitsSignal,
+          respondentAbsent: drafted.state.respondentAbsent,
+        });
+        const bytes = canonicalProposalBytes(content);
+        const hash = await proposalHash(bytes);
+        this.ctx.storage.kv.put(LIVE_PROPOSAL_KEY, JSON.stringify({ bytes, hash, version: content.version } satisfies StoredProposal));
+        const next: StoredLiveRun = {
+          ...run,
+          stage: "delivery",
+          dealTerms: resolution.dealText,
+          regenerated: resolution.regenerated,
+          leakStatus: resolution.status,
+          limitsSignal,
+          proposalHash: hash,
+          proposalVersion: content.version,
+          citationLog,
+        };
+        this.saveLiveRun(next);
+        return this.liveAnswer(drafted.state, next);
+      }
+      const state = await this.stateNow();
+      if (state.phase === "Delivered") {
+        const next: StoredLiveRun = { ...run, stage: "done" };
+        this.saveLiveRun(next);
+        return this.liveAnswer(state, next);
+      }
+      if (state.phase !== "Proposed" || !canDeliver(state, by)) {
+        const next: StoredLiveRun = { ...run, stage: "awaiting-review" };
+        this.saveLiveRun(next);
+        return this.liveAnswer(state, next);
+      }
+      const delivered = await this.apply({ type: "deliver" }, by);
+      if ("error" in delivered) return this.liveAnswer(delivered.state, run, delivered.status);
+      const next: StoredLiveRun = { ...run, stage: "done" };
+      this.saveLiveRun(next);
+      return this.liveAnswer(delivered.state, next);
+    } catch (error) {
+      return json({ error: error instanceof Error ? error.message : "the live run failed", run, config: modelConfig }, 500);
+    }
+  }
+
   private async contractUpload(request: Request): Promise<Response> {
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
@@ -840,6 +1130,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (upload !== null) return this.demoUpload(request);
     const demo = /^\/api\/disputes\/[^/]+\/demo-run(?:\/(start|step))?$/.exec(new URL(request.url).pathname);
     if (demo !== null) return this.demoRun(request, demo[1]);
+    const liveRun = /^\/api\/disputes\/[^/]+\/live-run(?:\/(start|step))?$/.exec(new URL(request.url).pathname);
+    if (liveRun !== null) return this.liveRun(request, liveRun[1]);
+    const liveProposal = /^\/api\/disputes\/[^/]+\/proposal$/.exec(new URL(request.url).pathname);
+    if (liveProposal !== null) return request.method === "GET" ? this.proposalView(request) : json({ error: "method not allowed" }, 405);
     if (request.method === "GET") return json({ state: await this.runtime.runPromise(current()) });
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
@@ -1286,6 +1580,73 @@ export default {
           method: "POST",
           headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
           body: raw,
+        }),
+      );
+    }
+    const liveRunMatch = /^\/api\/disputes\/([^/]+)\/live-run(?:\/(start|step))?$/.exec(url.pathname);
+    if (liveRunMatch) {
+      const id = liveRunMatch[1] ?? "";
+      const action = liveRunMatch[2];
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if ((action === undefined && request.method !== "GET") || (action !== undefined && request.method !== "POST")) {
+        return json({ error: "method not allowed" }, 405);
+      }
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; a live run is for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      if (request.method === "GET") {
+        return stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/live-run`, {
+            method: "GET",
+            headers: { [ACTING_AS]: gate.party },
+          }),
+        );
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/live-run/${action ?? ""}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: "Platform" },
+          body: raw,
+        }),
+      );
+      if (answer.ok) {
+        try {
+          const answerState = ((await answer.clone().json()) as { state?: Dispute }).state;
+          if (answerState !== undefined) await syncRegistryState(env, id, answerState);
+        } catch {
+          // The dashboard index sync is best-effort beside the dispute's own answer.
+        }
+      }
+      return answer;
+    }
+    const proposalMatch = /^\/api\/disputes\/([^/]+)\/proposal$/.exec(url.pathname);
+    if (proposalMatch) {
+      const id = proposalMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; a proposal is for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      return stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/proposal`, {
+          method: "GET",
+          headers: { [ACTING_AS]: gate.party },
         }),
       );
     }

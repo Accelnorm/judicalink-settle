@@ -1,6 +1,7 @@
 // spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"
 // The Worker of deploy/worker.ts in local workerd, as `pnpm dev` runs it: two disputes, each in its own durable object,
 // one filed and closed, the other untouched, and requests the Worker must refuse.
+import { createHash } from "node:crypto";
 import path from "node:path";
 import type { Providers } from "@alchemy.run/cloudflare/Providers";
 import * as Test from "@alchemy.run/test/Vitest";
@@ -1103,4 +1104,264 @@ test("a filed dispute's parties submit in three tiers, each party sees only its 
   }
   expect((yield* submissionsOf(claimantCookie)).raw).not.toContain(respText);
   expect((yield* submissionsOf(respondentCookie)).raw).not.toContain(claimText);
+}));
+
+// spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/dispute.md, "Every proposal cites the evidence it relies on, all of it on the shared record"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"; spec/citations.md, "A citation is shown as established law only when the checker verified it"
+test("a joined paid real dispute runs step by step to one byte-identical proposal, with the leak check regenerating once and review guarding delivery", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type LiveBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    run?: {
+      stage?: string;
+      leakStatus?: string;
+      regenerated?: boolean;
+      limitsSignal?: string;
+      proposalHash?: string;
+      proposalVersion?: number;
+      dealTerms?: string;
+      claimantCase?: { text?: string; evidence?: number[] };
+      respondentCase?: { text?: string; evidence?: number[] };
+      neutral?: { merits?: number; evidence?: number[]; reasoning?: string };
+    } | null;
+    proposal?: {
+      version?: number;
+      merits?: { number?: number; chancePercent?: number; damages?: number };
+      dealTerms?: string;
+      evidence?: number[];
+      citations?: { citation?: string; result?: string; shown?: string }[];
+      limitsSignal?: string;
+    } | null;
+    proposalBytes?: string | null;
+    hash?: string | null;
+    limitsSignal?: string | null;
+    payment?: { intentId?: string };
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+    fee?: number;
+  };
+  const callL = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      return { status: response.status, raw, body: JSON.parse(raw) as LiveBody };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string) =>
+    callL(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callL(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const session = yield* Effect.promise(async () => {
+        const response = await fetch(`${base}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        return cookieOf(response.headers).split(";")[0] ?? "";
+      });
+      return session;
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const fileAndJoin = (prefix: string, amount: number) =>
+    Effect.gen(function* () {
+      const claimantCookie = yield* signInVerified(`${prefix}-claimant@example.test`);
+      const respondentCookie = yield* signInVerified(`${prefix}-respondent@example.test`);
+      const filed = yield* post(
+        "/api/filings",
+        {
+          kind: "Saas",
+          respondentName: "Example Respondent Ltd",
+          respondentEmail: `${prefix}-respondent@example.test`,
+          claimantInUs: true,
+          respondentInUs: true,
+          amount,
+          underClause: true,
+          clauseReference: "Section 9",
+          contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email. The payment clause is shared record text 9000." },
+          noticeAcknowledged: true,
+        },
+        claimantCookie,
+      );
+      expect(filed.status).toBe(201);
+      const id = filed.body.id ?? "";
+      yield* payShare(id, claimantCookie);
+      const served = yield* post(`/api/disputes/${id}/respondent-notice/serve`, {});
+      expect(served.status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+      yield* payShare(id, respondentCookie);
+      const joined = yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie);
+      expect(joined.status).toBe(200);
+      expect(joined.body.state?.phase).toBe("Open");
+      return { id, claimantCookie, respondentCookie };
+    });
+  const submit = (id: string, cookie: string, bodyValue: unknown) =>
+    Effect.gen(function* () {
+      const answer = yield* post(`/api/disputes/${id}/submissions`, bodyValue, cookie);
+      expect(answer.status).toBe(201);
+      return answer;
+    });
+
+  const claimantT2 = "ClaimantWordsNineOne payroll vanished during the quiet harbour rehearsal week.";
+  const respondentT2 = "RespondentWordsNineTwo ferry tickets vanished beneath the amber workshop roof yesterday.";
+  const main = yield* fileAndJoin("t09a", 60000);
+  const early = yield* post(`/api/disputes/${main.id}/live-run/start`, {}, main.claimantCookie);
+  expect(early.status).toBe(409);
+  expect(early.body.error).toContain("both sides have submitted");
+  expect(early.body.run).toBeNull();
+  expect((yield* callL(`${base}/api/disputes/${main.id}/live-run`, { headers: { cookie: main.claimantCookie } })).body.run).toBeNull();
+
+  yield* submit(main.id, main.claimantCookie, { tier: "Tier1Shared", kind: "document", title: "Delivery note", text: "Shared delivery note 9100: the work was delivered late.", privilegeWarningSeen: true });
+  yield* submit(main.id, main.respondentCookie, { tier: "Tier1Shared", kind: "argument", text: "Shared respondent argument 9200: payment was due on delivery.", privilegeWarningSeen: true });
+  yield* submit(main.id, main.claimantCookie, { tier: "Tier2Confidential", kind: "document", title: "ClaimantWordsNineOne secret title", text: claimantT2, privilegeWarningSeen: true });
+  yield* submit(main.id, main.respondentCookie, { tier: "Tier2Confidential", kind: "argument", text: respondentT2, privilegeWarningSeen: true });
+  yield* submit(main.id, main.claimantCookie, { tier: "Tier3PrivateLimit", amount: 12345, privilegeWarningSeen: true });
+  yield* submit(main.id, main.respondentCookie, { tier: "Tier3PrivateLimit", amount: 98765, privilegeWarningSeen: true });
+
+  const started = yield* post(`/api/disputes/${main.id}/live-run/start`, {}, main.claimantCookie);
+  expect(started.status).toBe(200);
+  expect(started.body.run?.stage).toBe("claimant-merits");
+  expect(started.body.state?.phase).toBe("Open");
+  expect(started.body.state?.round).toBe(0);
+
+  const step1 = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
+  expect(step1.body.run?.stage).toBe("respondent-merits");
+  expect(step1.raw).not.toContain(claimantT2);
+  expect(step1.raw).not.toContain(respondentT2);
+  const step2 = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.respondentCookie);
+  expect(step2.body.run?.stage).toBe("neutral-merits");
+  expect(step2.raw).not.toContain(claimantT2);
+  expect(step2.raw).not.toContain(respondentT2);
+  const step3 = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
+  expect(step3.body.run?.stage).toBe("deal-terms");
+  expect(step3.body.run?.neutral?.merits).toBe(32100);
+  expect(step3.body.run?.neutral?.evidence).toEqual([1, 2, 3]);
+  expect(step3.body.run?.neutral?.reasoning).toContain("60%");
+  expect(step3.body.run?.neutral?.reasoning).toContain("$32,100");
+  expect(step3.raw).not.toContain(claimantT2);
+  expect(step3.raw).not.toContain(respondentT2);
+  expect(step3.raw).not.toContain("12345");
+  expect(step3.raw).not.toContain("98765");
+
+  const step4 = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.respondentCookie);
+  expect(step4.body.run?.stage).toBe("delivery");
+  expect(step4.body.run?.leakStatus).toBe("regenerated-passed");
+  expect(step4.body.run?.regenerated).toBe(true);
+  expect(step4.body.run?.dealTerms).not.toContain(claimantT2);
+  expect(step4.body.run?.dealTerms).not.toContain(respondentT2);
+  expect(step4.body.run?.limitsSignal).toBe("WithinBothLimits");
+  expect(step4.body.state?.phase).toBe("Proposed");
+  expect(step4.body.state?.current.merits).toBe(32100);
+  expect(step4.body.state?.current.evidence).toEqual([1, 2, 3]);
+  expect(step4.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 3], respondentAbsent: false });
+
+  const proposalFor = (cookie: string) => callL(`${base}/api/disputes/${main.id}/proposal`, { headers: { cookie } });
+  const claimantProposal = yield* proposalFor(main.claimantCookie);
+  const respondentProposal = yield* proposalFor(main.respondentCookie);
+  expect(claimantProposal.status).toBe(200);
+  expect(typeof claimantProposal.body.proposalBytes).toBe("string");
+  expect(claimantProposal.body.proposalBytes).toBe(respondentProposal.body.proposalBytes);
+  expect(claimantProposal.body.hash).toBe(respondentProposal.body.hash);
+  expect(claimantProposal.body.hash).toMatch(/^[0-9a-f]{64}$/);
+  expect(claimantProposal.body.hash).toBe(createHash("sha256").update(claimantProposal.body.proposalBytes ?? "").digest("hex"));
+  expect(claimantProposal.body.hash).toBe(step4.body.run?.proposalHash);
+  expect(claimantProposal.body.proposal?.merits?.number).toBe(32100);
+  expect(claimantProposal.body.proposal?.evidence).toEqual([1, 2, 3]);
+  expect(claimantProposal.body.proposal?.limitsSignal).toBe("WithinBothLimits");
+  expect(claimantProposal.body.proposal?.dealTerms).not.toContain(claimantT2);
+  expect(claimantProposal.body.proposal?.dealTerms).not.toContain(respondentT2);
+  expect(claimantProposal.body.proposalBytes).not.toContain("12345");
+  expect(claimantProposal.body.proposalBytes).not.toContain("98765");
+  expect(claimantProposal.body.proposal?.citations?.every((check) => check.result === "Verified" && check.shown === "Established")).toBe(true);
+
+  for (const cookie of [main.claimantCookie, main.respondentCookie]) {
+    const view = yield* callL(`${base}/api/disputes/${main.id}/submissions`, { headers: { cookie } });
+    expect(view.body.limitsSignal).toBe("WithinBothLimits");
+  }
+  expect((yield* proposalFor(main.claimantCookie)).body.proposalBytes).toBe(claimantProposal.body.proposalBytes);
+
+  const awaiting = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
+  expect(awaiting.body.run?.stage).toBe("awaiting-review");
+  expect(awaiting.body.state?.phase).toBe("Proposed");
+  expect(awaiting.body.state?.log.some((entry) => entry.tag === "DeliveredEntry")).toBe(false);
+  expect((yield* send(base, main.id, "Platform", { type: "assignNeutral", neutral: 1 })).status).toBe(200);
+  expect((yield* send(base, main.id, "Neutral", { type: "approve", edited: false })).status).toBe(200);
+  const delivered = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.respondentCookie);
+  expect(delivered.body.run?.stage).toBe("done");
+  expect(delivered.body.state?.phase).toBe("Delivered");
+  expect(delivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
+  expect((yield* proposalFor(main.respondentCookie)).body.proposalBytes).toBe(claimantProposal.body.proposalBytes);
+  const respondentRunView = yield* callL(`${base}/api/disputes/${main.id}/live-run`, { headers: { cookie: main.respondentCookie } });
+  expect(respondentRunView.raw).not.toContain(claimantT2);
+  const claimantRunView = yield* callL(`${base}/api/disputes/${main.id}/live-run`, { headers: { cookie: main.claimantCookie } });
+  expect(claimantRunView.raw).not.toContain(respondentT2);
+
+  const clean = yield* fileAndJoin("t09b", 20000);
+  yield* submit(clean.id, clean.claimantCookie, { tier: "Tier1Shared", kind: "document", title: "Invoice", text: "Shared invoice 9300 for the delivered work.", privilegeWarningSeen: true });
+  yield* submit(clean.id, clean.respondentCookie, { tier: "Tier1Shared", kind: "argument", text: "Shared respondent argument 9400 about the invoice date.", privilegeWarningSeen: true });
+  yield* submit(clean.id, clean.claimantCookie, { tier: "Tier2Confidential", kind: "argument", text: "Cash tight.", privilegeWarningSeen: true });
+  yield* submit(clean.id, clean.respondentCookie, { tier: "Tier2Confidential", kind: "argument", text: "Terms flexible.", privilegeWarningSeen: true });
+  expect((yield* post(`/api/disputes/${clean.id}/live-run/start`, {}, clean.claimantCookie)).status).toBe(200);
+  yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
+  yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
+  const cleanNeutral = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
+  expect(cleanNeutral.body.run?.neutral?.merits).toBe(10700);
+  const cleanDeal = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
+  expect(cleanDeal.body.run?.stage).toBe("delivery");
+  expect(cleanDeal.body.run?.leakStatus).toBe("passed");
+  expect(cleanDeal.body.run?.regenerated).toBe(false);
+  expect(cleanDeal.body.run?.limitsSignal).toBe("NotWithinBothLimits");
+  const cleanProposal = yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.respondentCookie } });
+  expect(cleanProposal.body.proposal?.limitsSignal).toBe("NotWithinBothLimits");
+  expect(cleanProposal.body.proposal?.merits?.number).toBe(10700);
+  const cleanDelivered = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
+  expect(cleanDelivered.body.run?.stage).toBe("done");
+  expect(cleanDelivered.body.state?.phase).toBe("Delivered");
+  expect(cleanDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
+
+  const unpaidClaimant = yield* signInVerified("t09c-claimant@example.test");
+  const unpaidFiled = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t09c-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 60000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first." },
+      noticeAcknowledged: true,
+    },
+    unpaidClaimant,
+  );
+  const unpaidId = unpaidFiled.body.id ?? "";
+  const unpaidStart = yield* post(`/api/disputes/${unpaidId}/live-run/start`, {}, unpaidClaimant);
+  expect(unpaidStart.status).toBe(409);
+  expect((yield* callL(`${base}/api/disputes/${unpaidId}/live-run`, { headers: { cookie: unpaidClaimant } })).body.run).toBeNull();
+  const unpaidState = yield* call(`${base}/api/disputes/${unpaidId}`);
+  expect(unpaidState.body.state?.phase).toBe("Filed");
+  expect(unpaidState.body.state?.round).toBe(0);
+  expect(unpaidState.body.state?.paid).toEqual([]);
+  expect((yield* post(`/api/disputes/${unpaidId}/live-run/start`, {})).status).toBe(401);
 }));

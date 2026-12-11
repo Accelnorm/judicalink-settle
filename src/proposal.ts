@@ -1,0 +1,264 @@
+// spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/submissions.md, "Every piece of evidence the merits number cites is on the shared record"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "A proposal presents its citations as established only when every one was verified"
+// The live Mode B proposal at the outside-world boundary: the start gate for a real run, the leak check that runs
+// before delivery, the deal-terms resolution that regenerates tier-2-free or holds for a human reviewer, and the
+// one canonical proposal bytes both parties receive. The leak check is a test, not a proof: it compares normalised
+// token passages and cannot catch every paraphrase or short phrase (spec/submissions.md).
+import { canStartRun, feesPaid, type Dispute } from "../gen/dispute.ts";
+import { citesOnlySharedRecord, type Signal } from "../gen/submissions.ts";
+import type { CitationCheck } from "./citations.ts";
+import type { DocumentView } from "./documents.ts";
+import { buildDealTermsPrompt, type AdvocateOutput, type ModelClient, type NeutralOutput } from "./model.ts";
+import { docsOf, type Party } from "./submissions.ts";
+
+/** The start gate's answer for a real (non-demo) run: allowed, or the reason it is refused with nothing started. */
+export type LiveRunGate =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string; readonly message: string };
+
+/**
+ * Whether a real run may start on this dispute: the dispute is open (both parties joined, or it proceeds without
+ * an absent respondent), every required fee share is paid, the machine's own start guard allows it, the shared
+ * record is not empty, and each side has submitted something (a document or a private limit) unless absent.
+ */
+export function liveRunStartGate(
+  state: Dispute,
+  documents: readonly DocumentView[],
+  limitOwners: readonly Party[],
+): LiveRunGate {
+  if (state.demo) {
+    return { ok: false, reason: "demo", message: "A demo dispute runs through the demo run, not a live run. Nothing was started." };
+  }
+  if (state.phase !== "Open" || !(state.joined || state.respondentAbsent)) {
+    return {
+      ok: false,
+      reason: "not-open",
+      message: `A live run starts only once this dispute is open: both parties have joined (or it proceeds without an absent respondent) and the required fee shares are paid. This dispute is at phase ${state.phase}. Nothing was started.`,
+    };
+  }
+  if (!feesPaid(state)) {
+    return { ok: false, reason: "unpaid", message: "A live run starts only after the fee shares the rules require are paid. Nothing was started." };
+  }
+  if (!canStartRun(state, "Platform")) {
+    return { ok: false, reason: "machine-refuses", message: "The dispute rules do not allow a run to start now. Nothing was started." };
+  }
+  if (!documents.some((doc) => doc.tier === "Shared")) {
+    return { ok: false, reason: "no-shared-record", message: "A live run needs at least one tier 1 document on the shared record for the merits number to cite. Nothing was started." };
+  }
+  const claimantSubmitted = documents.some((doc) => doc.owner === "Claimant") || limitOwners.includes("Claimant");
+  const respondentSubmitted = documents.some((doc) => doc.owner === "Respondent") || limitOwners.includes("Respondent");
+  if (!claimantSubmitted || (!state.respondentAbsent && !respondentSubmitted)) {
+    return {
+      ok: false,
+      reason: "not-both-submitted",
+      message: "A live run starts once both sides have submitted. One side has submitted nothing yet (no tier 1 or tier 2 document and no private limit). Nothing was started.",
+    };
+  }
+  return { ok: true };
+}
+
+/** Whether every evidence id the merits number cites is on the shared record, by the generated definition. */
+export function meritsEvidenceOnSharedRecord(documents: readonly DocumentView[], evidence: readonly number[]): boolean {
+  return citesOnlySharedRecord(docsOf(documents), [...evidence]);
+}
+
+/** Normalised tokens for the leak check: lower-case, punctuation and symbols dropped, whitespace split. */
+export function leakTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .split(/\s+/)
+    .filter((token) => token !== "");
+}
+
+const shinglesOf = (texts: readonly string[], size: number): Set<string> => {
+  const shingles = new Set<string>();
+  for (const text of texts) {
+    const tokens = leakTokens(text);
+    for (let index = 0; index + size <= tokens.length; index++) {
+      shingles.add(tokens.slice(index, index + size).join(" "));
+    }
+  }
+  return shingles;
+};
+
+/** Verbatim passage length for the leak check, in normalised tokens: any shared 5-token passage flags. */
+export const LEAK_VERBATIM_TOKENS = 5;
+
+/** Near-verbatim passage length for the leak check, in normalised tokens. */
+export const LEAK_NEAR_TOKENS = 3;
+
+/** Near-verbatim threshold: at least 30% of a tier 2 text's normalised 3-token passages appearing in the shared output flags. */
+export const LEAK_NEAR_RATIO = 0.3;
+
+/** The leak check's answer for one candidate: flagged verbatim, flagged near-verbatim, or clean at these thresholds. */
+export interface LeakResult {
+  readonly flagged: boolean;
+  readonly verbatim: boolean;
+  readonly nearVerbatim: boolean;
+}
+
+/**
+ * Compares shared output (proposal text and reasoning) with each tier 2 text. Normalised 5-token passages from a
+ * tier 2 text that also appear in the shared output flag verbatim; a tier 2 text whose normalised 3-token passages
+ * are at least 30% present in the shared output flags near-verbatim. Passages already on the shared record are
+ * excluded, since quoting tier 1 is permitted. This is a check, not a proof: paraphrases that change enough words
+ * and passages shorter than the thresholds pass it.
+ */
+export function leakCheck(
+  sharedTexts: readonly string[],
+  confidentialTexts: readonly string[],
+  sharedRecordTexts: readonly string[] = [],
+): LeakResult {
+  const sharedVerbatim = shinglesOf(sharedTexts, LEAK_VERBATIM_TOKENS);
+  const sharedNear = shinglesOf(sharedTexts, LEAK_NEAR_TOKENS);
+  const recordVerbatim = shinglesOf(sharedRecordTexts, LEAK_VERBATIM_TOKENS);
+  const recordNear = shinglesOf(sharedRecordTexts, LEAK_NEAR_TOKENS);
+  let verbatim = false;
+  let nearVerbatim = false;
+  for (const text of confidentialTexts) {
+    const confidentialVerbatim = shinglesOf([text], LEAK_VERBATIM_TOKENS);
+    for (const shingle of confidentialVerbatim) {
+      if (!recordVerbatim.has(shingle) && sharedVerbatim.has(shingle)) verbatim = true;
+    }
+    const confidentialNear = shinglesOf([text], LEAK_NEAR_TOKENS);
+    const ownNear = [...confidentialNear].filter((shingle) => !recordNear.has(shingle));
+    if (ownNear.length > 0) {
+      const present = ownNear.filter((shingle) => sharedNear.has(shingle)).length;
+      if (present / ownNear.length >= LEAK_NEAR_RATIO) nearVerbatim = true;
+    }
+  }
+  return { flagged: verbatim || nearVerbatim, verbatim, nearVerbatim };
+}
+
+/** One citation inside the canonical proposal: its text and its checker's answer, as checked before it was shown. */
+export interface CanonicalCitation {
+  readonly citation: string;
+  readonly source: string;
+  readonly result: string;
+  readonly shown: string;
+}
+
+/** The merits figures inside the canonical proposal: the number and every figure behind it, with the full reasoning. */
+export interface CanonicalMerits {
+  readonly number: number;
+  readonly chancePercent: number;
+  readonly damages: number;
+  readonly claimantCosts: number;
+  readonly respondentCosts: number;
+  readonly timeAdjustment: number;
+  readonly reasoning: string;
+}
+
+/** The one proposal both parties receive: merits, deal terms, evidence, citations and the limits signal, and nothing tier 3. */
+export interface ProposalContent {
+  readonly version: number;
+  readonly merits: CanonicalMerits;
+  readonly dealTerms: string;
+  readonly evidence: readonly number[];
+  readonly citations: readonly CanonicalCitation[];
+  readonly limitsSignal: Signal;
+  readonly respondentAbsent: boolean;
+  readonly demoStamp: boolean;
+}
+
+/** Builds the canonical proposal content once, from the fixed merits output, the final deal terms and the computed signal. */
+export function buildProposalContent(args: {
+  readonly version: number;
+  readonly merits: NeutralOutput;
+  readonly dealTerms: string;
+  readonly citations: readonly CitationCheck[];
+  readonly limitsSignal: Signal;
+  readonly respondentAbsent: boolean;
+}): ProposalContent {
+  const seen = new Set<string>();
+  const citations: CanonicalCitation[] = [];
+  for (const check of args.citations) {
+    if (seen.has(check.citation)) continue;
+    seen.add(check.citation);
+    citations.push({ citation: check.citation, source: check.source, result: check.result, shown: check.shown });
+  }
+  return {
+    version: args.version,
+    merits: {
+      number: args.merits.merits,
+      chancePercent: args.merits.chancePercent,
+      damages: args.merits.damages,
+      claimantCosts: args.merits.claimantCosts,
+      respondentCosts: args.merits.respondentCosts,
+      timeAdjustment: args.merits.timeAdjustment,
+      reasoning: args.merits.reasoning,
+    },
+    dealTerms: args.dealTerms,
+    evidence: [...args.merits.evidence],
+    citations,
+    limitsSignal: args.limitsSignal,
+    respondentAbsent: args.respondentAbsent,
+    demoStamp: false,
+  };
+}
+
+const stableStringify = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+};
+
+/** The canonical bytes of a proposal: stable JSON serialisation with object keys sorted, identical for identical content. */
+export function canonicalProposalBytes(content: ProposalContent): string {
+  return stableStringify(content);
+}
+
+/** The SHA-256 hash of canonical proposal bytes, so both parties' views can be checked byte for byte. */
+export async function proposalHash(bytes: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bytes));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** How the deal-terms step resolved under the leak check: clean, regenerated tier-2-free and clean, or held for a reviewer. */
+export interface DealResolution {
+  readonly status: "passed" | "regenerated-passed" | "held-for-reviewer";
+  readonly dealText: string | null;
+  readonly citations: readonly string[];
+  readonly regenerated: boolean;
+}
+
+/**
+ * Runs the deal-terms step and the leak check before anything is drafted or delivered. The first candidate is built
+ * from cases that may use each side's own tier 2; if the shared output flags against any tier 2 text, it is
+ * regenerated once from tier-2-free cases (the merits cases); if that still flags, the candidate is held for a
+ * human reviewer and no text is returned for delivery. The merits number is an input throughout and never changes.
+ */
+export async function resolveDealTerms(args: {
+  readonly model: Pick<ModelClient, "dealTerms">;
+  readonly merits: NeutralOutput;
+  readonly firstCases: { readonly claimant: AdvocateOutput; readonly respondent: AdvocateOutput };
+  readonly regeneratedCases: { readonly claimant: AdvocateOutput; readonly respondent: AdvocateOutput };
+  readonly confidentialTexts: readonly string[];
+  readonly sharedRecordTexts: readonly string[];
+}): Promise<DealResolution> {
+  const shared = [args.merits.reasoning];
+  const first = await args.model.dealTerms({
+    merits: args.merits,
+    claimantCase: args.firstCases.claimant,
+    respondentCase: args.firstCases.respondent,
+    prompt: buildDealTermsPrompt(args.merits, args.firstCases.claimant, args.firstCases.respondent),
+  });
+  const firstCheck = leakCheck([...shared, first.text], args.confidentialTexts, args.sharedRecordTexts);
+  if (!firstCheck.flagged) {
+    return { status: "passed", dealText: first.text, citations: first.citations, regenerated: false };
+  }
+  const second = await args.model.dealTerms({
+    merits: args.merits,
+    claimantCase: args.regeneratedCases.claimant,
+    respondentCase: args.regeneratedCases.respondent,
+    prompt: buildDealTermsPrompt(args.merits, args.regeneratedCases.claimant, args.regeneratedCases.respondent),
+  });
+  const secondCheck = leakCheck([...shared, second.text], args.confidentialTexts, args.sharedRecordTexts);
+  if (secondCheck.flagged) {
+    return { status: "held-for-reviewer", dealText: null, citations: [], regenerated: true };
+  }
+  return { status: "regenerated-passed", dealText: second.text, citations: second.citations, regenerated: true };
+}
