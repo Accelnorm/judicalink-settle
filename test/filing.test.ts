@@ -12,7 +12,7 @@ import {
   verifyEmailToken,
   type SessionUser,
 } from "../src/acting.auth.ts";
-import type { StorageAdapter } from "../src/documents.ts";
+import { EncryptedDocumentStore, memoryAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { CANDIDATE_JURISDICTIONS, NON_US_MESSAGE, parseFiling } from "../src/filing.ts";
 import { NOTICE_TEXT } from "../src/uploads.ts";
 import {
@@ -121,6 +121,48 @@ describe("accounts in the local-first emulator", () => {
     if (!wrong.ok && !unknown.ok) expect(wrong.message).toBe(unknown.message);
     expect((await signUp(store, "someone@example.test", "another-password-1", NOW)).ok).toBe(false);
     expect((await signUp(store, "not-an-email", "a-long-enough-password", NOW)).ok).toBe(false);
+  });
+});
+
+describe("a real contract in a dispute's document store", () => {
+  // spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A dispute's material is held from the start, and retention counts from close"
+  it("is never swept by the demo clock and refuses a demo upload into the same store", async () => {
+    const store = new EncryptedDocumentStore(memoryAdapter());
+    const views = await store.addContractDocuments(
+      [
+        {
+          title: "contract.txt",
+          owner: "Claimant",
+          tier: "Shared",
+          language: "en",
+          bytes: textBytes(CONTRACT.text),
+          extractedText: CONTRACT.text,
+          extraction: "extracted",
+        },
+      ],
+      60000,
+    );
+    expect(views.map((view) => view.title)).toEqual(["contract.txt"]);
+    await expect(
+      store.addDocuments(
+        [
+          {
+            title: "demo.txt",
+            owner: "Claimant",
+            tier: "Shared",
+            language: "en",
+            bytes: textBytes("demo"),
+            extractedText: "demo",
+            extraction: "extracted",
+          },
+        ],
+        0,
+        NOW,
+      ),
+    ).rejects.toThrow("real filing contract");
+    const swept = await store.sweep(NOW + 30 * 86_400_000);
+    expect(swept.deleted).toBe(false);
+    expect((await store.listDocuments()).map((view) => view.title)).toEqual(["contract.txt"]);
   });
 });
 

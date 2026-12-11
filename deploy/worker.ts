@@ -200,13 +200,12 @@ export class RegistryObject extends DurableObject {
     }
     if (path === "/mine" && request.method === "GET") {
       const userId = url.searchParams.get("userId") ?? "";
-      const email = url.searchParams.get("email") ?? "";
       const disputes: FiledRecord[] = [];
       for (const key of await store.keysWithPrefix(FILED_PREFIX)) {
         const raw = await store.get(key);
         if (raw === undefined) continue;
         const filed = JSON.parse(raw) as FiledRecord;
-        if (filed.claimantUserId === userId || (email !== "" && filed.respondentEmail === email)) disputes.push(filed);
+        if (filed.claimantUserId === userId && userId !== "") disputes.push(filed);
       }
       disputes.sort((a, b) => a.createdAtMs - b.createdAtMs);
       return json({ disputes });
@@ -291,6 +290,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   private async demoUpload(request: Request): Promise<Response> {
     const store = this.documentStore();
+    if (await store.hasRealContract()) {
+      return json({ error: "this dispute holds a real filing's contract; the demo upload store is for demo disputes only" }, 403);
+    }
     if (request.method === "GET") {
       await store.sweep(Date.now());
       return this.uploadsAnswer(await store.listDocuments(), await store.amount(), await store.deletionLog());
@@ -630,10 +632,10 @@ export default {
       if (user === undefined) return json({ error: "sign in required" }, 401);
       const mine = new URL("http://registry/mine");
       mine.searchParams.set("userId", user.id);
-      mine.searchParams.set("email", user.email);
       const answer = await registryOf(env).fetch(mine);
-      const body = (await answer.json()) as { disputes?: unknown };
-      return json({ user, disputes: body.disputes ?? [] });
+      const body = (await answer.json()) as { disputes?: FiledRecord[] };
+      const disputes = (body.disputes ?? []).map(({ claimantUserId: _claimantId, claimantEmail: _claimantEmail, ...entry }) => entry);
+      return json({ user, disputes });
     }
     if (url.pathname === "/api/filings") {
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
@@ -701,13 +703,19 @@ export default {
         contractTitle: accepted.contract?.title,
         createdAtMs: Date.now(),
       };
-      await registryOf(env).fetch(
+      const indexed = await registryOf(env).fetch(
         new Request("http://registry/index", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(record),
         }),
       );
+      if (!indexed.ok) {
+        return json(
+          { error: `the dispute was filed (id ${id}) but could not be added to your dashboard; keep this id`, id, state },
+          502,
+        );
+      }
       return json(
         {
           id,

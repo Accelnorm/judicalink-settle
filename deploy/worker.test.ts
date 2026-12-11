@@ -402,6 +402,8 @@ test("a verified claimant files a real dispute that appears only on their dashbo
   expect(filed.body.rulesVersion).toBe(1);
   expect(filed.body.state?.log).toContainEqual({ tag: "FiledEntry", rulesVersion: 1, fee: 500 });
   const filedId = filed.body.id ?? "";
+  expect((yield* post(`/api/disputes/${filedId}/demo-upload`, { noticeAcknowledged: true, privilegeWarningSeen: true, documents: [{ title: "demo.txt", text: "demo" }] }, undefined, { "x-acting-as": "Claimant" })).status).toBe(403);
+  expect((yield* callFiling(`${base}/api/disputes/${filedId}/demo-upload`)).status).toBe(403);
 
   const invited = yield* post("/api/filings", { ...filingBody, underClause: false, contract: undefined, clauseReference: undefined }, cookie);
   expect(invited.status).toBe(201);

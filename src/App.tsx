@@ -107,6 +107,7 @@ export function App() {
   const [noticeSeen, setNoticeSeen] = useState(false);
   const [privilegeSeen, setPrivilegeSeen] = useState(false);
   const [account, setAccount] = useState<SessionUser>();
+  const [signedIn, setSignedIn] = useState<SessionUser>();
   const [accountEmail, setAccountEmail] = useState("");
   const [accountPassword, setAccountPassword] = useState("");
   const [inbox, setInbox] = useState<readonly DevInboxEntry[]>([]);
@@ -139,6 +140,7 @@ export function App() {
       (me) => {
         if (changes.current !== before || me === undefined) return;
         setAccount(me);
+        setSignedIn(me);
         loadDashboard().then(
           (entries) => changes.current === before && setDashboard(entries),
           () => undefined,
@@ -226,6 +228,7 @@ export function App() {
     run(async () => {
       const answer = await logIn(accountEmail, accountPassword);
       setAccount(answer.user);
+      setSignedIn(answer.user);
       setAccountMessage(answer.user.emailVerified ? "Signed in." : "Signed in, but your email is not verified yet: follow the dev-inbox link, then sign in again.");
       await refreshDashboard();
     });
@@ -234,6 +237,7 @@ export function App() {
     run(async () => {
       await logOut();
       setAccount(undefined);
+      setSignedIn(undefined);
       setDashboard([]);
       setAccountMessage("Signed out.");
     });
@@ -394,7 +398,7 @@ export function App() {
           {rulesVersion !== undefined ? `Platform Rules v${rulesVersion} are in force; a filing pins the version in force and it never changes. ` : ""}
           v1 covers only term sheet and SAFE disputes and B2B commercial contracts (MSA, SaaS, services), between US parties.
         </p>
-        {account === undefined ? (
+        {signedIn === undefined ? (
           <div className="flex flex-wrap items-end gap-3">
             <label htmlFor="account-email">
               Email
@@ -413,11 +417,17 @@ export function App() {
           </div>
         ) : (
           <p>
-            Signed in as {account.email}
-            {account.emailVerified ? " (email verified)" : " (email not verified yet)"}{" "}
+            Signed in as {signedIn.email}
+            {signedIn.emailVerified ? " (email verified)" : " (email not verified yet)"}{" "}
             <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLogOut()}>
               Sign out
             </button>
+          </p>
+        )}
+        {account !== undefined && signedIn === undefined && (
+          <p>
+            Account for {account.email}
+            {account.emailVerified ? " (email verified — sign in to file)" : " (email not verified yet — follow the dev-inbox link above, then sign in)"}
           </p>
         )}
         {accountMessage !== undefined && <p role="status">{accountMessage}</p>}
@@ -439,7 +449,7 @@ export function App() {
             </ul>
           )}
         </div>
-        {account !== undefined && (
+        {signedIn !== undefined && (
           <>
             <div className="flex flex-wrap items-end gap-3">
               <label htmlFor="filing-kind">
@@ -510,7 +520,7 @@ export function App() {
             {filingMessage !== undefined && <p role="status" data-testid="filing-result">{filingMessage}</p>}
           </>
         )}
-        {account !== undefined && (
+        {signedIn !== undefined && (
           <div>
             <h3 className="font-semibold">Your dashboard</h3>
             {dashboard.length === 0 ? (

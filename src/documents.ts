@@ -284,6 +284,7 @@ interface DocumentIndex {
 }
 
 const KEY_STORAGE_KEY = "encryptionKey";
+const REAL_CONTRACT_KEY = "realContract";
 const INDEX_STORAGE_KEY = "documentIndex";
 const RECORDS_STORAGE_KEY = "records";
 const documentKey = (id: number) => `document:${id}`;
@@ -360,7 +361,16 @@ export class EncryptedDocumentStore {
    * its DeleteDocuments effect deletes every document, the index and the encryption key, and the log keeps only the
    * content-free Deleted entry.
    */
+  /** Whether this store holds a real filing's contract, which the demo retention clock must never sweep. */
+  async hasRealContract(): Promise<boolean> {
+    return (await this.adapter.get(REAL_CONTRACT_KEY)) !== undefined;
+  }
+
   async sweep(nowMs: number): Promise<{ deleted: boolean; log: RecordsEntry[] }> {
+    if (await this.hasRealContract()) {
+      const records = await this.records();
+      return { deleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
+    }
     const records = await this.records();
     const day = epochDay(nowMs);
     if (!records.started || !records.docsHeld || day <= records.today) {
@@ -394,7 +404,9 @@ export class EncryptedDocumentStore {
 
   /** Stores a real filing's contract encrypted under this dispute's key, without starting the demo retention clock: a real dispute's documents are held until it closes (ticket 20 counts from then). */
   async addContractDocuments(items: readonly DocumentToStore[], amount: number): Promise<DocumentView[]> {
-    return this.storeItems(items, amount, false);
+    const views = await this.storeItems(items, amount, false);
+    await this.adapter.put(REAL_CONTRACT_KEY, "1");
+    return views;
   }
 
   /** Stores `items` encrypted under this dispute's key, starting the demo retention clock at `nowMs`; the views read back are this dispute's alone. */
@@ -403,6 +415,7 @@ export class EncryptedDocumentStore {
   }
 
   private async storeItems(items: readonly DocumentToStore[], amount: number, demo: boolean, nowMs = 0): Promise<DocumentView[]> {
+    if (demo && (await this.hasRealContract())) throw new Error("this dispute holds a real filing contract, not a demo upload");
     const records = await this.records();
     if (records.started && !records.docsHeld) throw new Error("the demo upload was deleted");
     if (demo && !records.started) {
