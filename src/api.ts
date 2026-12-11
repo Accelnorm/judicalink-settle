@@ -1,8 +1,10 @@
-// spec/dispute.md, "Story: File a dispute"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"
 // The page's client of the Worker in deploy/worker.ts. What comes back is read through the generated parseState.
 import type { Dispute, Event } from "../gen/dispute.ts";
 import { parseState } from "../gen/dispute.ts";
 import type { Actor } from "../gen/submissions.ts";
+import type { DemoId } from "./demo.ts";
+import type { AdvocateOutput, ModelConfig, NeutralOutput } from "./model.ts";
 
 export interface Opened {
   readonly id: string;
@@ -42,4 +44,127 @@ export async function send(id: string, event: Event, by: Actor): Promise<Dispute
       body: JSON.stringify(event),
     }),
   );
+}
+
+/** One step of a demo run, as the Worker keeps it between requests: which step runs next, and what has come back so far. */
+export interface DemoRun {
+  readonly demoId: DemoId;
+  readonly stage: "claimant" | "respondent" | "neutral" | "done";
+  readonly claimantCase?: AdvocateOutput;
+  readonly respondentCase?: AdvocateOutput;
+  readonly neutral?: NeutralOutput;
+  readonly config: ModelConfig;
+}
+
+export interface DemoProgress {
+  readonly state: Dispute;
+  readonly run: DemoRun;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const numbers = (value: unknown): number[] | undefined =>
+  Array.isArray(value) && value.every((item) => typeof item === "number") ? (value as number[]) : undefined;
+
+const advocateOf = (value: unknown): AdvocateOutput | undefined => {
+  if (!isRecord(value)) return undefined;
+  const evidence = numbers(value.evidence);
+  if (typeof value.text !== "string" || evidence === undefined) return undefined;
+  if (value.side !== "Claimant" && value.side !== "Respondent") return undefined;
+  return { side: value.side, text: value.text, evidence };
+};
+
+const neutralOf = (value: unknown): NeutralOutput | undefined => {
+  if (!isRecord(value)) return undefined;
+  const evidence = numbers(value.evidence);
+  const fields = ["merits", "chancePercent", "damages", "claimantCosts", "respondentCosts", "timeAdjustment"] as const;
+  if (evidence === undefined || typeof value.reasoning !== "string") return undefined;
+  if (!fields.every((field) => typeof value[field] === "number")) return undefined;
+  const pick = (field: (typeof fields)[number]) => value[field] as number;
+  return {
+    merits: pick("merits"),
+    chancePercent: pick("chancePercent"),
+    damages: pick("damages"),
+    claimantCosts: pick("claimantCosts"),
+    respondentCosts: pick("respondentCosts"),
+    timeAdjustment: pick("timeAdjustment"),
+    reasoning: value.reasoning,
+    evidence,
+  };
+};
+
+const runOf = (body: unknown): DemoRun => {
+  const raw = isRecord(body) ? body.run : undefined;
+  const config = isRecord(body) ? body.config : undefined;
+  if (!isRecord(raw) || !isRecord(config)) throw new Error("The server answered something that is not a demo run");
+  const stage = raw.stage;
+  if (stage !== "claimant" && stage !== "respondent" && stage !== "neutral" && stage !== "done") {
+    throw new Error("The server answered something that is not a demo run");
+  }
+  if (raw.demoId !== "safe" && raw.demoId !== "saas" && raw.demoId !== "services") {
+    throw new Error("The server answered something that is not a demo run");
+  }
+  if (typeof config.model !== "string" || typeof config.inferenceGeo !== "string" || typeof config.termsConfirmed !== "boolean") {
+    throw new Error("The server answered something that is not a demo run");
+  }
+  if (config.provider !== "Claude" && config.provider !== "Gemini") {
+    throw new Error("The server answered something that is not a demo run");
+  }
+  const claimantCase = raw.claimantCase === undefined ? undefined : advocateOf(raw.claimantCase);
+  const respondentCase = raw.respondentCase === undefined ? undefined : advocateOf(raw.respondentCase);
+  const neutral = raw.neutral === undefined ? undefined : neutralOf(raw.neutral);
+  if (
+    (raw.claimantCase !== undefined && claimantCase === undefined) ||
+    (raw.respondentCase !== undefined && respondentCase === undefined) ||
+    (raw.neutral !== undefined && neutral === undefined)
+  ) {
+    throw new Error("The server answered something that is not a demo run");
+  }
+  return {
+    demoId: raw.demoId,
+    stage,
+    claimantCase,
+    respondentCase,
+    neutral,
+    config: {
+      provider: config.provider,
+      model: config.model,
+      inferenceGeo: "us",
+      termsConfirmed: config.termsConfirmed,
+    },
+  };
+};
+
+const progressOf = (body: unknown): DemoProgress => ({ state: stateOf(body), run: runOf(body) });
+
+/** Opens the demo dispute `demoId` on this dispute, as the platform; the run's first step is next. */
+export async function startDemo(id: string, demoId: DemoId): Promise<DemoProgress> {
+  return progressOf(
+    await call(`/api/disputes/${id}/demo-run/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-acting-as": "Platform" },
+      body: JSON.stringify({ demoId }),
+    }),
+  );
+}
+
+/** Runs the demo run's next step (one advocate, or the neutral step); the stage it led to and the dispute state. */
+export async function stepDemo(id: string): Promise<DemoProgress> {
+  return progressOf(
+    await call(`/api/disputes/${id}/demo-run/step`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-acting-as": "Platform" },
+      body: JSON.stringify({}),
+    }),
+  );
+}
+
+/** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */
+export async function loadDemoRun(id: string): Promise<DemoRun | undefined> {
+  const response = await fetch(`/api/disputes/${id}/demo-run`);
+  const body: unknown = await response.json();
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error((body as { error?: string } | null)?.error ?? `HTTP ${response.status}`);
+  return isRecord(body) && body.run == null ? undefined : runOf(body);
 }

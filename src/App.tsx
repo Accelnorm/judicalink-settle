@@ -1,8 +1,9 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
 import { enabled, isClosed } from "../gen/dispute.ts";
-import { create, load, send } from "./api.ts";
+import { create, load, loadDemoRun, send, startDemo, stepDemo, type DemoRun } from "./api.ts";
+import { DEMO_CASES, demoCase, type DemoCase } from "./demo.ts";
 import { steps, type Step } from "./lifecycle.ts";
 
 const idFromHash = () => (/^#([0-9a-f]{64})$/.exec(location.hash)?.[1]);
@@ -22,6 +23,16 @@ function stage(d: Dispute): string {
   return "filed";
 }
 
+const money = (n: number): string => `$${n.toLocaleString("en-US")}`;
+
+/** What the page says while the advocates and the neutral step run, one step at a time. */
+function runLabel(run: DemoRun): string {
+  if (run.stage === "claimant") return "Building the claimant's case\u2026";
+  if (run.stage === "respondent") return "Building the respondent's case\u2026";
+  if (run.stage === "neutral") return "Running the neutral step\u2026";
+  return "Demo complete \u2014 demo, not a proposal";
+}
+
 /**
  * A dispute's page: create one, then send it the events of the lifecycle; each button is offered exactly when the
  * rules allow its event, and the state and the audit log shown are what the dispute's durable object keeps.
@@ -30,6 +41,7 @@ function stage(d: Dispute): string {
 export function App() {
   const [id, setId] = useState(idFromHash);
   const [dispute, setDispute] = useState<Dispute>();
+  const [demoRun, setDemoRun] = useState<DemoRun>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -43,6 +55,10 @@ export function App() {
     const before = changes.current;
     load(first).then(
       (d) => changes.current === before && setDispute(d),
+      (e: unknown) => changes.current === before && setError(String(e)),
+    );
+    loadDemoRun(first).then(
+      (r) => changes.current === before && setDemoRun(r),
       (e: unknown) => changes.current === before && setError(String(e)),
     );
   }, []);
@@ -75,6 +91,7 @@ export function App() {
       const made = await create();
       setId(made.id);
       setDispute(made.state);
+      setDemoRun(undefined);
     });
 
   const take = (step: Step) =>
@@ -82,6 +99,47 @@ export function App() {
       if (id === undefined) return;
       setDispute(await send(id, step.event, step.by));
     });
+
+  // The advocates and the neutral step run as separate requests, one after another, so the page stays free to
+  // show each answer as it arrives instead of waiting on one long run. Each step's answer replaces the last.
+  const continueDemo = async (forId: string, first: DemoRun) => {
+    let currentRun = first;
+    setDemoRun(currentRun);
+    while (currentRun.stage !== "done") {
+      const progress = await stepDemo(forId);
+      changes.current += 1;
+      currentRun = progress.run;
+      setDispute(progress.state);
+      setDemoRun(currentRun);
+    }
+  };
+
+  const openDemoCase = (demo: DemoCase) =>
+    run(async () => {
+      let targetId = id;
+      let targetState = dispute;
+      if (targetId === undefined || targetState === undefined || targetState.phase !== "Draft" || demoRun !== undefined) {
+        const made = await create();
+        targetId = made.id;
+        targetState = made.state;
+        setId(made.id);
+        setDispute(made.state);
+        setDemoRun(undefined);
+      }
+      const started = await startDemo(targetId, demo.id);
+      changes.current += 1;
+      setDispute(started.state);
+      await continueDemo(targetId, started.run);
+    });
+
+  const resumeDemo = () =>
+    run(async () => {
+      if (id === undefined || demoRun === undefined) return;
+      await continueDemo(id, demoRun);
+    });
+
+  const shownDemo = demoRun === undefined ? undefined : demoCase(demoRun.demoId);
+  const shownSteps = dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps;
 
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 p-6">
@@ -92,8 +150,39 @@ export function App() {
         </button>
       </header>
       {error !== undefined && <p role="alert">{error}</p>}
+      {(dispute === undefined || dispute.phase === "Draft") && demoRun === undefined && (
+        <section aria-label="Demo disputes">
+          <h2 className="text-lg font-semibold">Try a demo dispute — no sign-up</h2>
+          <p>
+            Pick a ready-made dispute. An advocate for each side and a neutral step run on recorded model responses, and
+            the result is stamped demo, not a proposal: nothing in a demo can bind anyone.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            {DEMO_CASES.map((demo) => (
+              <article key={demo.id} className="rounded border p-3">
+                <h3 className="font-semibold">{demo.title}</h3>
+                <p>{demo.blurb}</p>
+                <p>
+                  Amount in dispute: {money(demo.amount)}
+                </p>
+                <p>
+                  {demo.claimant} <span aria-hidden="true">v.</span> {demo.respondent}
+                </p>
+                <button
+                  type="button"
+                  className="mt-2 rounded border px-3 py-1 disabled:opacity-40"
+                  disabled={busy}
+                  onClick={() => void openDemoCase(demo)}
+                >
+                  Run this demo
+                </button>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
       {dispute === undefined ? (
-        <p>Create a dispute to see its state and audit log.</p>
+        <p>Create a dispute to see its state and audit log, or run a demo dispute above.</p>
       ) : (
         <>
           <section aria-label="State">
@@ -106,9 +195,76 @@ export function App() {
             <p>
               Fee per party: {dispute.fee}; proposal version: {dispute.current.version}; signatures: {dispute.signatures.join(", ") || "none"}
             </p>
+            {dispute.demo && (
+              <p data-testid="demo-stamp">
+                <strong>Demo, not a proposal.</strong> Nothing in this demo can bind anyone, and signing is not offered in a demo dispute.
+              </p>
+            )}
           </section>
+          {(dispute.demo || demoRun !== undefined) && shownDemo !== undefined && demoRun !== undefined && (
+            <section aria-label="Demo run" className="flex flex-col gap-3">
+              <h2 className="text-lg font-semibold">{shownDemo.title}</h2>
+              <p role="status" data-testid="demo-progress">{runLabel(demoRun)}</p>
+              <p>
+                Model: {demoRun.config.provider} ({demoRun.config.model}), US-only processing requested (inference_geo: "us"); data terms
+                confirmed: {demoRun.config.termsConfirmed ? "yes" : "no"}. The demo answers are recorded responses; the demo dispute
+                holds no customer data.
+              </p>
+              {demoRun.stage !== "done" && (
+                <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void resumeDemo()}>
+                  Continue the demo run
+                </button>
+              )}
+              <div>
+                <h3 className="font-semibold">Shared record</h3>
+                <ol className="list-decimal pl-6">
+                  {shownDemo.evidence.map((item) => (
+                    <li key={item.id}>
+                      Evidence {item.id} ({item.title}, submitted by {item.owner}): {item.text}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+              {demoRun.claimantCase !== undefined && (
+                <article>
+                  <h3 className="font-semibold">The claimant's case ({shownDemo.claimant})</h3>
+                  <p>{demoRun.claimantCase.text}</p>
+                  <p>Cites evidence: {demoRun.claimantCase.evidence.join(", ")}</p>
+                </article>
+              )}
+              {demoRun.respondentCase !== undefined && (
+                <article>
+                  <h3 className="font-semibold">The respondent's case ({shownDemo.respondent})</h3>
+                  <p>{demoRun.respondentCase.text}</p>
+                  <p>Cites evidence: {demoRun.respondentCase.evidence.join(", ")}</p>
+                </article>
+              )}
+              {demoRun.neutral !== undefined && (
+                <article>
+                  <h3 className="font-semibold">Neutral step — demo, not a proposal</h3>
+                  <p>
+                    Merits number: <strong data-testid="demo-merits">{money(demoRun.neutral.merits)}</strong>
+                  </p>
+                  <div data-testid="demo-reasoning">
+                    {demoRun.neutral.reasoning.split("\n").map((line, index) => (
+                      <p key={index}>{line}</p>
+                    ))}
+                  </div>
+                  <p data-testid="demo-citations">
+                    Citations recorded in the audit log:{" "}
+                    {demoRun.neutral.evidence
+                      .map((evidenceId) => {
+                        const item = shownDemo.evidence.find((doc) => doc.id === evidenceId);
+                        return item === undefined ? `Evidence ${evidenceId}` : `Evidence ${evidenceId} (${item.title})`;
+                      })
+                      .join(", ")}
+                  </p>
+                </article>
+              )}
+            </section>
+          )}
           <section aria-label="Events" className="flex flex-wrap gap-2">
-            {steps.map((step) => (
+            {shownSteps.map((step) => (
               <button
                 key={step.label}
                 type="button"

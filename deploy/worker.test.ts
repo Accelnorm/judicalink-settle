@@ -61,3 +61,75 @@ test("one durable object per dispute: a dispute is filed and closed, another sta
   expect(untouched.body.state?.phase).toBe("Draft");
   expect(untouched.body.state?.log).toEqual([]);
 }));
+
+// spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "A demo dispute never reaches a signing or binding state"; spec/dispute.md, "Every proposal cites the evidence it relies on, all of it on the shared record"
+test("a demo dispute runs step by step to a stamped proposal that cites its evidence and cannot be signed", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type RunBody = {
+    id?: string;
+    state?: Dispute;
+    error?: string;
+    run?: {
+      stage?: string;
+      claimantCase?: { text?: string };
+      respondentCase?: { text?: string };
+      neutral?: { merits?: number; evidence?: number[]; reasoning?: string };
+    } | null;
+    config?: { provider?: string; model?: string; inferenceGeo?: string; termsConfirmed?: boolean };
+  };
+  const callRun = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as RunBody };
+    });
+  const post = (path: string, by: string, body: unknown) =>
+    callRun(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-acting-as": by },
+      body: JSON.stringify(body),
+    });
+
+  const made = yield* callRun(`${base}/api/disputes`, { method: "POST" });
+  const id = made.body.id ?? "";
+  expect((yield* post(`/api/disputes/${id}/demo-run/start`, "Claimant", { demoId: "saas" })).status).toBe(403);
+  expect((yield* post(`/api/disputes/${id}/demo-run/start`, "Platform", { demoId: "no-such-demo" })).status).toBe(400);
+
+  const started = yield* post(`/api/disputes/${id}/demo-run/start`, "Platform", { demoId: "saas" });
+  expect(started.status).toBe(200);
+  expect(started.body.state?.phase).toBe("Open");
+  expect(started.body.state?.demo).toBe(true);
+  expect(started.body.run?.stage).toBe("claimant");
+  expect(started.body.config).toMatchObject({ provider: "Claude", model: "claude-opus-5-5", inferenceGeo: "us", termsConfirmed: false });
+
+  const afterClaimant = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  expect(afterClaimant.body.run?.stage).toBe("respondent");
+  expect(afterClaimant.body.run?.claimantCase?.text).toContain("99.9%");
+  const afterRespondent = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  expect(afterRespondent.body.run?.stage).toBe("neutral");
+  expect(afterRespondent.body.run?.respondentCase?.text).toContain("service credits the remedy");
+
+  const subtle = yield* callRun(`${base}/api/disputes/${id}/demo-run`);
+  expect(subtle.body.run?.stage).toBe("neutral");
+
+  const done = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  expect(done.status).toBe(200);
+  expect(done.body.run?.stage).toBe("done");
+  expect(done.body.run?.neutral?.merits).toBe(52500);
+  expect(done.body.run?.neutral?.evidence).toEqual([1, 2, 4]);
+  expect(done.body.run?.neutral?.reasoning).toContain("70%");
+  expect(done.body.state?.phase).toBe("Delivered");
+  expect(done.body.state?.current.demoStamp).toBe(true);
+  expect(done.body.state?.current.merits).toBe(52500);
+  expect(done.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 4], respondentAbsent: false });
+
+  const signed = yield* send(base, id, "Claimant", { type: "sign", authority: true });
+  expect(signed.status).toBe(409);
+  expect(signed.body.state?.phase).not.toBe("Settled");
+  expect(signed.body.state?.signatures).toEqual([]);
+
+  const again = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
+  expect(again.status).toBe(200);
+  expect(again.body.run?.stage).toBe("done");
+  expect(again.body.state).toEqual(done.body.state);
+}));
