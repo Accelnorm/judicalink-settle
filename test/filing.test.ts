@@ -1,0 +1,251 @@
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/fees.md, "The fee tier is set by the amount in dispute"
+// Signing up in the local-first emulator, verifying through the dev inbox, and filing a real Mode B dispute through the
+// boundary parser and the spec's own guards: fee tier from the amount, the Rules version in force pinned, non-v1 kinds
+// and non-US parties refused, and a no-clause filing waiting as an invitation. Test emails are invented .test addresses.
+import { describe, expect, it } from "vitest";
+import {
+  claimantSender,
+  devInbox,
+  logIn,
+  sessionUser,
+  signUp,
+  verifyEmailToken,
+  type SessionUser,
+} from "../src/acting.auth.ts";
+import type { StorageAdapter } from "../src/documents.ts";
+import { CANDIDATE_JURISDICTIONS, NON_US_MESSAGE, parseFiling } from "../src/filing.ts";
+import { NOTICE_TEXT } from "../src/uploads.ts";
+import {
+  agree,
+  canAgree,
+  canFile,
+  canPay,
+  file,
+  initial as disputeInitial,
+  pay,
+  stepInvitationWaitsForAgreement,
+  stepRulesVersionPinned,
+} from "../gen/dispute.ts";
+import { feeTier, perPartyFee } from "../gen/fees.ts";
+import { inForce, initial as rulebookInitial, publish, step as rulebookStep } from "../gen/rulebook.ts";
+
+const NOW = 1_700_000_000_000;
+const CONTRACT = { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first." };
+
+class MapAdapter implements StorageAdapter {
+  readonly values = new Map<string, string>();
+  get = async (key: string) => this.values.get(key);
+  put = async (key: string, value: string) => {
+    this.values.set(key, value);
+  };
+  delete = async (key: string) => {
+    this.values.delete(key);
+  };
+  keysWithPrefix = async (prefix: string) =>
+    [...this.values.keys()].filter((key) => key.startsWith(prefix));
+}
+
+const base = {
+  kind: "Saas",
+  respondentName: "Example Respondent Ltd",
+  respondentEmail: "respondent@example.test",
+  claimantInUs: true,
+  respondentInUs: true,
+  amount: 60000,
+  underClause: true,
+  clauseReference: "Section 9",
+  contract: CONTRACT,
+  noticeAcknowledged: true,
+};
+
+async function verifiedUser(store: StorageAdapter, email: string): Promise<SessionUser> {
+  expect((await signUp(store, email, "a-long-enough-password", NOW)).ok).toBe(true);
+  const inbox = await devInbox(store);
+  const entry = inbox.find((item) => item.email === email);
+  expect(entry).toBeDefined();
+  const verified = await verifyEmailToken(store, entry?.token, NOW);
+  expect(verified.ok).toBe(true);
+  const login = await logIn(store, email, "a-long-enough-password", NOW);
+  expect(login.ok).toBe(true);
+  if (!login.ok) throw new Error("unreachable");
+  return login.user;
+}
+
+describe("accounts in the local-first emulator", () => {
+  // spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/dispute.md, "A dispute starts as a blank draft"
+  it("signs up with a hashed password, verifies through the dev inbox once, and holds a hashed session", async () => {
+    const store = new MapAdapter();
+    const signed = await signUp(store, "Claimant.User@Example.TEST", "a-long-enough-password", NOW);
+    expect(signed.ok).toBe(true);
+    if (!signed.ok) return;
+    expect(signed.user).toEqual({ id: signed.user.id, email: "claimant.user@example.test", emailVerified: false });
+    expect(claimantSender(signed.user)).toBeUndefined();
+
+    const inbox = await devInbox(store);
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]?.email).toBe("claimant.user@example.test");
+
+    const login = await logIn(store, "claimant.user@example.test", "a-long-enough-password", NOW);
+    expect(login.ok).toBe(true);
+    if (!login.ok) return;
+    expect(login.user.emailVerified).toBe(false);
+    expect(await sessionUser(store, login.token, NOW)).toEqual(login.user);
+
+    const stored = [...store.values.entries()].map(([key, value]) => `${key}=${value}`).join("\n");
+    expect(stored).not.toContain("a-long-enough-password");
+    expect(stored).not.toContain(login.token);
+    if (inbox[0] !== undefined) {
+      const elsewhere = [...store.values.entries()]
+        .filter(([key]) => !key.startsWith("inbox:"))
+        .map(([key, value]) => `${key}=${value}`)
+        .join("\n");
+      expect(elsewhere).not.toContain(inbox[0].token);
+    }
+
+    const verified = await verifyEmailToken(store, inbox[0]?.token, NOW);
+    expect(verified.ok).toBe(true);
+    if (!verified.ok) return;
+    expect(verified.user.emailVerified).toBe(true);
+    expect(String(claimantSender(verified.user))).toBe("Claimant");
+    expect((await verifyEmailToken(store, inbox[0]?.token, NOW)).ok).toBe(false);
+    expect(await devInbox(store)).toEqual([]);
+  });
+
+  // spec/dispute.md, "Filing needs a verified email and an acknowledged notice"
+  it("refuses a wrong password and an unknown email with the same words", async () => {
+    const store = new MapAdapter();
+    await signUp(store, "someone@example.test", "a-long-enough-password", NOW);
+    const wrong = await logIn(store, "someone@example.test", "wrong-password", NOW);
+    const unknown = await logIn(store, "nobody@example.test", "wrong-password", NOW);
+    expect(wrong.ok && unknown.ok).toBe(false);
+    if (!wrong.ok && !unknown.ok) expect(wrong.message).toBe(unknown.message);
+    expect((await signUp(store, "someone@example.test", "another-password-1", NOW)).ok).toBe(false);
+    expect((await signUp(store, "not-an-email", "a-long-enough-password", NOW)).ok).toBe(false);
+  });
+});
+
+describe("filing a real Mode B dispute", () => {
+  // spec/dispute.md, "Filing needs a verified email and an acknowledged notice"
+  it("walks signup to a filed dispute on the spec's own guard, with the fee tier from the amount", async () => {
+    const store = new MapAdapter();
+    const user = await verifiedUser(store, "filer@example.test");
+    const verdict = parseFiling(base, { emailVerified: user.emailVerified, rulesVersion: 1 });
+    expect(verdict.ok).toBe(true);
+    if (!verdict.ok) return;
+    expect(verdict.accepted.tier).toBe("From50k");
+    expect(verdict.accepted.fee).toBe(500);
+    expect(canFile(disputeInitial, "Claimant", verdict.accepted.filing)).toBe(true);
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    expect(filed.phase).toBe("Filed");
+    expect(filed.fee).toBe(500);
+    expect(filed.rulesVersion).toBe(1);
+    expect(filed.noticeAcknowledged).toEqual(["Claimant"]);
+    expect(filed.log[0]).toEqual({ tag: "FiledEntry", rulesVersion: 1, fee: 500 });
+  });
+
+  // spec/fees.md, "The fee tier is set by the amount in dispute"; spec/dispute.md, "The fee is fixed at filing, so it can't depend on the outcome"
+  it("sets the tier and fee at each boundary from the amount alone", () => {
+    const cases: [number, string, number][] = [
+      [1000, "Under10k", 30],
+      [9999, "Under10k", 49],
+      [10000, "From10k", 149],
+      [49999, "From10k", 149],
+      [50000, "From50k", 500],
+      [250000, "From250k", 1500],
+      [1000000, "From1m", 4000],
+      [5000000, "From1m", 4000],
+      [5000001, "Over5m", -1],
+    ];
+    for (const [amount, tier, fee] of cases) {
+      expect(feeTier(amount)).toBe(tier);
+      expect(perPartyFee(amount, false)).toBe(fee);
+      const verdict = parseFiling({ ...base, amount }, { emailVerified: true, rulesVersion: 1 });
+      expect(verdict.ok).toBe(true);
+      if (verdict.ok) {
+        expect(verdict.accepted.tier).toBe(tier);
+        expect(verdict.accepted.fee).toBe(fee);
+      }
+    }
+  });
+
+  // spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/rulebook.md, "Rules versions are numbered from 1 in the order they are published"
+  it("pins the Rules version in force at filing, unchanged after a later publish", () => {
+    const v1 = publish(rulebookInitial, "Operator", 11);
+    expect(inForce(v1)).toBe(1);
+    const verdict = parseFiling(base, { emailVerified: true, rulesVersion: inForce(v1) });
+    expect(verdict.ok).toBe(true);
+    if (!verdict.ok) return;
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    const v2 = publish(v1, "Operator", 22);
+    expect(inForce(v2)).toBe(2);
+    expect(rulebookStep(v2, { type: "publish", textHash: 33 }, "Claimant")).toEqual(v2);
+    const paid = pay(filed, "Claimant");
+    expect(filed.rulesVersion).toBe(1);
+    expect(stepRulesVersionPinned(filed, paid)).toBe(true);
+    expect(paid.rulesVersion).toBe(1);
+  });
+
+  // spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"
+  it("refuses non-v1 kinds, unknown kinds, and non-US parties with the candidate jurisdictions named", () => {
+    for (const kind of ["Consumer", "Employment", "OtherKind", "SomethingElse"]) {
+      const verdict = parseFiling({ ...base, kind }, { emailVerified: true, rulesVersion: 1 });
+      expect(verdict.ok).toBe(false);
+      if (!verdict.ok) {
+        expect(verdict.message).toContain("v1 covers only");
+        expect(verdict.message).toContain("term sheet or SAFE");
+        expect(verdict.message).toContain("MSA");
+      }
+    }
+    const { respondentInUs: _omit, ...withoutRespondentFlag } = base;
+    for (const input of [{ ...base, claimantInUs: false }, { ...base, respondentInUs: false }, { ...withoutRespondentFlag, respondentLocation: "Canada" }]) {
+      const verdict = parseFiling(input, { emailVerified: true, rulesVersion: 1 });
+      expect(verdict.ok).toBe(false);
+      if (!verdict.ok) {
+        expect(verdict.message).toBe(NON_US_MESSAGE);
+        for (const place of CANDIDATE_JURISDICTIONS) expect(verdict.message).toContain(place);
+      }
+    }
+    expect(CANDIDATE_JURISDICTIONS).toEqual(["England and Wales", "Singapore", "Canada (common-law provinces first)", "Australia", "Hong Kong", "Israel", "DIFC"]);
+  });
+
+  // spec/dispute.md, "Filing needs a verified email and an acknowledged notice"
+  it("refuses an unverified email and an unacknowledged notice before anything is filed", () => {
+    const unverified = parseFiling(base, { emailVerified: false, rulesVersion: 1 });
+    expect(unverified.ok).toBe(false);
+    if (!unverified.ok) expect(unverified.message).toContain("Verify your email");
+    const unacknowledged = parseFiling({ ...base, noticeAcknowledged: false }, { emailVerified: true, rulesVersion: 1 });
+    expect(unacknowledged.ok).toBe(false);
+    if (!unacknowledged.ok) expect(unacknowledged.message).toContain(NOTICE_TEXT);
+  });
+
+  // spec/dispute.md, "Story: File a dispute"
+  it("requires the uploaded contract and an identified clause for a clause filing", () => {
+    const noContract = parseFiling({ ...base, contract: undefined }, { emailVerified: true, rulesVersion: 1 });
+    expect(noContract.ok).toBe(false);
+    if (!noContract.ok) expect(noContract.message).toContain("Upload the contract");
+    const noClause = parseFiling({ ...base, clauseReference: undefined }, { emailVerified: true, rulesVersion: 1 });
+    expect(noClause.ok).toBe(false);
+    if (!noClause.ok) expect(noClause.message).toContain("Identify the clause");
+  });
+
+  // spec/dispute.md, "A filing without a clause waits for the respondent's agreement"
+  it("makes a no-clause filing an invitation that only the respondent's agreement moves", () => {
+    const verdict = parseFiling(
+      { ...base, underClause: false, contract: undefined, clauseReference: undefined },
+      { emailVerified: true, rulesVersion: 1 },
+    );
+    expect(verdict.ok).toBe(true);
+    if (!verdict.ok) return;
+    const invited = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    expect(invited.phase).toBe("Invited");
+    expect(invited.terms).toEqual(verdict.accepted.filing.terms);
+    expect(canPay(invited, "Claimant")).toBe(false);
+    expect(canAgree(invited, "Claimant")).toBe(false);
+    expect(canAgree(invited, "Respondent")).toBe(true);
+    const agreed = agree(invited, "Respondent");
+    expect(agreed.phase).toBe("Filed");
+    expect(stepInvitationWaitsForAgreement(invited, agreed)).toBe(true);
+    expect(agreed.log.map((entry) => entry.tag)).toEqual(["FiledEntry", "AgreedEntry"]);
+    expect(agreed.rulesVersion).toBe(invited.rulesVersion);
+  });
+});

@@ -1,0 +1,162 @@
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/fees.md, "The fee tier is set by the amount in dispute"
+// What a filing form sends, read at the boundary and checked against the spec's own filing guard before any dispute
+// exists: the kind, both parties' places, the amount, the basis (the clause in an uploaded contract, identified, or no
+// clause, so the filing is an invitation), and the claimant's acknowledgement of the notice.
+import { defaultTerms } from "../gen/clause.ts";
+import { canFile, initial as disputeInitial, isV1Kind, type DisputeKind, type Filing } from "../gen/dispute.ts";
+import { feeTier, perPartyFee, type FeeTier } from "../gen/fees.ts";
+import { NOTICE_TEXT } from "./uploads.ts";
+
+/** The jurisdictions the design doc names as candidates for later, after the US-only v1 (design doc section 12). */
+export const CANDIDATE_JURISDICTIONS = [
+  "England and Wales",
+  "Singapore",
+  "Canada (common-law provinces first)",
+  "Australia",
+  "Hong Kong",
+  "Israel",
+  "DIFC",
+] as const;
+
+/** The refusal a non-US filing meets, naming the candidate jurisdictions for later. */
+export const NON_US_MESSAGE = `v1 is US-only: both parties must be in the US, and this filing was refused. Candidate jurisdictions for later are: ${CANDIDATE_JURISDICTIONS.join(", ")}.`;
+
+const KINDS: readonly DisputeKind[] = ["Safe", "TermSheet", "Msa", "Saas", "Services", "Consumer", "Employment", "OtherKind"];
+
+/** The v1 kinds a filing may name, in the words a refusal uses. */
+export const V1_KIND_LABELS: Readonly<Record<string, string>> = {
+  Safe: "a term sheet or SAFE dispute",
+  TermSheet: "a term sheet or SAFE dispute",
+  Msa: "a B2B commercial contract (MSA)",
+  Saas: "a B2B commercial contract (SaaS agreement)",
+  Services: "a B2B commercial contract (services agreement)",
+};
+
+/** The contract a clause filing uploads: its name and its text or bytes, as the upload boundary reads it. */
+export interface ContractInput {
+  readonly title: string;
+  readonly text?: string;
+  readonly contentBase64?: string;
+}
+
+/** A filing the boundary accepted, beside what the machine does not hold: who the other party is and how the clause was identified. */
+export interface AcceptedFiling {
+  readonly filing: Filing;
+  readonly respondentName: string;
+  readonly respondentEmail?: string;
+  readonly clauseReference?: string;
+  readonly contract?: ContractInput;
+  readonly tier: FeeTier;
+  readonly fee: number;
+}
+
+export type FilingVerdict = { readonly ok: true; readonly accepted: AcceptedFiling } | { readonly ok: false; readonly message: string };
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+
+const inUs = (body: Record<string, unknown>, flag: string, place: string): boolean | undefined => {
+  if (typeof body[flag] === "boolean") return body[flag] as boolean;
+  const value = body[place];
+  if (typeof value !== "string" || value.trim() === "") return undefined;
+  const lower = value.trim().toLowerCase();
+  return lower === "us" || lower === "usa" || lower === "united states" || lower === "united states of america";
+};
+
+/**
+ * Reads one filing (already past sign-in, so `emailVerified` and `rulesVersion` come from the server, never the form)
+ * and refuses it with a short explanation the spec's guard answers the same way: a non-v1 kind, a party outside the US,
+ * an unverified email, an unacknowledged notice, or a clause basis with no contract or no clause identified.
+ */
+export function parseFiling(
+  raw: unknown,
+  context: { readonly emailVerified: boolean; readonly rulesVersion: number },
+): FilingVerdict {
+  const body = record(raw);
+  if (body === undefined) return { ok: false, message: "The filing was not readable. Nothing was filed." };
+  if (!context.emailVerified) {
+    return { ok: false, message: "Verify your email before filing: use the verification link in the local dev inbox, then sign in again. Nothing was filed." };
+  }
+  const kind = typeof body.kind === "string" && (KINDS as readonly string[]).includes(body.kind) ? (body.kind as DisputeKind) : undefined;
+  if (kind === undefined || !isV1Kind(kind)) {
+    const named = typeof body.kind === "string" && body.kind !== "" ? ` (${body.kind})` : "";
+    return {
+      ok: false,
+      message: `v1 covers only ${Object.values(V1_KIND_LABELS).filter((label, index, all) => all.indexOf(label) === index).join(", ")}; this dispute type${named} is refused for now. Nothing was filed.`,
+    };
+  }
+  const claimantInUs = inUs(body, "claimantInUs", "claimantLocation");
+  const respondentInUs = inUs(body, "respondentInUs", "respondentLocation");
+  if (claimantInUs === undefined || respondentInUs === undefined) {
+    return { ok: false, message: "Say whether you and the other party are in the US. Nothing was filed." };
+  }
+  if (!claimantInUs || !respondentInUs) return { ok: false, message: NON_US_MESSAGE };
+  if (body.noticeAcknowledged !== true) {
+    return { ok: false, message: `Read and acknowledge the notice before filing: ${NOTICE_TEXT} Nothing was filed.` };
+  }
+  const amount = body.amount;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0) {
+    return { ok: false, message: "Enter the amount in dispute as a whole number of dollars. Nothing was filed." };
+  }
+  const respondentName = typeof body.respondentName === "string" ? body.respondentName.trim() : "";
+  if (respondentName === "" || respondentName.length > 200) {
+    return { ok: false, message: "Enter the other party's name. Nothing was filed." };
+  }
+  const respondentEmail =
+    typeof body.respondentEmail === "string" && body.respondentEmail.trim() !== "" ? body.respondentEmail.trim().toLowerCase() : undefined;
+  if (respondentEmail !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(respondentEmail)) {
+    return { ok: false, message: "The other party's email does not look like an email address. Nothing was filed." };
+  }
+  const underClause = body.underClause === true;
+  const clauseReference = typeof body.clauseReference === "string" && body.clauseReference.trim() !== "" ? body.clauseReference.trim() : undefined;
+  if (clauseReference !== undefined && clauseReference.length > 1000) {
+    return { ok: false, message: "Identify the clause more briefly. Nothing was filed." };
+  }
+  const rawContract = record(body.contract);
+  const contract: ContractInput | undefined =
+    rawContract === undefined
+      ? undefined
+      : {
+          title:
+            typeof rawContract.title === "string" && rawContract.title.trim() !== "" ? rawContract.title.trim().slice(0, 300) : "Contract",
+          text: typeof rawContract.text === "string" ? rawContract.text : undefined,
+          contentBase64: typeof rawContract.contentBase64 === "string" ? rawContract.contentBase64 : undefined,
+        };
+  if (underClause && contract === undefined) {
+    return { ok: false, message: "Upload the contract that contains the clause, then file under it. Nothing was filed." };
+  }
+  if (underClause && contract !== undefined && contract.text === undefined && contract.contentBase64 === undefined) {
+    return { ok: false, message: "The uploaded contract has no content. Nothing was filed." };
+  }
+  if (underClause && clauseReference === undefined) {
+    return { ok: false, message: "Identify the clause in the contract (its number or its words). Nothing was filed." };
+  }
+  const filing: Filing = {
+    kind,
+    claimantInUs,
+    respondentInUs,
+    underClause,
+    terms: defaultTerms,
+    amount,
+    emailVerified: context.emailVerified,
+    noticeAcknowledged: true,
+    rulesVersion: context.rulesVersion,
+    california: false,
+    californiaSafeguards: false,
+  };
+  if (!canFile(disputeInitial, "Claimant", filing)) {
+    return { ok: false, message: "The filing does not meet the Platform Rules in force. Nothing was filed." };
+  }
+  return {
+    ok: true,
+    accepted: {
+      filing,
+      respondentName,
+      respondentEmail,
+      clauseReference,
+      contract,
+      tier: feeTier(amount),
+      fee: perPartyFee(amount, filing.terms.mode === "ModeD"),
+    },
+  };
+}

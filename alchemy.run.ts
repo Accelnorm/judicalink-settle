@@ -7,7 +7,7 @@ import * as Alchemy from "alchemy";
 import type { State } from "alchemy/State/State";
 import * as Effect from "effect/Effect";
 import { assertStageGuard, resolveAlchemyStateLayer, resolveStage, verifyDeploymentEndpoints, workerOnlyProviders } from "vibestack/alchemy";
-import type { DisputeObject } from "./deploy/worker.ts";
+import type { DisputeObject, RegistryObject } from "./deploy/worker.ts";
 
 const makeApp = () =>
   Website.Vite("App", {
@@ -17,6 +17,7 @@ const makeApp = () =>
     assets: { notFoundHandling: "single-page-application", runWorkerFirst: ["/api/*"] },
     env: {
       DISPUTES: Workers.DurableObject<DisputeObject>("DisputeObject", { className: "DisputeObject" }),
+      REGISTRY: Workers.DurableObject<RegistryObject>("RegistryObject", { className: "RegistryObject" }),
     },
   });
 

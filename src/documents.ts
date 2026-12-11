@@ -392,11 +392,20 @@ export class EncryptedDocumentStore {
     return this.decryptJson<DocumentIndex>(raw);
   }
 
+  /** Stores a real filing's contract encrypted under this dispute's key, without starting the demo retention clock: a real dispute's documents are held until it closes (ticket 20 counts from then). */
+  async addContractDocuments(items: readonly DocumentToStore[], amount: number): Promise<DocumentView[]> {
+    return this.storeItems(items, amount, false);
+  }
+
   /** Stores `items` encrypted under this dispute's key, starting the demo retention clock at `nowMs`; the views read back are this dispute's alone. */
   async addDocuments(items: readonly DocumentToStore[], amount: number, nowMs: number): Promise<DocumentView[]> {
+    return this.storeItems(items, amount, true, nowMs);
+  }
+
+  private async storeItems(items: readonly DocumentToStore[], amount: number, demo: boolean, nowMs = 0): Promise<DocumentView[]> {
     const records = await this.records();
     if (records.started && !records.docsHeld) throw new Error("the demo upload was deleted");
-    if (!records.started) {
+    if (demo && !records.started) {
       const day = epochDay(nowMs);
       const event = { type: "startDemo", day } as const;
       if (recordsEnabled(records, event, "Platform")) await this.saveRecords(recordsStep(records, event, "Platform").state);

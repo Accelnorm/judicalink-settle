@@ -6,7 +6,7 @@ import { effectDriver } from "vibestack/testing";
 import type { Options } from "../../gen/dispute.conformance.ts";
 import type { Machine } from "../../gen/dispute.effect.vibe";
 import type { Dispute, Event, Outcome } from "../../gen/dispute.ts";
-import { actingAs } from "../../src/acting.auth.vibe";
+import { actingAs } from "../../src/acting.auth.ts";
 import { dispute, KEY, received } from "../../src/dispute.vibe";
 
 class Said extends Context.Service<Said, Ref.Ref<Outcome["out"]>>()("Said") {}
