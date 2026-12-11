@@ -533,9 +533,10 @@ Neither party can do it alone.
 ```quint
 pure def canAskReviewOff(d: Dispute, by: Actor): bool = isParty(by) and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
 pure def askReviewOff(d: Dispute, by: Actor): Dispute = { ...d, reviewOffAsks: d.reviewOffAsks.union(Set(by)) }
+pure def turnsReviewOff(clauseReview: ReviewSetting, asks: Set[Actor]): bool = clauseReview == ReviewOff or bothParties(asks)
 pure def lawOnePartyCannotTurnReviewOff(clauseReview: ReviewSetting, asks: Set[Actor]): bool =
   (clauseReview != ReviewOff and not(asks.contains(Claimant) and asks.contains(Respondent)))
-    implies not(clauseReview == ReviewOff or bothParties(asks))
+    implies not(turnsReviewOff(clauseReview, asks))
 ```
 
 ### Every delivered proposal says whether a person reviewed it
