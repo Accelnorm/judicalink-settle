@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Review queue · Judicalink Settle</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=Source+Serif+4:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="site-header"><div class="site-header__in">
+<a class="brand" href="demo.html"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z"/></svg>Judicalink Settle</a>
+<nav class="nav" aria-label="Main"><a href="demo.html">Demo</a><a href="proposal.html">Dispute</a><a href="submit.html">Submission</a><a href="review.html" aria-current="page">Neutral review</a><a href="clause.html">Clause builder</a></nav>
+<div class="whoami"><span class="dot" style="background:var(--ok)"></span>[NEUTRAL NAME] · neutral</div>
+</div></header>
+<main class="wrap">
+<div class="row" style="justify-content:space-between;align-items:flex-end;gap:16px">
+<div class="stack g8"><h1 class="display h-l">Review queue</h1>
+<p class="body">Nothing below reaches the parties until you approve it. Conflict checks have passed for every dispute listed.</p></div>
+<div class="row" style="gap:28px"><div class="stack"><span class="stat">4</span><span class="fine">waiting</span></div><div class="stack"><span class="stat">1</span><span class="fine">due today</span></div></div>
+</div>
+<div class="table-scroll"><table class="t">
+<thead><tr><th scope="col" style="width:30%">Dispute</th><th scope="col" style="width:12%">Amount</th><th scope="col" style="width:25%">Why it's here</th><th scope="col" style="width:18%">Leak check</th><th scope="col" style="width:15%">Due</th></tr></thead>
+<tbody>
+<tr class="is-selected"><th scope="row">D-1042 · SaaS MSA uptime</th><td>$340,000</td><td>Required · $50k or more</td><td><span class="ok-text">Clear</span></td><td>Today</td></tr>
+<tr><th scope="row">D-1051 · SAFE pro-rata</th><td>$1.2M</td><td>Required · two models 14% apart</td><td><span class="ok-text">Clear</span></td><td>12 Dec</td></tr>
+<tr><th scope="row">D-1063 · unpaid invoice</th><td>$18,400</td><td>Flagged by respondent</td><td><span class="pill pill--warn">1 passage flagged</span></td><td>13 Dec</td></tr>
+<tr><th scope="row">D-1070 · design retainer</th><td>$6,200</td><td>Random sample (1 in 10)</td><td><span class="ok-text">Clear</span></td><td>14 Dec</td></tr>
+</tbody></table></div>
+<section class="card row" style="padding:30px;gap:32px">
+<div class="stack g14" style="flex:2 1 480px">
+<span class="eyebrow">D-1042 · AI draft, version 1</span>
+<span class="review-amount">$186,000</span>
+<span class="body" style="font-size:15px;line-height:1.6">62% chance the claimant wins × $340,000 damages, less $24,800 for costs and time. The merits run used the shared record only. Paid in three instalments over 90 days, shaped by the claimant's confidential notes. Two citations: one checked, one unverified and not relied on.</span>
+<label class="field">Your note to the parties (optional)<textarea rows="3"></textarea></label>
+</div>
+<div class="stack g10" style="flex:1 1 260px">
+<button type="button" class="btn btn--primary">Approve and deliver</button>
+<button type="button" class="btn btn--secondary">Edit before delivering</button>
+<button type="button" class="btn btn--danger">Send back to the AI</button>
+<span class="fine">Edits are logged next to the AI's original. Your name appears on the proposal.</span>
+</div>
+</section>
+</main>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "mode": "specs-only",
+  "spec": {
+    "exclude": [
+      "web"
+    ]
+  },
+  "signOff": true
+}

@@ -1,0 +1,214 @@
+# Records: retention, deletion and the sealed proposal
+
+What happens to a dispute's material once it is closed (design doc §11):
+uploaded documents and AI working files are deleted 90 days after close,
+unless both parties ask to keep them; the signed settlement or award, the
+final proposal and the audit log are kept, encrypted, for 7 years. A demo
+upload is deleted within 7 days of upload (ticket 04). When the clause opts
+into the cost penalty and the proposal is not accepted, a sealed record of
+the final proposal is kept for a later tribunal, timestamped by two
+authorities and, if a party chooses, anchored on Ethereum or Solana
+(ticket 19).
+
+Each deletion is an effect with a receipt, so the `traces` stage checks that
+the app deleted what the spec says. The close date comes from
+[the dispute](./dispute.md).
+
+## Story: Delete documents after a dispute closes
+
+> As a party, I want my documents gone a fixed time after the dispute ends,
+> unless we both ask to keep them, and the record of what was agreed kept
+> long enough to rely on, so that the platform holds no more than it needs.
+
+### A dispute's material is held from the start, and retention counts from close
+
+```quint
+import submissions.* from "./submissions"
+pure val DOCUMENT_DAYS = 90
+pure val DEMO_DAYS = 7
+pure val RECORD_DAYS = 2555
+type Holding = Documents | Archive
+type UnsealReason = JointRequest | TribunalOrder
+type SealState = NoSeal | Sealed | Unsealed({ reason: UnsealReason })
+type Chain = Ethereum | Solana
+type Anchor = { chain: Chain, party: Actor, tx: int, hash: int }
+type Entry = Deleted({ what: Holding, day: int }) | KeepAsked({ party: Actor }) | SealAnchored({ hash: int })
+  | Timestamped({ hash: int, first: int, second: int }) | ChainAnchored({ chain: Chain, party: Actor, tx: int })
+  | SealReleased({ reason: UnsealReason })
+type Effect = DeleteDocuments | DeleteRecords
+type Records = {
+  demo: bool, started: bool, closed: bool, accepted: bool, costPenalty: bool,
+  since: int, today: int,
+  docsHeld: bool, recordsHeld: bool, keepAsks: Set[Actor],
+  seal: SealState, sealHash: int, tsaFirst: int, tsaSecond: int, anchors: List[Anchor], unsealAsks: Set[Actor],
+  log: List[Entry]
+}
+type Outcome = { state: Records, out: List[Effect] }
+pure val initial: Records = {
+  demo: false, started: false, closed: false, accepted: false, costPenalty: false,
+  since: 0, today: 0, docsHeld: true, recordsHeld: true, keepAsks: Set(),
+  seal: NoSeal, sealHash: 0, tsaFirst: 0, tsaSecond: 0, anchors: List(), unsealAsks: Set(), log: List()
+}
+pure val dayValues = Set(0, 1, 6, 7, 8, 89, 90, 91, 2554, 2555, 2556)
+pure def bothKeep(r: Records): bool = bothParties(r.keepAsks)
+pure def documentsDue(r: Records): int = r.since + (if (r.demo) DEMO_DAYS else DOCUMENT_DAYS)
+pure def canStartDemo(r: Records, by: Actor, day: int): bool = by == Platform and not(r.started) and day >= r.today
+pure def startDemo(r: Records, by: Actor, day: int): Records = { ...r, demo: true, started: true, since: day, today: day }
+pure def canClose(r: Records, by: Actor, day: int): bool = by == Platform and not(r.started) and day >= r.today
+pure def close(r: Records, by: Actor, day: int, accepted: bool, costPenalty: bool): Records =
+  { ...r, started: true, closed: true, accepted: accepted, costPenalty: costPenalty, since: day, today: day }
+```
+
+### Time passes by the clock, and the clock deletes what is due
+
+```quint
+pure def canClock(r: Records, by: Actor, day: int): bool = by == Platform and day > r.today
+pure def alwaysNothingHappensBeforeTheStart(r: Records): bool =
+  not(r.started) implies (r.docsHeld and r.recordsHeld and r.seal == NoSeal and r.keepAsks.size() == 0 and not(r.demo) and not(r.closed))
+pure def alwaysADemoIsNeverClosedOrKept(r: Records): bool = r.demo implies (not(r.closed) and r.keepAsks.size() == 0)
+pure def alwaysAClosedRecordHasStarted(r: Records): bool = r.closed implies r.started
+pure def clock(r: Records, by: Actor, day: int): Outcome =
+  val dropDocs = r.docsHeld and r.started and day >= documentsDue(r) and not(bothKeep(r))
+  val dropRecords = r.recordsHeld and r.closed and day >= r.since + RECORD_DAYS
+  val docsGo = dropDocs or (dropRecords and r.docsHeld)
+  val log1 = if (docsGo) r.log.append(Deleted({ what: Documents, day: day })) else r.log
+  val log2 = if (dropRecords) log1.append(Deleted({ what: Archive, day: day })) else log1
+  { state: { ...r, today: day, docsHeld: r.docsHeld and not(docsGo), recordsHeld: r.recordsHeld and not(dropRecords), log: log2 },
+    out: (if (docsGo) List(DeleteDocuments) else List()).concat(if (dropRecords) List(DeleteRecords) else List()) }
+```
+
+### Documents are deleted 90 days after close unless both parties asked to keep them
+
+Documents both parties asked to keep go with the records, after 7 years.
+Before the 90 days are up, nothing is deleted.
+
+```quint
+pure def canAskToKeep(r: Records, by: Actor): bool = isParty(by) and r.closed and not(r.demo) and r.docsHeld
+pure def askToKeep(r: Records, by: Actor): Records = { ...r, keepAsks: r.keepAsks.union(Set(by)), log: r.log.append(KeepAsked({ party: by })) }
+pure def alwaysDocumentsGoWhenDue(r: Records): bool =
+  (r.started and r.today >= documentsDue(r) and not(bothKeep(r))) implies not(r.docsHeld)
+pure def alwaysDocumentsStayUntilDue(r: Records): bool =
+  (not(r.started) or r.today < documentsDue(r)) implies r.docsHeld
+pure def sometimesDocumentsDeleted(r: Records): bool = r.closed and not(r.docsHeld)
+pure def sometimesDocumentsKept(r: Records): bool = r.closed and r.docsHeld and r.today >= documentsDue(r)
+```
+
+### A demo upload is deleted within 7 days
+
+```quint
+pure def alwaysDemoUploadGoneAfterSevenDays(r: Records): bool =
+  (r.demo and r.today >= r.since + DEMO_DAYS) implies not(r.docsHeld)
+pure def sometimesDemoUploadDeleted(r: Records): bool = r.demo and not(r.docsHeld)
+```
+
+### Records are kept for 7 years
+
+The signed settlement or award, the final proposal and the audit log are
+kept for 7 years after close, then deleted.
+
+```quint
+pure def alwaysRecordsKeptSevenYears(r: Records): bool =
+  (not(r.closed) or r.today < r.since + RECORD_DAYS) implies r.recordsHeld
+pure def alwaysRecordsGoAfterSevenYears(r: Records): bool =
+  (r.closed and r.today >= r.since + RECORD_DAYS) implies not(r.recordsHeld)
+pure def sometimesRecordsDeleted(r: Records): bool = r.closed and not(r.recordsHeld)
+```
+
+### A deletion entry in the audit log holds none of the deleted content
+
+A deletion is logged as what was deleted (documents, or the archived
+records) and the
+day, never the content: the entry has no field that could hold it.
+
+```quint
+pure def stepEveryDeletionIsLogged(before: Records, after: Records, out: List[Effect]): bool =
+  (out.includes(DeleteDocuments) implies after.log.includes(Deleted({ what: Documents, day: after.today })))
+    and (out.includes(DeleteRecords) implies after.log.includes(Deleted({ what: Archive, day: after.today })))
+```
+
+## Story: Seal the rejected proposal for a later tribunal
+
+> As a party under a cost-penalty clause, I want a tamper-evident record of
+> the proposal the other side rejected, opened only after the merits are
+> decided, so that costs can follow the result without breaking
+> confidentiality.
+
+### A sealed record exists only when the clause opted in and the proposal was not accepted
+
+The platform seals with the two timestamp tokens it obtained for the hash
+(the rule below).
+
+```quint
+pure def canSeal(r: Records, by: Actor, hash: int, tsa1: int, tsa2: int): bool =
+  by == Platform and r.closed and r.costPenalty and not(r.accepted) and r.seal == NoSeal and r.recordsHeld and tsa1 != tsa2
+pure def seal(r: Records, by: Actor, hash: int, tsa1: int, tsa2: int): Records =
+  { ...r, seal: Sealed, sealHash: hash, tsaFirst: tsa1, tsaSecond: tsa2,
+    log: r.log.append(SealAnchored({ hash: hash })).append(Timestamped({ hash: hash, first: tsa1, second: tsa2 })) }
+pure def alwaysSealOnlyWithCostPenalty(r: Records): bool = r.seal != NoSeal implies (r.costPenalty and r.closed and not(r.accepted))
+pure def sometimesSealed(r: Records): bool = r.seal == Sealed
+```
+
+### Its hash is in the audit log
+
+```quint
+pure def alwaysSealHashLogged(r: Records): bool = r.seal != NoSeal implies r.log.includes(SealAnchored({ hash: r.sealHash }))
+```
+
+### The seal is timestamped by two independent authorities
+
+The platform hashes the sealed record together with a random salt and gets
+an RFC 3161 timestamp token for that hash from two independent
+timestamping authorities, so trusting the platform, or any one authority,
+is not needed to show the record existed unchanged at that time. Only the
+hash leaves the platform. The tokens are kept with the seal and verified
+again when it is released.
+
+```quint
+pure def alwaysSealTimestampedTwice(r: Records): bool =
+  r.seal != NoSeal implies
+    (r.tsaFirst != r.tsaSecond and r.log.includes(Timestamped({ hash: r.sealHash, first: r.tsaFirst, second: r.tsaSecond })))
+```
+
+### An on-chain anchor is recorded only for the seal's own hash, once finalized
+
+While the record is sealed, either party may also anchor its hash on
+Ethereum or Solana, on both, or on neither; the parties need not agree. The
+platform builds the transaction (on Ethereum a zero-value self-send whose
+data is the hash, on Solana a Memo instruction) and the party signs and
+pays for it in its own wallet. The platform holds no wallet and pays no
+fees. The transaction carries the salted hash and nothing else: no
+platform name and no dispute id. The platform records the anchor only after
+its own read-only query shows the transaction finalized with exactly the
+seal's hash, and checks it again when the seal is released.
+
+```quint
+pure def canRecordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: int, txHash: int, finalized: bool): bool =
+  by == Platform and isParty(party) and r.seal == Sealed and r.recordsHeld and finalized and txHash == r.sealHash
+pure def recordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: int, txHash: int, finalized: bool): Records =
+  { ...r, anchors: r.anchors.append({ chain: chain, party: party, tx: tx, hash: txHash }),
+    log: r.log.append(ChainAnchored({ chain: chain, party: party, tx: tx })) }
+pure def alwaysAnchorsCarryTheSealHash(r: Records): bool =
+  (r.seal == NoSeal implies r.anchors == List())
+    and r.anchors.every(a => a.hash == r.sealHash and isParty(a.party))
+pure def sometimesAnchoredOnChain(r: Records): bool = r.anchors != List()
+```
+
+### It is released only on a joint request or a tribunal's order after the merits
+
+Design doc §15, item 3, assumed in ticket 19. The operator records a
+tribunal's order only when the order says the merits are decided.
+
+```quint
+pure def canAskToUnseal(r: Records, by: Actor): bool = isParty(by) and r.seal == Sealed
+pure def askToUnseal(r: Records, by: Actor): Records = { ...r, unsealAsks: r.unsealAsks.union(Set(by)) }
+pure def canUnsealJointly(r: Records, by: Actor): bool = by == Platform and r.seal == Sealed and bothParties(r.unsealAsks)
+pure def unsealJointly(r: Records, by: Actor): Records = { ...r, seal: Unsealed({ reason: JointRequest }), log: r.log.append(SealReleased({ reason: JointRequest })) }
+pure def canUnsealByOrder(r: Records, by: Actor, meritsDecided: bool): bool = by == Operator and r.seal == Sealed and meritsDecided
+pure def unsealByOrder(r: Records, by: Actor, meritsDecided: bool): Records =
+  { ...r, seal: Unsealed({ reason: TribunalOrder }), log: r.log.append(SealReleased({ reason: TribunalOrder })) }
+pure def alwaysJointReleaseHadBothAsks(r: Records): bool =
+  r.seal == Unsealed({ reason: JointRequest }) implies bothParties(r.unsealAsks)
+pure def stepOnlyTheseReleaseTheSeal(before: Records, after: Records): bool =
+  (before.seal == Sealed and after.seal != Sealed) implies (after.seal == Unsealed({ reason: JointRequest }) or after.seal == Unsealed({ reason: TribunalOrder }))
+pure def sometimesUnsealedByOrder(r: Records): bool = r.seal == Unsealed({ reason: TribunalOrder })
+```

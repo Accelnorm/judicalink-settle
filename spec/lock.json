@@ -1,0 +1,548 @@
+{
+  "version": 1,
+  "specs": {
+    "spec/citations.md": {
+      "@document": [
+        "9e50a44ceeb8"
+      ],
+      "## Story: Check every citation before a proposal is shown": [
+        "a78d6c8619b5"
+      ],
+      "Story: Check every citation before a proposal is shown / The checker answers verified, not found or failed": [
+        "4f24ea59ed44",
+        "324330fcea47"
+      ],
+      "Story: Check every citation before a proposal is shown / A citation is shown as established law only when the checker verified it": [
+        "47d134b864ea",
+        "ccbf584fbe5f",
+        "da5e8642eae0"
+      ],
+      "Story: Check every citation before a proposal is shown / A checker failure is never a pass": [
+        "3eac7b6746df",
+        "226fd78bcabd",
+        "e5fec28b1506"
+      ],
+      "Story: Check every citation before a proposal is shown / A proposal presents its citations as established only when every one was verified": [
+        "e3b0c44298fc",
+        "07a0e687606b",
+        "e5fec28b1506"
+      ]
+    },
+    "spec/submissions.md": {
+      "@document": [
+        "9a90fb777c82"
+      ],
+      "## Story: Submit material in three tiers": [
+        "7e238f88b997"
+      ],
+      "Story: Submit material in three tiers / Everyone in a dispute is a party, the neutral, the platform or the operator": [
+        "9e199cd21618",
+        "010d10e0afad"
+      ],
+      "Story: Submit material in three tiers / A document is on the shared record or confidential to the neutral": [
+        "e3b0c44298fc",
+        "f56c080ed2c7",
+        "015aa0850904"
+      ],
+      "Story: Submit material in three tiers / A party sees the shared record and its own confidential material, never the other side's": [
+        "8f53943c53b3",
+        "31ab48cf0792",
+        "15c8614b6159"
+      ],
+      "Story: Submit material in three tiers / An advocate sees the shared record, plus its own party's confidential material only when arguing deal terms": [
+        "eccad07f36ad",
+        "aa55f96ae23f",
+        "15c8614b6159"
+      ],
+      "## Story: The merits number rests on the shared record alone": [
+        "636eaf2b2c4f"
+      ],
+      "Story: The merits number rests on the shared record alone / The merits run takes only tier 1 and advocate output built from tier 1": [
+        "1ba8e237ead0",
+        "3fd5dedbd58a",
+        "e69c2a6d9f4f"
+      ],
+      "Story: The merits number rests on the shared record alone / Every piece of evidence the merits number cites is on the shared record": [
+        "e3b0c44298fc",
+        "9f3f8c498212",
+        "15c8614b6159"
+      ],
+      "## Story: Private limits": [
+        "201e1ad5d699"
+      ],
+      "Story: Private limits / A private limit is a secret": [
+        "0528293fc7e1",
+        "738386ee5efa"
+      ],
+      "Story: Private limits / Both parties learn only whether the proposal falls within both limits": [
+        "6cd02923e13d",
+        "fb14d4c02acd",
+        "3ec390fe4eb0"
+      ]
+    },
+    "spec/models.md": {
+      "@document": [
+        "f45a2b9429e9"
+      ],
+      "## Story: Both sides get the same advocate": [
+        "fa97107c4d15"
+      ],
+      "Story: Both sides get the same advocate / Both advocates' inputs come from one builder with the parties swapped": [
+        "cef6929ebd91",
+        "ae792555b7a1",
+        "e69c2a6d9f4f"
+      ],
+      "## Story: One model per dispute": [
+        "35ab36b2e0ef"
+      ],
+      "Story: One model per dispute / Both advocates and the neutral step use the same model and settings": [
+        "bd4b6ec06130",
+        "1bf809e4eaa5"
+      ],
+      "## Story: A second model checks large disputes": [
+        "d21018022c10"
+      ],
+      "Story: A second model checks large disputes / The cross-check runs only above $1M, when a party or the clause turned it on": [
+        "e3b0c44298fc",
+        "b2283bf372a5"
+      ],
+      "Story: A second model checks large disputes / A gap above X% between the two merits numbers escalates to the reviewer": [
+        "7d18749a754b",
+        "6f8e464eb6cd"
+      ]
+    },
+    "spec/clause.md": {
+      "@document": [
+        "eca6a92c243b"
+      ],
+      "## Story: Tick the options of a clause": [
+        "40f5f62f6667"
+      ],
+      "Story: Tick the options of a clause / A clause sets the mode, the cost penalty, the fee allocation, the model and review": [
+        "0dbdb7c0e6cb",
+        "279313490349",
+        "fc894bd112a3"
+      ]
+    },
+    "spec/fees.md": {
+      "@document": [
+        "c0c8529e4410"
+      ],
+      "## Story: Pay a flat fee up front": [
+        "f2f86365cfa4"
+      ],
+      "Story: Pay a flat fee up front / The fee tier is set by the amount in dispute": [
+        "e3b0c44298fc",
+        "df426e9f834a"
+      ],
+      "Story: Pay a flat fee up front / The small-claims fee is 3% with a $29 minimum when that is below $49": [
+        "42573145940d",
+        "03ea83582969"
+      ],
+      "Story: Pay a flat fee up front / Mode D adds a fixed arbitrator fee for each tier": [
+        "38755f2ded80",
+        "0201f0275cd8",
+        "d0838bf179f3"
+      ],
+      "Story: Pay a flat fee up front / The fee depends only on the amount in dispute, the mode and the allocation": [
+        "6f138ddea0cf",
+        "cecee6ea45e0",
+        "3fdac4a85fb6"
+      ],
+      "Story: Pay a flat fee up front / The clause allocates the fee, 50/50 by default, and the shares add up to the total": [
+        "e3b0c44298fc",
+        "f8b176f3a231"
+      ]
+    },
+    "spec/dispute.md": {
+      "@document": [
+        "6c1bb8fde42c"
+      ],
+      "## Story: File a dispute": [
+        "10c586ebfff0"
+      ],
+      "Story: File a dispute / A dispute starts as a blank draft": [
+        "c810d5f5eb33",
+        "e1b8cb4251f1",
+        "3ed702130054"
+      ],
+      "Story: File a dispute / A draft dispute is blank, and nothing runs before the dispute opens": [
+        "e027292c6299",
+        "b583a52c6e32",
+        "c1f9278ff113"
+      ],
+      "Story: File a dispute / The audit log is append-only": [
+        "d5bf1c73cdab",
+        "7250913a210f",
+        "c1f9278ff113"
+      ],
+      "Story: File a dispute / Only eligible v1 dispute types between US parties can be filed": [
+        "b6d7c76aceae",
+        "d54ffbd92ffc",
+        "c1f9278ff113"
+      ],
+      "Story: File a dispute / Filing needs a verified email and an acknowledged notice": [
+        "078c7015620a",
+        "9ab1c36c45c2",
+        "7e8dfb8b3c8c"
+      ],
+      "Story: File a dispute / A filing without a clause waits for the respondent's agreement": [
+        "99fc2c4edb6b",
+        "eafab27b64c3",
+        "c1f9278ff113"
+      ],
+      "Story: File a dispute / The Platform Rules version pinned at filing never changes": [
+        "e3b0c44298fc",
+        "4a9110b77cb4",
+        "c1f9278ff113"
+      ],
+      "Story: File a dispute / The fee is fixed at filing, so it can't depend on the outcome": [
+        "3103353a3039",
+        "1dc4c88fd89c",
+        "9e159a8adc5c"
+      ],
+      "Story: File a dispute / A dispute filed under a clause takes the clause's settings": [
+        "47343f774239",
+        "d26ea94c642b",
+        "c1f9278ff113"
+      ],
+      "## Story: Pay the fee up front": [
+        "ce0b606386f4"
+      ],
+      "Story: Pay the fee up front / No AI run starts on an unpaid real dispute": [
+        "4872669834f5",
+        "f95d028f8a17",
+        "9e159a8adc5c"
+      ],
+      "## Story: Serve the respondent and let them join": [
+        "cd236d73e94b"
+      ],
+      "Story: Serve the respondent and let them join / Proof of service is in the audit log before the joining deadline starts": [
+        "12c26b5c4c72",
+        "10c9fde99e61",
+        "c1f9278ff113"
+      ],
+      "Story: Serve the respondent and let them join / The respondent joins only after acknowledging the notice and paying their share": [
+        "e3b0c44298fc",
+        "411622afd72a",
+        "c1f9278ff113"
+      ],
+      "## Story: Go ahead without the respondent": [
+        "4b22afb673c6"
+      ],
+      "Story: Go ahead without the respondent / Going ahead without the respondent needs a clause and proof of service on record": [
+        "0dd164b16eeb",
+        "6895c94981fd",
+        "705e257e64be"
+      ],
+      "Story: Go ahead without the respondent / A non-participation proposal carries its label and binds nobody in Mode B": [
+        "e3b0c44298fc",
+        "3b7f4fafac72",
+        "c1f9278ff113"
+      ],
+      "Story: Go ahead without the respondent / The respondent's unpaid share is never a debt": [
+        "4c92477e6bb9",
+        "59594957d9e2",
+        "c1f9278ff113"
+      ],
+      "## Story: Choose the model": [
+        "534e0dc5405f"
+      ],
+      "Story: Choose the model / A model other than the default takes both parties or the clause": [
+        "a453f7dfeaae",
+        "d923cb11df65",
+        "6e95b32f60a4"
+      ],
+      "Story: Choose the model / Both advocates and the neutral step use the same model and settings": [
+        "708680afdd62",
+        "070e8cbf798d",
+        "c1f9278ff113"
+      ],
+      "## Story: Run the advocates and the neutral step": [
+        "b6be89310c82"
+      ],
+      "Story: Run the advocates and the neutral step / A demo dispute starts open and needs no payment": [
+        "6f0ec6a6bc61",
+        "b054b2a4a84b",
+        "c1f9278ff113"
+      ],
+      "Story: Run the advocates and the neutral step / At most 3 rounds": [
+        "61d0e1149e79",
+        "3fb38a87eddb",
+        "24e79a030de1"
+      ],
+      "Story: Run the advocates and the neutral step / Every proposal cites the evidence it relies on, all of it on the shared record": [
+        "e60bbfba6166",
+        "edff837ae2d1",
+        "73a4bde15a78"
+      ],
+      "Story: Run the advocates and the neutral step / Deal terms can't change the merits number": [
+        "d50771a691da",
+        "925f38af21d4",
+        "c1f9278ff113"
+      ],
+      "Story: Run the advocates and the neutral step / Both parties receive the same proposal": [
+        "ea08d3f1e39c",
+        "5cdee00db31a",
+        "c1f9278ff113"
+      ],
+      "Story: Run the advocates and the neutral step / A demo dispute never reaches a signing or binding state": [
+        "ab2b98833eac",
+        "f2b1ff1f2ff6",
+        "c1f9278ff113"
+      ],
+      "## Story: Cross-check a large dispute with a second model": [
+        "b2d64ba51090"
+      ],
+      "Story: Cross-check a large dispute with a second model / The cross-check runs only above $1M, when a party or the clause turned it on": [
+        "e3b0c44298fc",
+        "6ebceda1992c",
+        "7c5e903ce02e"
+      ],
+      "Story: Cross-check a large dispute with a second model / A gap above X% reaches the reviewer before approval": [
+        "07fb1466c6dd",
+        "c89ce5e35b42",
+        "c1f9278ff113"
+      ],
+      "## Story: Human review before delivery": [
+        "33b42cc55afd"
+      ],
+      "Story: Human review before delivery / When review is required, no proposal is delivered until a reviewer approves it": [
+        "ac8005b21525",
+        "a74d3906df5e",
+        "9bcfc49827bb"
+      ],
+      "Story: Human review before delivery / Turning review off takes both parties or the clause": [
+        "60cb49a23afb",
+        "9eaa5f7b6347",
+        "c1f9278ff113"
+      ],
+      "Story: Human review before delivery / Every delivered proposal says whether a person reviewed it": [
+        "35b10ca912b0",
+        "0b101d42bb0f",
+        "c1f9278ff113"
+      ],
+      "Story: Human review before delivery / A neutral from the roster is assigned to the dispute": [
+        "8370b40015fa",
+        "4d7daa355d2d",
+        "c1f9278ff113"
+      ],
+      "## Story: Rounds, deadlines and release": [
+        "aaf13e97adfd"
+      ],
+      "Story: Rounds, deadlines and release / At the deadline the dispute is released unless every party signed the same version": [
+        "50777482f882",
+        "d68c9ed52ee2",
+        "6e95b32f60a4"
+      ],
+      "Story: Rounds, deadlines and release / Written notice of failure releases the dispute": [
+        "6f34ff43f128",
+        "1eceadc7c3a0",
+        "c1f9278ff113"
+      ],
+      "Story: Rounds, deadlines and release / An extension takes both parties": [
+        "a4055b760eb5",
+        "68afd972ef47",
+        "6e95b32f60a4"
+      ],
+      "Story: Rounds, deadlines and release / Release and settlement record the close date": [
+        "4c89cc655a08",
+        "287a65f2b3be",
+        "c1f9278ff113"
+      ],
+      "## Story: Accept and sign the same version": [
+        "94e50f3bba67"
+      ],
+      "Story: Accept and sign the same version / Above the threshold, a Mode B signature waits for that party's company verification": [
+        "8d0cb562eb27",
+        "03c531890d2b",
+        "c1f9278ff113"
+      ],
+      "Story: Accept and sign the same version / A Mode B result binds only when every party signed the same version": [
+        "b01b868062b6",
+        "9ac1d957d0e3",
+        "405719884791"
+      ],
+      "Story: Accept and sign the same version / A new version cancels partial signatures": [
+        "ed174e9c99fc",
+        "2a0a2384e51e",
+        "c1f9278ff113"
+      ],
+      "Story: Accept and sign the same version / A fully signed version never changes": [
+        "fe96b6c8d4fb",
+        "21cd486bcc23",
+        "c1f9278ff113"
+      ],
+      "## Story: Mode D award": [
+        "e130a5a893d5"
+      ],
+      "Story: Mode D award / No Mode D award without a named arbitrator's adoption": [
+        "404349b4de4e",
+        "e6999df357e5",
+        "9bcfc49827bb"
+      ],
+      "Story: Mode D award / Non-participation leads to an award on the evidence, never a default award": [
+        "e3b0c44298fc",
+        "2b3c542cc6d5",
+        "6e95b32f60a4"
+      ],
+      "Story: Mode D award / AI-generated material from outside the record is disclosed before the arbitrator relies on it": [
+        "e3b0c44298fc",
+        "48eb62465e76",
+        "c1f9278ff113"
+      ],
+      "Story: Mode D award / A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused": [
+        "8db26803ed61",
+        "f18199a6646d",
+        "c1f9278ff113"
+      ],
+      "Story: Mode D award / A Mode D award waits for both companies' verification or the arbitrator's recorded decision": [
+        "deaa950bd566",
+        "07a85aa0bebf",
+        "c1f9278ff113"
+      ]
+    },
+    "spec/index.md": {
+      "@document": [
+        "d57c4de22be9"
+      ]
+    },
+    "spec/providers.md": {
+      "@document": [
+        "541238bb540f"
+      ],
+      "## Story: Switch a provider on for customer data": [
+        "26c3d140c871"
+      ],
+      "Story: Switch a provider on for customer data / The operator records a provider's confirmed terms and US-only processing": [
+        "e3b0c44298fc",
+        "3a81c606dd39",
+        "dd1da5d5d19b"
+      ],
+      "Story: Switch a provider on for customer data / Uploads stay off for a provider until its data terms are confirmed and processing is US-only": [
+        "14bfee80c51c",
+        "dcd53c2a9f37",
+        "fa11a2ce7f37"
+      ],
+      "Story: Switch a provider on for customer data / A provider stays off for real disputes until its data terms are confirmed": [
+        "afc8e992128b",
+        "72db0a0d1924",
+        "fa11a2ce7f37"
+      ],
+      "Story: Switch a provider on for customer data / Switching off is always possible": [
+        "e3b0c44298fc",
+        "d184295b368f",
+        "fa11a2ce7f37"
+      ]
+    },
+    "spec/records.md": {
+      "@document": [
+        "604dbc33c1ae"
+      ],
+      "## Story: Delete documents after a dispute closes": [
+        "fc2df9451cae"
+      ],
+      "Story: Delete documents after a dispute closes / A dispute's material is held from the start, and retention counts from close": [
+        "e3b0c44298fc",
+        "5348a39bbfef",
+        "cb69fc7cd5a1"
+      ],
+      "Story: Delete documents after a dispute closes / Time passes by the clock, and the clock deletes what is due": [
+        "e3b0c44298fc",
+        "e8a44fcd383e",
+        "cd0be872e5fc"
+      ],
+      "Story: Delete documents after a dispute closes / Documents are deleted 90 days after close unless both parties asked to keep them": [
+        "14923761a54b",
+        "6b14f0a63e73",
+        "cd0be872e5fc"
+      ],
+      "Story: Delete documents after a dispute closes / A demo upload is deleted within 7 days": [
+        "e3b0c44298fc",
+        "36f78cd16719",
+        "cd0be872e5fc"
+      ],
+      "Story: Delete documents after a dispute closes / Records are kept for 7 years": [
+        "34fc861515de",
+        "57e6ce07816e",
+        "cd0be872e5fc"
+      ],
+      "Story: Delete documents after a dispute closes / A deletion entry in the audit log holds none of the deleted content": [
+        "183a73c17656",
+        "0ec58363061d",
+        "cd0be872e5fc"
+      ],
+      "## Story: Seal the rejected proposal for a later tribunal": [
+        "308ecdf334b9"
+      ],
+      "Story: Seal the rejected proposal for a later tribunal / A sealed record exists only when the clause opted in and the proposal was not accepted": [
+        "304878bdb915",
+        "95af07c68c91",
+        "7e15f07eac68"
+      ],
+      "Story: Seal the rejected proposal for a later tribunal / Its hash is in the audit log": [
+        "e3b0c44298fc",
+        "e8ce40381a0b",
+        "cd0be872e5fc"
+      ],
+      "Story: Seal the rejected proposal for a later tribunal / The seal is timestamped by two independent authorities": [
+        "45065e5af0bf",
+        "8d68cb02b025",
+        "cd0be872e5fc"
+      ],
+      "Story: Seal the rejected proposal for a later tribunal / An on-chain anchor is recorded only for the seal's own hash, once finalized": [
+        "cb41927d7bf5",
+        "7e7e0a0eee30",
+        "cd0be872e5fc"
+      ],
+      "Story: Seal the rejected proposal for a later tribunal / It is released only on a joint request or a tribunal's order after the merits": [
+        "4022fd2519f5",
+        "f516756b6278",
+        "cd0be872e5fc"
+      ]
+    },
+    "spec/roster.md": {
+      "@document": [
+        "b6d2ce933c9f"
+      ],
+      "## Story: Choose the neutral for a dispute": [
+        "4bd0199bd702"
+      ],
+      "Story: Choose the neutral for a dispute / A neutral is eligible after a profile check, a passed conflict check and disclosures shown to both parties": [
+        "c84679eb13ab",
+        "7f35687c13d4",
+        "015aa0850904"
+      ],
+      "Story: Choose the neutral for a dispute / A neutral is assigned only after a passed conflict check and disclosures shown to both parties": [
+        "1a28389d6b29",
+        "f6781846ef97",
+        "24ea69182e20"
+      ],
+      "Story: Choose the neutral for a dispute / Joint choice, strikes and platform assignment each end with exactly one assigned neutral": [
+        "b3c7880a1bf2",
+        "62c64433f54d",
+        "24ea69182e20"
+      ]
+    },
+    "spec/rulebook.md": {
+      "@document": [
+        "10273a26a83b"
+      ],
+      "## Story: Publish the Platform Rules": [
+        "ea332dd87aa8"
+      ],
+      "Story: Publish the Platform Rules / Rules versions are numbered from 1 in the order they are published": [
+        "e3b0c44298fc",
+        "4d7c1cbeaed4",
+        "015aa0850904"
+      ],
+      "Story: Publish the Platform Rules / A published Rules version never changes, and earlier versions stay readable": [
+        "77c49a66ce51",
+        "e76574062448",
+        "17535395732f"
+      ]
+    }
+  },
+  "contracts": {},
+  "unproved": {}
+}

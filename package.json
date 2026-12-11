@@ -1,0 +1,8 @@
+{
+  "name": "ai-settlement",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.4.2/vibestack-0.4.2.tgz"
+  }
+}

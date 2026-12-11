@@ -1,0 +1,766 @@
+# The dispute
+
+One dispute from filing to its end, held by one durable object (design doc
+§14). In Mode B the platform proposes a settlement that binds only when
+every party signs the same version; otherwise the dispute is released to
+arbitration or court. In Mode D a named human arbitrator adopts an award.
+A demo dispute runs the same pipeline and can never bind.
+
+Time is a field advanced by the `clock` event, so deadlines are step and
+`always` rules on that event rather than liveness rules, which are only
+simulated. A model's output (the merits number, the evidence it cites, a
+second model's number) arrives as the input of `draft`; the spec covers
+what goes in and what follows, not the quality of what the model wrote.
+
+## Story: File a dispute
+
+> As a claimant, I want to file a dispute under the clause in my contract,
+> or invite the other side to agree to the process, so that the dispute
+> starts under fixed Rules and a known fee.
+
+### A dispute starts as a blank draft
+
+The senders are the machine's `by`: a party, the assigned neutral, the
+platform's own jobs, or the operator. The sender comes from the sign-in, in
+the one `*.auth.ts` module.
+
+```quint
+import submissions.* from "./submissions"
+import models.* from "./models"
+import fees.* from "./fees"
+import clause.* from "./clause"
+type Phase = Draft | Invited | Filed | Served | Open | Drafting | Proposed | Delivered | Settled | Released | Awarded
+type DisputeKind = Safe | TermSheet | Msa | Saas | Services | Consumer | Employment | OtherKind
+type Filing = {
+  kind: DisputeKind, claimantInUs: bool, respondentInUs: bool, underClause: bool, terms: ClauseTerms,
+  amount: int, emailVerified: bool, noticeAcknowledged: bool, rulesVersion: int,
+  california: bool, californiaSafeguards: bool
+}
+type Proposal = {
+  version: int, merits: int, evidence: List[int], plan: RunPlan,
+  crossCheckRan: bool, escalated: bool, reviewedByPerson: bool, respondentAbsent: bool, demoStamp: bool
+}
+type Entry =
+  | FiledEntry({ rulesVersion: int, fee: int })
+  | AgreedEntry
+  | PaidEntry({ party: Actor })
+  | ServiceProofEntry({ day: int })
+  | JoinedEntry
+  | WentAheadWithoutRespondent
+  | ModelChosen({ provider: Provider })
+  | ProposalEntry({ version: int, evidence: List[int], respondentAbsent: bool })
+  | ReviewEntry({ version: int, edited: bool })
+  | SentBackEntry({ version: int })
+  | DeliveredEntry({ version: int, reviewedByPerson: bool })
+  | SignedEntry({ signer: Actor, version: int })
+  | ExtendedEntry({ deadline: int })
+  | FailureNoticeEntry({ party: Actor })
+  | CompanyVerifiedEntry({ party: Actor, passed: bool })
+  | VerificationDecidedEntry
+  | DisclosureEntry
+  | ClosedEntry({ phase: Phase, day: int })
+type Effect = SendNotice | RequestPayment({ party: Actor })
+type Dispute = {
+  phase: Phase, demo: bool, kind: DisputeKind, usParties: bool, underClause: bool, terms: ClauseTerms,
+  rulesVersion: int, amount: int, fee: int, paid: Set[Actor], noticeAcknowledged: Set[Actor],
+  today: int, joinBy: int, joined: bool, respondentAbsent: bool,
+  modelAsks: Set[Actor], askedModel: Provider, model: Provider, crossCheckAsked: bool,
+  round: int, current: Proposal, deadline: int, extensionAsks: Set[Actor], extensionTo: int,
+  reviewOffAsks: Set[Actor], flagged: bool, sampled: bool, approved: bool, neutral: int,
+  signatures: Set[Actor], verified: Set[Actor], verificationDecided: bool,
+  california: bool, personalDecisionConfirmed: bool, outsideMaterialDisclosed: bool,
+  closedOn: int, log: List[Entry]
+}
+type Outcome = { state: Dispute, out: List[Effect] }
+pure val noProposal: Proposal = {
+  version: 0, merits: 0, evidence: List(), plan: runPlan(Claude),
+  crossCheckRan: false, escalated: false, reviewedByPerson: false, respondentAbsent: false, demoStamp: false
+}
+pure val initial: Dispute = {
+  phase: Draft, demo: false, kind: OtherKind, usParties: false, underClause: false, terms: defaultTerms,
+  rulesVersion: 0, amount: 0, fee: 0, paid: Set(), noticeAcknowledged: Set(),
+  today: 0, joinBy: -1, joined: false, respondentAbsent: false,
+  modelAsks: Set(), askedModel: Claude, model: Claude, crossCheckAsked: false,
+  round: 0, current: noProposal, deadline: -1, extensionAsks: Set(), extensionTo: -1,
+  reviewOffAsks: Set(), flagged: false, sampled: false, approved: false, neutral: -1,
+  signatures: Set(), verified: Set(), verificationDecided: false,
+  california: false, personalDecisionConfirmed: false, outsideMaterialDisclosed: false,
+  closedOn: -1, log: List()
+}
+pure def isClosed(p: Phase): bool = p == Settled or p == Released or p == Awarded
+pure def modeOf(d: Dispute): Mode = d.terms.mode
+pure def appendedOne(before: List[Entry], after: List[Entry]): bool =
+  after.length() == before.length() + 1 and after.removeAt(before.length()) == before
+```
+
+### A draft dispute is blank, and nothing runs before the dispute opens
+
+Facts the other rules rely on: before filing, nothing has happened; before
+the respondent joins or the dispute goes ahead without them, no round has
+run and nobody has signed; time never runs below zero.
+
+```quint
+pure def isBeforeOpen(p: Phase): bool = p == Draft or p == Invited or p == Filed or p == Served
+pure def alwaysADraftIsBlank(d: Dispute): bool =
+  d.phase == Draft implies
+    (not(d.demo) and d.terms == defaultTerms and d.model == Claude and d.modelAsks.size() == 0 and d.paid.size() == 0
+      and not(d.joined) and not(d.respondentAbsent) and d.deadline < 0 and d.closedOn < 0 and not(d.crossCheckAsked))
+pure def alwaysNothingRunsBeforeOpen(d: Dispute): bool =
+  isBeforeOpen(d.phase) implies
+    (d.round == 0 and d.current.version == 0 and not(d.current.crossCheckRan) and not(d.current.escalated)
+      and d.signatures.size() == 0 and not(d.respondentAbsent) and not(d.joined) and d.deadline < 0)
+pure def alwaysNoProposalBeforeARun(d: Dispute): bool = d.round == 0 implies (d.current.version == 0 and not(d.current.crossCheckRan))
+pure def alwaysARunHasStartedOnceDrafting(d: Dispute): bool =
+  (d.phase == Drafting or d.phase == Proposed or d.phase == Delivered or d.phase == Awarded or d.phase == Settled) implies d.round >= 1
+pure def alwaysTimeIsNotNegative(d: Dispute): bool = d.today >= 0
+```
+
+### The audit log is append-only
+
+Every event adds at most one entry and never changes or removes one.
+
+```quint
+pure def stepAuditLogIsAppendOnly(before: Dispute, after: Dispute): bool =
+  after.log == before.log or appendedOne(before.log, after.log)
+```
+
+### Only eligible v1 dispute types between US parties can be filed
+
+v1 covers term sheets and SAFEs, and B2B MSAs, SaaS and services
+agreements. Every other type, and any party outside the US, is refused.
+
+```quint
+pure def isV1Kind(k: DisputeKind): bool = k == Safe or k == TermSheet or k == Msa or k == Saas or k == Services
+pure def alwaysOnlyEligibleDisputes(d: Dispute): bool =
+  (d.phase != Draft and not(d.demo)) implies (isV1Kind(d.kind) and d.usParties)
+```
+
+### Filing needs a verified email and an acknowledged notice
+
+The notice is "This platform does not represent you or give you legal
+advice."
+
+```quint
+pure val amountValues = Set(0, 1000, 9999, 10000, 50000, 250000, 1000001, 5000001)
+pure def sampleFiling(kind: DisputeKind, underClause: bool, terms: ClauseTerms, amount: int, california: bool): Filing =
+  { kind: kind, claimantInUs: true, respondentInUs: true, underClause: underClause, terms: terms,
+    amount: amount, emailVerified: true, noticeAcknowledged: true, rulesVersion: 1,
+    california: california, californiaSafeguards: california }
+pure val modeDTerms: ClauseTerms = { ...defaultTerms, mode: ModeD }
+pure val filingValues = Set(
+  sampleFiling(Safe, true, defaultTerms, 1000, false),
+  sampleFiling(Msa, true, defaultTerms, 60000, false),
+  sampleFiling(Saas, false, defaultTerms, 5000, false),
+  sampleFiling(Services, true, { ...defaultTerms, crossCheck: true, review: ReviewOff }, 2000000, false),
+  sampleFiling(TermSheet, true, { ...defaultTerms, model: Pick({ provider: Gemini }), costPenalty: true }, 300000, false),
+  sampleFiling(Msa, true, modeDTerms, 300000, false),
+  sampleFiling(Safe, true, modeDTerms, 20000, true),
+  sampleFiling(Services, true, defaultTerms, 6000000, false),
+  { ...sampleFiling(Msa, true, defaultTerms, 1000, false), respondentInUs: false },
+  sampleFiling(Consumer, true, defaultTerms, 1000, false),
+  { ...sampleFiling(Safe, true, modeDTerms, 20000, true), californiaSafeguards: false }
+)
+pure def canFile(d: Dispute, by: Actor, filing: Filing): bool =
+  val f = filing
+  by == Claimant and d.phase == Draft and isV1Kind(f.kind) and f.claimantInUs and f.respondentInUs
+    and f.emailVerified and f.noticeAcknowledged and f.rulesVersion >= 1 and f.amount >= 0
+    and validClauseTerms(f.terms) and (f.underClause or f.terms == defaultTerms)
+    and (not(f.california and f.terms.mode == ModeD) or f.californiaSafeguards)
+pure def file(d: Dispute, by: Actor, filing: Filing): Dispute =
+  val f = filing
+  val fee = perPartyFee(f.amount, f.terms.mode == ModeD)
+  val model = providerOf(f.terms.model)
+  { ...d, phase: if (f.underClause) Filed else Invited, kind: f.kind, usParties: true, underClause: f.underClause,
+     terms: f.terms, rulesVersion: f.rulesVersion, amount: f.amount, fee: fee,
+     noticeAcknowledged: Set(Claimant), model: model, askedModel: model, california: f.california,
+     log: d.log.append(FiledEntry({ rulesVersion: f.rulesVersion, fee: fee })) }
+pure def alwaysFiledWithAcknowledgedNotice(d: Dispute): bool =
+  (d.phase != Draft and not(d.demo)) implies d.noticeAcknowledged.contains(Claimant)
+pure def sometimesFiledUnderClause(d: Dispute): bool = d.phase == Filed and d.underClause
+```
+
+### A filing without a clause waits for the respondent's agreement
+
+Nothing proceeds until the respondent records agreement.
+
+```quint
+pure def canAgree(d: Dispute, by: Actor): bool = by == Respondent and d.phase == Invited
+pure def agree(d: Dispute, by: Actor): Dispute =
+  { ...d, phase: Filed, noticeAcknowledged: d.noticeAcknowledged.union(Set(Respondent)), log: d.log.append(AgreedEntry) }
+pure def stepInvitationWaitsForAgreement(before: Dispute, after: Dispute): bool =
+  (before.phase == Invited and after.phase != Invited) implies ((after.phase == Filed and after.log.includes(AgreedEntry)) or isClosed(after.phase))
+pure def sometimesAgreed(d: Dispute): bool = d.phase == Filed and not(d.underClause)
+```
+
+### The Platform Rules version pinned at filing never changes
+
+```quint
+pure def stepRulesVersionPinned(before: Dispute, after: Dispute): bool =
+  before.phase != Draft implies after.rulesVersion == before.rulesVersion
+```
+
+### The fee is fixed at filing, so it can't depend on the outcome
+
+It is set from the amount, the mode and the allocation before any proposal
+exists. The one exception is a quoted fee (over $5M), which the operator
+sets once, before anyone pays. The amount and the clause's settings are
+fixed at filing too.
+
+```quint
+pure def stepFeeFixedAtFiling(before: Dispute, after: Dispute): bool =
+  before.phase != Draft implies
+    ((after.fee == before.fee or (before.fee == QUOTED and before.paid.size() == 0))
+      and after.amount == before.amount and after.terms == before.terms)
+```
+
+### A dispute filed under a clause takes the clause's settings
+
+Mode, cost penalty, fee allocation, model and review come from the clause
+(ticket 21). Without a clause the defaults apply.
+
+```quint
+pure def alwaysNoClauseMeansDefaults(d: Dispute): bool =
+  (d.phase != Draft and not(d.demo) and not(d.underClause)) implies d.terms == defaultTerms
+```
+
+## Story: Pay the fee up front
+
+> As a claimant, I want to pay my share before anything runs, so that the
+> fee is settled before anyone sees a number.
+
+### No AI run starts on an unpaid real dispute
+
+The claimant's share must be paid, and the respondent's too unless the
+dispute went ahead without them. A quoted fee (over $5M) is set by the
+operator before anyone pays.
+
+```quint
+pure def canSetQuote(d: Dispute, by: Actor, fee: int): bool =
+  by == Operator and d.fee == QUOTED and fee > 0 and d.paid.size() == 0 and (d.phase == Filed or d.phase == Invited)
+pure def setQuote(d: Dispute, by: Actor, fee: int): Dispute = { ...d, fee: fee }
+pure def feesPaid(d: Dispute): bool =
+  d.paid.contains(Claimant) and (d.paid.contains(Respondent) or d.respondentAbsent)
+pure def canPay(d: Dispute, by: Actor): bool =
+  isParty(by) and not(d.demo) and d.fee != QUOTED and not(d.paid.contains(by)) and (d.phase == Filed or d.phase == Served)
+pure def pay(d: Dispute, by: Actor): Dispute = { ...d, paid: d.paid.union(Set(by)), log: d.log.append(PaidEntry({ party: by })) }
+pure def alwaysRealRunsArePaid(d: Dispute): bool = (not(d.demo) and d.round > 0) implies feesPaid(d)
+```
+
+## Story: Serve the respondent and let them join
+
+> As a respondent, I want proper notice of the dispute and of the deadline
+> to join, and to join only once I have acknowledged that the platform
+> doesn't represent me and paid my share.
+
+### Proof of service is in the audit log before the joining deadline starts
+
+Serving sends the notice, an effect with a receipt, by the method in the
+contract's notice clause. The delivery evidence then goes into the log and
+starts the joining deadline.
+
+```quint
+pure val JOIN_DAYS = 14
+pure def canServe(d: Dispute, by: Actor): bool = by == Platform and d.phase == Filed and d.paid.contains(Claimant) and d.joinBy < 0
+pure def serve(d: Dispute, by: Actor): Outcome =
+  { state: d, out: List(SendNotice, RequestPayment({ party: Respondent })) }
+pure def canRecordService(d: Dispute, by: Actor): bool = by == Platform and d.phase == Filed and d.paid.contains(Claimant) and d.joinBy < 0
+pure def recordService(d: Dispute, by: Actor): Dispute =
+  { ...d, phase: Served, joinBy: d.today + JOIN_DAYS, log: d.log.append(ServiceProofEntry({ day: d.today })) }
+pure def alwaysJoinDeadlineFollowsProofOfService(d: Dispute): bool =
+  d.joinBy >= 0 implies d.log.includes(ServiceProofEntry({ day: d.joinBy - JOIN_DAYS }))
+pure def sometimesServed(d: Dispute): bool = d.phase == Served
+```
+
+### The respondent joins only after acknowledging the notice and paying their share
+
+```quint
+pure def canAcknowledge(d: Dispute, by: Actor): bool = by == Respondent and (d.phase == Served or d.phase == Filed)
+pure def acknowledge(d: Dispute, by: Actor): Dispute = { ...d, noticeAcknowledged: d.noticeAcknowledged.union(Set(Respondent)) }
+pure def canJoin(d: Dispute, by: Actor): bool =
+  by == Respondent and (d.phase == Served or (d.phase == Filed and not(d.underClause)))
+    and d.noticeAcknowledged.contains(Respondent) and d.paid.contains(Respondent) and d.paid.contains(Claimant)
+pure def join(d: Dispute, by: Actor): Dispute = { ...d, phase: Open, joined: true, log: d.log.append(JoinedEntry) }
+pure def alwaysJoinedRespondentAcknowledgedAndPaid(d: Dispute): bool =
+  d.joined implies (d.noticeAcknowledged.contains(Respondent) and d.paid.contains(Respondent))
+pure def sometimesJoined(d: Dispute): bool = d.joined
+```
+
+## Story: Go ahead without the respondent
+
+> As a claimant whose contract has the clause, I want the dispute to go
+> ahead when the respondent ignores proper notice, so that silence can't
+> block the first step.
+
+### Going ahead without the respondent needs a clause and proof of service on record
+
+Only after the joining deadline has passed. A dispute by invitation has
+no clause, so this path never applies to it.
+
+```quint
+pure def canGoAheadWithout(d: Dispute, by: Actor): bool =
+  by == Platform and d.phase == Served and d.underClause and not(d.joined) and d.joinBy >= 0 and d.today > d.joinBy
+    and d.paid.contains(Claimant)
+pure def goAheadWithout(d: Dispute, by: Actor): Dispute =
+  { ...d, phase: Open, respondentAbsent: true, log: d.log.append(WentAheadWithoutRespondent) }
+pure def alwaysAbsenceNeedsClauseAndService(d: Dispute): bool =
+  d.respondentAbsent implies (d.underClause and d.joinBy >= 0 and d.log.includes(ServiceProofEntry({ day: d.joinBy - JOIN_DAYS })))
+pure def sometimesWentAheadWithout(d: Dispute): bool = d.respondentAbsent and d.round > 0
+pure val eval_witness_sometimesWentAheadWithout = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform), ("clock", Platform, 15), ("goAheadWithout", Platform), ("startRun", Platform))
+```
+
+### A non-participation proposal carries its label and binds nobody in Mode B
+
+```quint
+pure def alwaysAbsentProposalIsLabelled(d: Dispute): bool =
+  d.current.version > 0 implies d.current.respondentAbsent == d.respondentAbsent
+pure def alwaysAbsentRespondentBindsNobodyInModeB(d: Dispute): bool =
+  (d.respondentAbsent and modeOf(d) == ModeB) implies (d.phase != Settled and d.signatures.size() == 0)
+```
+
+### The respondent's unpaid share is never a debt
+
+Once the dispute goes ahead without them, the respondent is never asked to
+pay. Their share stays unpaid; ticket 26 defines when a clause supports
+recovering it.
+
+```quint
+pure def stepNoPaymentRequestToAnAbsentRespondent(before: Dispute, after: Dispute, out: List[Effect]): bool =
+  after.respondentAbsent implies not(out.includes(RequestPayment({ party: Respondent })))
+```
+
+## Story: Choose the model
+
+> As a party, I want the model to be the default unless both of us, or the
+> clause, chose another, so that neither side can pick the model alone.
+
+### A model other than the default takes both parties or the clause
+
+Before the first run.
+
+```quint
+pure val providerValues = Set(Claude, Gemini)
+pure def canChooseModel(d: Dispute, by: Actor, provider: Provider): bool =
+  isParty(by) and d.round == 0 and not(d.demo) and d.terms.model == DefaultModel and not(bothParties(d.modelAsks))
+    and (d.phase == Filed or d.phase == Served or d.phase == Open)
+pure def chooseModel(d: Dispute, by: Actor, provider: Provider): Dispute =
+  val asks = if (d.modelAsks.size() == 0 or d.askedModel == provider) d.modelAsks.union(Set(by)) else Set(by)
+  val agreed = bothParties(asks)
+  { ...d, modelAsks: asks, askedModel: provider,
+     model: if (agreed) provider else d.model,
+     log: if (agreed) d.log.append(ModelChosen({ provider: provider })) else d.log }
+pure def alwaysModelIsDefaultClauseOrJoint(d: Dispute): bool =
+  d.phase != Draft implies
+    (d.model == providerOf(d.terms.model) or (bothParties(d.modelAsks) and d.askedModel == d.model))
+pure def sometimesGeminiChosenJointly(d: Dispute): bool = d.model == Gemini and d.terms.model == DefaultModel
+pure val eval_witness_sometimesGeminiChosenJointly = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("chooseModel", Claimant, Gemini), ("chooseModel", Respondent, Gemini))
+```
+
+### Both advocates and the neutral step use the same model and settings
+
+Every run records its plan, and the plan uses the dispute's model for all
+three steps.
+
+```quint
+pure def alwaysRunsUseTheDisputeModel(d: Dispute): bool =
+  d.current.version > 0 implies d.current.plan == runPlan(d.model)
+```
+
+## Story: Run the advocates and the neutral step
+
+> As either party, I want both cases built the same way and a proposal on
+> the merits that cites its evidence, so that I can check how the number
+> was reached.
+
+### A demo dispute starts open and needs no payment
+
+The three ready-made disputes and a visitor's own upload run here.
+
+```quint
+pure def canOpenDemo(d: Dispute, by: Actor, amount: int): bool = by == Platform and d.phase == Draft and amount >= 0
+pure def openDemo(d: Dispute, by: Actor, amount: int): Dispute = { ...d, phase: Open, demo: true, amount: amount }
+```
+
+### At most 3 rounds
+
+A round is one run of the advocates and the neutral step. After a
+proposal is delivered, either party may respond with new evidence or
+arguments, and the next round revises it.
+
+```quint
+pure val MAX_ROUNDS = 3
+pure def canStartRun(d: Dispute, by: Actor): bool =
+  by == Platform and d.phase == Open and d.round < MAX_ROUNDS and (d.demo or feesPaid(d))
+pure def startRun(d: Dispute, by: Actor): Dispute = { ...d, phase: Drafting, round: d.round + 1 }
+pure def canRespond(d: Dispute, by: Actor): bool =
+  isParty(by) and d.phase == Delivered and d.round < MAX_ROUNDS and not(by == Respondent and d.respondentAbsent)
+pure def respond(d: Dispute, by: Actor): Dispute = { ...d, phase: Open }
+pure def alwaysAtMostThreeRounds(d: Dispute): bool = 0 <= d.round and d.round <= MAX_ROUNDS
+pure def sometimesThirdRound(d: Dispute): bool = d.round == MAX_ROUNDS and d.phase == Delivered
+pure val eval_witness_sometimesThirdRound = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("respond", Claimant), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("respond", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform))
+```
+
+### Every proposal cites the evidence it relies on, all of it on the shared record
+
+The neutral step's merits number comes with the evidence it cites. The
+shell passes only evidence ids from the shared record
+(`citesOnlySharedRecord` in [submissions](./submissions.md)); the spec
+requires that something is cited and records it in the log.
+
+```quint
+pure val evidenceValues = Set(List(), List(1), List(1, 2))
+pure def canDraft(d: Dispute, by: Actor, merits: int, evidence: List[int], second: int): bool =
+  by == Platform and d.phase == Drafting and evidence.length() > 0 and merits >= 0
+pure def draft(d: Dispute, by: Actor, merits: int, evidence: List[int], second: int): Dispute =
+  val ran = not(d.demo) and crossCheckApplies(d.amount, d.terms.crossCheck or d.crossCheckAsked)
+  val p = { version: d.current.version + 1, merits: merits, evidence: evidence, plan: runPlan(d.model),
+            crossCheckRan: ran, escalated: ran and gapEscalates(merits, second),
+            reviewedByPerson: false, respondentAbsent: d.respondentAbsent, demoStamp: d.demo }
+  { ...d, phase: Proposed, current: p, approved: false, sampled: false, signatures: Set(),
+     log: d.log.append(ProposalEntry({ version: p.version, evidence: evidence, respondentAbsent: d.respondentAbsent })) }
+pure def alwaysProposalsCiteEvidence(d: Dispute): bool =
+  d.current.version > 0 implies
+    (d.current.evidence.length() > 0
+      and d.log.includes(ProposalEntry({ version: d.current.version, evidence: d.current.evidence, respondentAbsent: d.current.respondentAbsent })))
+```
+
+### Deal terms can't change the merits number
+
+Deal terms, which tier 2 may shape, come from a later step that adds to
+the proposal. Within one version, nothing changes the merits number or the
+evidence it cites; only a new version (a new round) can.
+
+```quint
+pure def stepMeritsFixedWithinAVersion(before: Dispute, after: Dispute): bool =
+  after.current.version == before.current.version implies
+    (after.current.merits == before.current.merits and after.current.evidence == before.current.evidence)
+```
+
+### Both parties receive the same proposal
+
+A dispute holds one current proposal, and each party's view of it is that
+one proposal, byte for byte.
+
+```quint
+pure def proposalFor(party: Actor, d: Dispute): Proposal = d.current
+pure def alwaysBothPartiesGetTheSameProposal(d: Dispute): bool = proposalFor(Claimant, d) == proposalFor(Respondent, d)
+```
+
+### A demo dispute never reaches a signing or binding state
+
+Its proposal is stamped "demo, not a proposal".
+
+```quint
+pure def alwaysDemoNeverBinds(d: Dispute): bool =
+  d.demo implies (d.signatures.size() == 0 and d.phase != Settled and d.phase != Awarded and d.paid.size() == 0)
+pure def alwaysDemoProposalsAreStamped(d: Dispute): bool = d.current.version > 0 implies d.current.demoStamp == d.demo
+pure def sometimesDemoProposalDelivered(d: Dispute): bool = d.demo and d.phase == Delivered
+pure val eval_witness_sometimesDemoProposalDelivered = (("openDemo", Platform, 1000), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform))
+```
+
+## Story: Cross-check a large dispute with a second model
+
+> As a party to a dispute over $1M, I want a second model's number beside
+> the first, so that a large gap reaches a person before approval.
+
+### The cross-check runs only above $1M, when a party or the clause turned it on
+
+```quint
+pure def canAskCrossCheck(d: Dispute, by: Actor): bool =
+  isParty(by) and not(d.demo) and d.amount > CROSS_CHECK_FLOOR and d.round == 0 and not(isClosed(d.phase)) and d.phase != Draft
+pure def askCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsked: true }
+pure def alwaysCrossCheckOnlyWhenApplies(d: Dispute): bool =
+  d.current.crossCheckRan implies (d.amount > CROSS_CHECK_FLOOR and (d.terms.crossCheck or d.crossCheckAsked))
+pure def sometimesCrossCheckEscalated(d: Dispute): bool = d.current.escalated
+pure val eval_witness_sometimesCrossCheckEscalated = (("file", Claimant, sampleFiling(Services, true, { ...defaultTerms, crossCheck: true, review: ReviewOff }, 2000000, false)), ("pay", Claimant), ("recordService", Platform), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 1))
+```
+
+### A gap above X% reaches the reviewer before approval
+
+An escalated proposal needs a reviewer's approval even where review would
+otherwise be off.
+
+```quint
+pure def alwaysEscalationMeansCrossCheck(d: Dispute): bool = d.current.escalated implies d.current.crossCheckRan
+```
+
+## Story: Human review before delivery
+
+> As a party, I want a licensed person to review the proposal whenever the
+> amount, the clause, a flag or the sample calls for it, so that the AI is
+> never the last word unchecked.
+
+### When review is required, no proposal is delivered until a reviewer approves it
+
+Review is required from $50k unless both parties, or the clause, turned it
+off; when the clause requires it; below $50k for the random sample (about
+1 in 10, decided outside the spec and passed in as `sampled`) and any case
+a party flagged; and for every escalated cross-check.
+
+```quint
+pure val REVIEW_FLOOR = 50000
+pure def reviewTurnedOff(d: Dispute): bool = d.terms.review == ReviewOff or bothParties(d.reviewOffAsks)
+pure def reviewRequired(d: Dispute): bool =
+  not(d.demo) and
+    (d.terms.review == ReviewAlways or d.current.escalated or d.flagged or d.sampled
+      or (d.amount >= REVIEW_FLOOR and not(reviewTurnedOff(d))))
+pure def canSample(d: Dispute, by: Actor, sampled: bool): bool = by == Platform and d.phase == Proposed and not(d.approved)
+pure def sample(d: Dispute, by: Actor, sampled: bool): Dispute = { ...d, sampled: sampled }
+pure def canFlag(d: Dispute, by: Actor): bool = isParty(by) and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
+pure def flag(d: Dispute, by: Actor): Dispute = { ...d, flagged: true }
+pure def canApprove(d: Dispute, by: Actor, edited: bool): bool = by == Neutral and d.neutral >= 0 and d.phase == Proposed and not(d.approved)
+pure def approve(d: Dispute, by: Actor, edited: bool): Dispute =
+  { ...d, approved: true, current: { ...d.current, reviewedByPerson: true },
+     log: d.log.append(ReviewEntry({ version: d.current.version, edited: edited })) }
+pure def canSendBack(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and d.phase == Proposed
+pure def sendBack(d: Dispute, by: Actor): Dispute =
+  { ...d, phase: Drafting, approved: false, current: { ...d.current, reviewedByPerson: false }, log: d.log.append(SentBackEntry({ version: d.current.version })) }
+pure def canDeliver(d: Dispute, by: Actor): bool =
+  by == Platform and d.phase == Proposed and modeOf(d) == ModeB and (d.approved or not(reviewRequired(d)))
+pure def deliver(d: Dispute, by: Actor): Dispute =
+  { ...d, phase: Delivered, deadline: if (d.deadline < 0) d.today + ROUND_DAYS else d.deadline,
+     log: d.log.append(DeliveredEntry({ version: d.current.version, reviewedByPerson: d.approved })) }
+pure def stepDeliveredOnlyIfReviewedWhenRequired(before: Dispute, after: Dispute): bool =
+  (before.phase == Proposed and after.phase == Delivered) implies (before.approved or not(reviewRequired(before)))
+pure def sometimesDeliveredAfterReview(d: Dispute): bool = d.phase == Delivered and d.approved
+pure val eval_witness_sometimesDeliveredAfterReview = (("file", Claimant, sampleFiling(Msa, true, defaultTerms, 60000, false)), ("pay", Claimant), ("recordService", Platform), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("assignNeutral", Platform, 1), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("approve", Neutral, false), ("deliver", Platform))
+pure def sometimesDeliveredWithoutReview(d: Dispute): bool = d.phase == Delivered and not(d.approved) and not(d.demo)
+```
+
+### Turning review off takes both parties or the clause
+
+Neither party can do it alone.
+
+```quint
+pure def canAskReviewOff(d: Dispute, by: Actor): bool = isParty(by) and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
+pure def askReviewOff(d: Dispute, by: Actor): Dispute = { ...d, reviewOffAsks: d.reviewOffAsks.union(Set(by)) }
+pure def lawOnePartyCannotTurnReviewOff(clauseReview: ReviewSetting, asks: Set[Actor]): bool =
+  (clauseReview != ReviewOff and not(asks.contains(Claimant) and asks.contains(Respondent)))
+    implies not(clauseReview == ReviewOff or bothParties(asks))
+```
+
+### Every delivered proposal says whether a person reviewed it
+
+"Reviewed by [neutral]" or "not reviewed by a person".
+
+```quint
+pure def alwaysReviewLabelMatchesApproval(d: Dispute): bool = d.current.reviewedByPerson == d.approved
+pure def alwaysDeliveredSaysWhetherReviewed(d: Dispute): bool =
+  d.phase == Delivered implies
+    (d.current.reviewedByPerson == d.approved
+      and d.log.includes(DeliveredEntry({ version: d.current.version, reviewedByPerson: d.approved })))
+```
+
+### A neutral from the roster is assigned to the dispute
+
+The selection itself is [the roster](./roster.md); the dispute records the
+neutral it ended with.
+
+```quint
+pure val neutralValues = Set(1, 2)
+pure def canAssignNeutral(d: Dispute, by: Actor, neutral: int): bool =
+  by == Platform and neutral > 0 and d.neutral < 0 and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
+pure def assignNeutral(d: Dispute, by: Actor, neutral: int): Dispute = { ...d, neutral: neutral }
+```
+
+## Story: Rounds, deadlines and release
+
+> As a party, I want the step to end on a fixed date, or when either of us
+> says it has failed, so that the clause can't keep me out of arbitration or
+> court.
+
+### At the deadline the dispute is released unless every party signed the same version
+
+The 30 days start when the first proposal is delivered (an assumption: the
+design doc says "3 rounds within 30 days"). One party accepting, or an
+acceptance without a completed signature, does not hold off release.
+
+```quint
+pure val ROUND_DAYS = 30
+pure val todayValues = Set(1, 13, 15, 29, 30, 31, 45, 61)
+pure def canClock(d: Dispute, by: Actor, today: int): bool = by == Platform and today > d.today
+pure def closeAs(phase: Phase, d: Dispute, day: int): Dispute =
+  { ...d, phase: phase, closedOn: day, log: d.log.append(ClosedEntry({ phase: phase, day: day })) }
+pure def clock(d: Dispute, by: Actor, today: int): Dispute =
+  val advanced = { ...d, today: today }
+  if (modeOf(d) == ModeB and d.deadline >= 0 and today >= d.deadline and not(isClosed(d.phase))) closeAs(Released, advanced, today)
+  else advanced
+pure def alwaysReleasedAtTheDeadline(d: Dispute): bool =
+  (modeOf(d) == ModeB and d.deadline >= 0 and d.today >= d.deadline) implies isClosed(d.phase)
+pure def sometimesReleasedAtDeadline(d: Dispute): bool = d.phase == Released and d.deadline >= 0 and d.closedOn >= d.deadline
+pure val eval_witness_sometimesReleasedAtDeadline = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("clock", Platform, 31))
+```
+
+### Written notice of failure releases the dispute
+
+Either party may give it, as the clause allows (design doc §9).
+
+```quint
+pure def canGiveFailureNotice(d: Dispute, by: Actor): bool =
+  isParty(by) and not(d.demo) and modeOf(d) == ModeB and d.phase != Draft and not(isClosed(d.phase))
+    and not(by == Respondent and d.respondentAbsent)
+pure def giveFailureNotice(d: Dispute, by: Actor): Dispute =
+  val noted = { ...d, log: d.log.append(FailureNoticeEntry({ party: by })) }
+  { ...noted, phase: Released, closedOn: d.today }
+pure def sometimesReleasedByNotice(d: Dispute): bool = d.phase == Released and (d.log.includes(FailureNoticeEntry({ party: Claimant })) or d.log.includes(FailureNoticeEntry({ party: Respondent })))
+```
+
+### An extension takes both parties
+
+Both must ask for the same new deadline; it is recorded in the log.
+
+```quint
+pure def canAskExtension(d: Dispute, by: Actor, until: int): bool =
+  isParty(by) and not(d.demo) and modeOf(d) == ModeB and d.deadline >= 0 and until > d.deadline and not(isClosed(d.phase))
+    and not(d.respondentAbsent)
+pure def askExtension(d: Dispute, by: Actor, until: int): Dispute =
+  val asks = if (d.extensionTo == until) d.extensionAsks.union(Set(by)) else Set(by)
+  if (bothParties(asks))
+    { ...d, deadline: until, extensionAsks: Set(), extensionTo: -1, log: d.log.append(ExtendedEntry({ deadline: until })) }
+  else { ...d, extensionAsks: asks, extensionTo: until }
+pure def stepExtensionTakesBothParties(before: Dispute, after: Dispute): bool =
+  (before.deadline >= 0 and after.deadline != before.deadline) implies after.log.includes(ExtendedEntry({ deadline: after.deadline }))
+pure def sometimesExtended(d: Dispute): bool = d.log.includes(ExtendedEntry({ deadline: d.deadline })) and d.deadline >= 0
+pure val eval_witness_sometimesExtended = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("askExtension", Claimant, 45), ("askExtension", Respondent, 45))
+```
+
+### Release and settlement record the close date
+
+Ticket 20 counts retention from it.
+
+```quint
+pure def alwaysClosedHasADate(d: Dispute): bool = isClosed(d.phase) iff d.closedOn >= 0
+pure def stepClosedStaysClosed(before: Dispute, after: Dispute): bool =
+  isClosed(before.phase) implies (after.phase == before.phase and after.closedOn == before.closedOn)
+```
+
+## Story: Accept and sign the same version
+
+> As a party, I want the proposal to bind only when both of us have signed
+> the very same version, with authority to bind our companies, so that
+> nobody is bound to something the other side didn't sign.
+
+### Above the threshold, a Mode B signature waits for that party's company verification
+
+The threshold is $250k (an assumption: the design doc says "large
+amounts"), held as a setting. A failed check is logged and tells the party
+how to fix it; it never undoes an earlier pass.
+
+```quint
+pure val VERIFY_FLOOR = 250000
+pure def canVerifyCompany(d: Dispute, by: Actor, party: Actor, passed: bool): bool =
+  by == Platform and isParty(party) and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
+
+pure def verifyCompany(d: Dispute, by: Actor, party: Actor, passed: bool): Dispute =
+  { ...d, verified: if (passed) d.verified.union(Set(party)) else d.verified,
+     log: d.log.append(CompanyVerifiedEntry({ party: party, passed: passed })) }
+pure def signerVerified(d: Dispute, signer: Actor): bool = d.amount < VERIFY_FLOOR or d.verified.contains(signer)
+```
+
+### A Mode B result binds only when every party signed the same version
+
+Each signer states their authority to bind the company. Signatures count
+only for the current version, and the dispute settles when both are on it.
+
+```quint
+pure def canSign(d: Dispute, by: Actor, authority: bool): bool =
+  isParty(by) and authority and not(d.demo) and modeOf(d) == ModeB and d.phase == Delivered and not(d.respondentAbsent)
+    and not(d.signatures.contains(by)) and signerVerified(d, by)
+pure def sign(d: Dispute, by: Actor, authority: bool): Dispute =
+  val signed = { ...d, signatures: d.signatures.union(Set(by)), log: d.log.append(SignedEntry({ signer: by, version: d.current.version })) }
+  if (bothParties(signed.signatures)) { ...signed, phase: Settled, closedOn: d.today } else signed
+pure def alwaysSettledMeansBothSignedTheSameVersion(d: Dispute): bool =
+  d.phase == Settled implies
+    (modeOf(d) == ModeB and bothParties(d.signatures)
+      and d.log.includes(SignedEntry({ signer: Claimant, version: d.current.version }))
+      and d.log.includes(SignedEntry({ signer: Respondent, version: d.current.version })))
+pure def alwaysSignersWereVerified(d: Dispute): bool = d.signatures.forall(s => signerVerified(d, s))
+pure def alwaysSignaturesAreLogged(d: Dispute): bool =
+  d.signatures.forall(s => d.log.includes(SignedEntry({ signer: s, version: d.current.version })))
+pure def sometimesSettled(d: Dispute): bool = d.phase == Settled
+pure val eval_witness_sometimesSettled = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("sign", Claimant, true), ("sign", Respondent, true))
+```
+
+### A new version cancels partial signatures
+
+`draft` clears the signatures, so a signature never carries over to a
+revised proposal.
+
+```quint
+pure def stepNewVersionCancelsSignatures(before: Dispute, after: Dispute): bool =
+  after.current.version != before.current.version implies after.signatures.size() == 0
+```
+
+### A fully signed version never changes
+
+Once settled, no further revision or proposal is accepted.
+
+```quint
+pure def stepSettledVersionNeverChanges(before: Dispute, after: Dispute): bool =
+  before.phase == Settled implies after.current == before.current
+```
+
+## Story: Mode D award
+
+> As a party under a Mode D clause, I want a named human arbitrator to
+> decide and sign the award, so that it is an arbitration award and not a
+> machine's.
+
+### No Mode D award without a named arbitrator's adoption
+
+The AI drafts the award; the assigned arbitrator reviews it and adopts it
+as their own reasoned award. The award rests on the evidence, so there is
+no default award, even when a party took no part.
+
+```quint
+pure def canAdopt(d: Dispute, by: Actor): bool =
+  by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and d.phase == Proposed and not(d.demo)
+    and d.current.evidence.length() > 0 and d.outsideMaterialDisclosed
+    and (bothParties(d.verified) or d.verificationDecided)
+    and (not(d.california) or d.personalDecisionConfirmed)
+pure def adopt(d: Dispute, by: Actor): Dispute =
+  closeAs(Awarded, { ...d, approved: true, current: { ...d.current, reviewedByPerson: true } }, d.today)
+pure def alwaysAwardAdoptedByANamedArbitrator(d: Dispute): bool =
+  d.phase == Awarded implies (modeOf(d) == ModeD and d.neutral >= 0 and d.approved)
+pure def sometimesAwarded(d: Dispute): bool = d.phase == Awarded
+pure val eval_witness_sometimesAwarded = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("assignNeutral", Platform, 1), ("verifyCompany", Platform, Claimant, true), ("verifyCompany", Platform, Respondent, true), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("adopt", Neutral))
+```
+
+### Non-participation leads to an award on the evidence, never a default award
+
+```quint
+pure def alwaysAwardRestsOnEvidence(d: Dispute): bool = d.phase == Awarded implies d.current.evidence.length() > 0
+pure def sometimesAwardWithoutRespondent(d: Dispute): bool = d.phase == Awarded and d.respondentAbsent
+pure val eval_witness_sometimesAwardWithoutRespondent = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform), ("clock", Platform, 15), ("goAheadWithout", Platform), ("assignNeutral", Platform, 1), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("decideVerification", Neutral), ("adopt", Neutral))
+```
+
+### AI-generated material from outside the record is disclosed before the arbitrator relies on it
+
+```quint
+pure def canDiscloseOutsideMaterial(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and d.phase == Proposed
+pure def discloseOutsideMaterial(d: Dispute, by: Actor): Dispute = { ...d, outsideMaterialDisclosed: true, log: d.log.append(DisclosureEntry) }
+```
+
+### A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused
+
+California SB 574 (effective 2027-01-01). Filing in Mode D with a
+California seat or governing law needs the platform's California
+safeguards; the award then also needs the arbitrator's own confirmation.
+
+```quint
+pure def canConfirmPersonalDecision(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and d.california and modeOf(d) == ModeD
+pure def confirmPersonalDecision(d: Dispute, by: Actor): Dispute = { ...d, personalDecisionConfirmed: true }
+pure def alwaysCaliforniaAwardConfirmed(d: Dispute): bool =
+  (d.phase == Awarded and d.california) implies d.personalDecisionConfirmed
+```
+
+### A Mode D award waits for both companies' verification or the arbitrator's recorded decision
+
+Both disputing companies are checked from registry information, including
+a respondent who took no part; an unresolved check goes to the arbitrator.
+
+```quint
+pure def canDecideVerification(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and not(isClosed(d.phase)) and d.phase != Draft
+pure def decideVerification(d: Dispute, by: Actor): Dispute = { ...d, verificationDecided: true, log: d.log.append(VerificationDecidedEntry) }
+pure def alwaysAwardWaitedForVerification(d: Dispute): bool =
+  d.phase == Awarded implies (bothParties(d.verified) or d.verificationDecided)
+```

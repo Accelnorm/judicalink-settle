@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clause builder · Judicalink Settle</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=Source+Serif+4:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="site-header"><div class="site-header__in">
+<a class="brand" href="demo.html"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z"/></svg>Judicalink Settle</a>
+<nav class="nav" aria-label="Main"><a href="demo.html">Demo</a><a href="proposal.html">Dispute</a><a href="submit.html">Submission</a><a href="review.html">Neutral review</a><a href="clause.html" aria-current="page">Clause builder</a></nav>
+
+</div></header>
+<main class="wrap">
+<div class="stack g12" style="max-width:800px">
+<div class="eyebrow">Model clause · Platform Rules v1.0</div>
+<h1 class="display h-xl">Put AI settlement in your contract</h1>
+<p class="body" style="font-size:17px">Choose the options, then copy the clause. The details live in the published Platform Rules, and each dispute uses the version in force when it's filed.</p>
+</div>
+<div class="row row--top" style="gap:28px">
+<section class="card flex1 stack" style="padding:28px;gap:24px"><div class="stack g10"><span style="font-size:13px;font-weight:600" id="g-variant">Contract type</span><div class="opts" role="group" aria-labelledby="g-variant"><button type="button" class="opt" data-key="variant" data-val="msa" aria-pressed="false">MSA, SaaS or services</button><button type="button" class="opt" data-key="variant" data-val="ts" aria-pressed="false">Term sheet or SAFE</button></div></div><div class="stack g10"><span style="font-size:13px;font-weight:600" id="g-mode">Outcome</span><div class="opts" role="group" aria-labelledby="g-mode"><button type="button" class="opt" data-key="mode" data-val="b" aria-pressed="false">Proposal, binding only if both sign</button><button type="button" class="opt" data-key="mode" data-val="d" aria-pressed="false">Binding award by a human arbitrator</button></div></div><div class="stack g10"><span style="font-size:13px;font-weight:600" id="g-penalty">Cost penalty for rejecting and doing worse</span><div class="opts" role="group" aria-labelledby="g-penalty"><button type="button" class="opt" data-key="penalty" data-val="off" aria-pressed="false">Off</button><button type="button" class="opt" data-key="penalty" data-val="on" aria-pressed="false">On</button></div></div><div class="stack g10"><span style="font-size:13px;font-weight:600" id="g-fees">Who pays the platform fee</span><div class="opts" role="group" aria-labelledby="g-fees"><button type="button" class="opt" data-key="fees" data-val="equal" aria-pressed="false">Split equally</button><button type="button" class="opt" data-key="fees" data-val="filer" aria-pressed="false">The party that files</button></div></div><div class="stack g10"><span style="font-size:13px;font-weight:600" id="g-review">Human review of proposals</span><div class="opts" role="group" aria-labelledby="g-review"><button type="button" class="opt" data-key="review" data-val="default" aria-pressed="false">Platform default</button><button type="button" class="opt" data-key="review" data-val="required" aria-pressed="false">Always required</button></div></div></section>
+<section class="stack g14" style="flex:2 1 540px">
+<div class="row" style="justify-content:space-between;align-items:center;gap:12px">
+<span class="eyebrow eyebrow--warn">Draft · not yet reviewed by counsel</span>
+<button type="button" class="btn btn--primary">Copy clause</button>
+</div>
+<div class="clause-doc"><div class="display">Dispute resolution: AI settlement first</div><div id="clause-paras" class="stack g16"></div></div>
+<span class="small" style="line-height:1.55">Includes what courts look for before enforcing a "settle first" step: mandatory wording, an express condition precedent, a deadline, a defined way out, and room for urgent court relief.</span>
+</section>
+</div>
+</main>
+<script src="js/clause.js" defer></script>
+</body>
+</html>
