@@ -395,7 +395,7 @@ export async function loadRulesVersion(): Promise<number> {
   return isRecord(body) && typeof body.version === "number" ? body.version : 0;
 }
 
-/** One dispute on the signed-in user's dashboard, as the registry index keeps it. */
+/** One dispute on the signed-in user's dashboard, as the registry index keeps it: filed by them, or served on them. */
 export interface DashboardEntry {
   readonly id: string;
   readonly respondentName: string;
@@ -405,7 +405,9 @@ export interface DashboardEntry {
   readonly rulesVersion: number;
   readonly phase: string;
   readonly underClause: boolean;
+  readonly role?: string;
   readonly claimantPaid?: boolean;
+  readonly respondentPaid?: boolean;
   readonly clauseReference?: string;
 }
 
@@ -428,7 +430,9 @@ export async function loadDashboard(): Promise<readonly DashboardEntry[]> {
       rulesVersion: typeof item.rulesVersion === "number" ? item.rulesVersion : 0,
       phase: typeof item.phase === "string" ? item.phase : "",
       underClause: item.underClause === true,
+      role: typeof item.role === "string" ? item.role : undefined,
       claimantPaid: typeof item.claimantPaid === "boolean" ? item.claimantPaid : undefined,
+      respondentPaid: typeof item.respondentPaid === "boolean" ? item.respondentPaid : undefined,
       clauseReference: typeof item.clauseReference === "string" ? item.clauseReference : undefined,
     });
   }
@@ -516,7 +520,7 @@ const checkoutOf = (body: unknown): PaymentCheckout => {
   };
 };
 
-/** Starts paying the signed-in claimant's share of this dispute's fixed fee at the local fake checkout; no charge is made anywhere yet. */
+/** Starts paying the signed-in party's share of this dispute's fixed fee at the local fake checkout; no charge is made anywhere yet. */
 export async function startPaymentCheckout(id: string): Promise<PaymentCheckout> {
   return checkoutOf(await call(`/api/disputes/${id}/payments/checkout`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) }));
 }
@@ -524,6 +528,83 @@ export async function startPaymentCheckout(id: string): Promise<PaymentCheckout>
 export interface PaymentConfirmation {
   readonly state: Dispute;
   readonly duplicate: boolean;
+}
+
+/** One notice served on a respondent, as the local dev inbox keeps it: its content, method and delivery evidence. */
+export interface RespondentNotice {
+  readonly id: string;
+  readonly method: string;
+  readonly manualCompletion: boolean;
+  readonly recipient: string;
+  readonly rulesVersion: number;
+  readonly servedDay: number;
+  readonly joinDeadlineDay: number;
+  readonly deliveryEvidence: string;
+  readonly devOnly: boolean;
+  readonly subject: string;
+  readonly body: string;
+}
+
+const noticeOf = (value: unknown): RespondentNotice | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.id !== "string" ||
+    typeof value.method !== "string" ||
+    typeof value.recipient !== "string" ||
+    typeof value.rulesVersion !== "number" ||
+    typeof value.servedDay !== "number" ||
+    typeof value.joinDeadlineDay !== "number" ||
+    typeof value.deliveryEvidence !== "string" ||
+    typeof value.subject !== "string" ||
+    typeof value.body !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    method: value.method,
+    manualCompletion: value.manualCompletion === true,
+    recipient: value.recipient,
+    rulesVersion: value.rulesVersion,
+    servedDay: value.servedDay,
+    joinDeadlineDay: value.joinDeadlineDay,
+    deliveryEvidence: value.deliveryEvidence,
+    devOnly: value.devOnly === true,
+    subject: value.subject,
+    body: value.body,
+  };
+};
+
+/** The notices served on this dispute's respondent: for the verified respondent's session, or the localhost dev inbox. */
+export async function loadRespondentNotices(id: string): Promise<readonly RespondentNotice[]> {
+  const body = await call(`/api/disputes/${id}/respondent-notice`);
+  const raw = isRecord(body) && Array.isArray(body.notices) ? body.notices : undefined;
+  if (raw === undefined) throw new Error("The server answered something that is not a notice list");
+  const notices = raw.map(noticeOf);
+  if (notices.some((notice) => notice === undefined)) throw new Error("The server answered something that is not a notice list");
+  return notices as RespondentNotice[];
+}
+
+export interface ServedNotice {
+  readonly state: Dispute;
+  readonly notice: RespondentNotice;
+}
+
+/** Serves the respondent through the local dev transport: the machine's serve effect, the dev inbox entry, then proof of service. */
+export async function serveRespondentNotice(id: string, method?: string): Promise<ServedNotice> {
+  const body = await call(`/api/disputes/${id}/respondent-notice/serve`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(method === undefined ? {} : { method }),
+  });
+  const notice = noticeOf(isRecord(body) ? body.notice : undefined);
+  if (notice === undefined) throw new Error("The server answered something that is not a served notice");
+  return { state: stateOf(body), notice };
+}
+
+/** One of the respondent's own session-gated steps (acknowledge, agree or join), as the signed-in respondent. */
+export async function respondentStep(id: string, action: "acknowledge" | "join" | "agree"): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/respondent/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({}) }));
 }
 
 /** Confirms a test payment at the local fake checkout: the signed webhook is verified, and the payment recorded once. */

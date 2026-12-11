@@ -577,3 +577,358 @@ test("the signed-in claimant pays their fixed share through the local fake check
   expect(quotedPaid.body.state?.paid).toEqual(["Claimant"]);
   expect(quotedPaid.body.state?.fee).toBe(7500);
 }));
+
+// spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Pay the fee up front"
+test("after the claimant pays, the respondent is served through the dev inbox with proof before the deadline, then joins only after acknowledging and paying their share", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type NoticeBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    duplicate?: boolean;
+    state?: Dispute;
+    out?: { tag: string; party?: string }[];
+    notice?: {
+      id?: string;
+      method?: string;
+      recipient?: string;
+      rulesVersion?: number;
+      servedDay?: number;
+      joinDeadlineDay?: number;
+      deliveryEvidence?: string;
+      devOnly?: boolean;
+      body?: string;
+    };
+    notices?: {
+      id?: string;
+      method?: string;
+      recipient?: string;
+      rulesVersion?: number;
+      joinDeadlineDay?: number;
+      deliveryEvidence?: string;
+      body?: string;
+    }[];
+    payment?: { intentId?: string; amountCents?: number; currency?: string; party?: string };
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+    disputes?: { id?: string; role?: string; phase?: string; respondentPaid?: boolean; claimantPaid?: boolean }[];
+  };
+  const callN = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as NoticeBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callN(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callN(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const dashboardFor = (cookie: string) => callN(`${base}/api/dashboard`, { headers: { cookie } });
+
+  const claimantCookie = yield* signInVerified("t07-claimant@example.test");
+  const filingBody = {
+    kind: "Saas",
+    respondentName: "Example Respondent Ltd",
+    respondentEmail: "t07-respondent@example.test",
+    claimantInUs: true,
+    respondentInUs: true,
+    amount: 60000,
+    underClause: true,
+    clauseReference: "Section 9",
+    contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+    noticeAcknowledged: true,
+  };
+  const filed = yield* post("/api/filings", filingBody, claimantCookie);
+  expect(filed.status).toBe(201);
+  expect(filed.body.state?.phase).toBe("Filed");
+  const id = filed.body.id ?? "";
+  const rulesVersion = filed.body.state?.rulesVersion ?? 0;
+
+  const earlyServe = yield* post(`/api/disputes/${id}/respondent-notice/serve`, {});
+  expect(earlyServe.status).toBe(409);
+  expect(earlyServe.body.state?.joinBy).toBe(-1);
+  expect((yield* callN(`${base}/api/disputes/${id}/respondent-notice`)).body.notices).toEqual([]);
+
+  yield* post("/api/auth/signup", { email: "t07-respondent@example.test", password });
+  const respondentLogin = yield* post("/api/auth/login", { email: "t07-respondent@example.test", password });
+  const unverifiedCookie = cookieOf(respondentLogin.headers).split(";")[0] ?? "";
+  expect(respondentLogin.body.user).toMatchObject({ email: "t07-respondent@example.test", emailVerified: false });
+  expect((yield* dashboardFor(unverifiedCookie)).body.disputes).toEqual([]);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, unverifiedCookie)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${id}/payments/checkout`, {}, unverifiedCookie)).status).toBe(403);
+  expect((yield* callN(`${base}/api/disputes/${id}/respondent-notice`, { headers: { cookie: unverifiedCookie } })).status).toBe(403);
+
+  const claimantCheckout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, claimantCookie);
+  expect(claimantCheckout.body.payment).toMatchObject({ amountCents: 50000, currency: "usd", party: "Claimant" });
+  const claimantPaid = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: claimantCheckout.body.payment?.intentId }, claimantCookie);
+  expect(claimantPaid.body.state?.paid).toEqual(["Claimant"]);
+
+  expect((yield* send(base, id, "Respondent", { type: "acknowledge" })).status).toBe(409);
+  expect((yield* send(base, id, "Respondent", { type: "join" })).status).toBe(409);
+  expect((yield* send(base, id, "Platform", { type: "recordService" })).status).toBe(409);
+  expect((yield* send(base, id, "Platform", { type: "serve" })).status).toBe(409);
+  const unserved = yield* call(`${base}/api/disputes/${id}`);
+  expect(unserved.body.state?.phase).toBe("Filed");
+  expect(unserved.body.state?.joinBy).toBe(-1);
+  expect(unserved.body.state?.log.some((entry) => entry.tag === "ServiceProofEntry")).toBe(false);
+
+  const served = yield* post(`/api/disputes/${id}/respondent-notice/serve`, {});
+  expect(served.status).toBe(200);
+  expect(served.body.accepted).toBe(true);
+  expect(served.body.out).toEqual([{ tag: "SendNotice" }, { tag: "RequestPayment", party: "Respondent" }]);
+  expect(served.body.state?.phase).toBe("Served");
+  expect(served.body.state?.joinBy).toBe(14);
+  expect(served.body.state?.log).toContainEqual({ tag: "ServiceProofEntry", day: 0 });
+  const proofIndex = served.body.state?.log.findIndex((entry) => entry.tag === "ServiceProofEntry") ?? -1;
+  expect(proofIndex).toBeGreaterThanOrEqual(0);
+  expect(served.body.notice).toMatchObject({
+    method: "email",
+    recipient: "t07-respondent@example.test",
+    rulesVersion,
+    servedDay: 0,
+    joinDeadlineDay: 14,
+    devOnly: true,
+  });
+  expect(served.body.notice?.body).toContain("Deadline to join: day 14");
+  expect(served.body.notice?.body).toContain("The Platform Rules version pinned when this dispute was filed");
+  expect(served.body.notice?.body).toContain(`is v${rulesVersion}`);
+  expect(served.body.notice?.body).toContain("/api/rules");
+  expect(served.body.notice?.body).toContain("does not represent you");
+  expect(served.body.notice?.body).toContain("no email was sent anywhere");
+  expect(served.body.notice?.deliveryEvidence).toContain(served.body.notice?.id);
+  expect(served.body.notice?.deliveryEvidence).toContain("dev only");
+  expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(409);
+  const devNotices = yield* callN(`${base}/api/disputes/${id}/respondent-notice`);
+  expect(devNotices.body.notices?.map((notice) => notice.id)).toEqual([served.body.notice?.id]);
+
+  const inboxAnswer = yield* callN(`${base}/api/dev-inbox`);
+  const respondentEntry = inboxAnswer.body.inbox?.find((item) => item.email === "t07-respondent@example.test");
+  yield* post("/api/auth/verify", { token: respondentEntry?.token });
+  const respondentLogin2 = yield* post("/api/auth/login", { email: "t07-respondent@example.test", password });
+  const respondentCookie = cookieOf(respondentLogin2.headers).split(";")[0] ?? "";
+  expect(respondentLogin2.body.user).toMatchObject({ emailVerified: true });
+  const respondentDashboard = yield* dashboardFor(respondentCookie);
+  expect(respondentDashboard.body.disputes?.find((item) => item.id === id)).toMatchObject({ role: "respondent", phase: "Served" });
+  const strangerCookie = yield* signInVerified("t07-stranger@example.test");
+  expect((yield* dashboardFor(strangerCookie)).body.disputes).toEqual([]);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, strangerCookie)).status).toBe(403);
+  expect((yield* callN(`${base}/api/disputes/${id}/respondent-notice`, { headers: { cookie: strangerCookie } })).status).toBe(403);
+  const ownNotice = yield* callN(`${base}/api/disputes/${id}/respondent-notice`, { headers: { cookie: respondentCookie } });
+  expect(ownNotice.body.notices?.map((notice) => notice.id)).toEqual([served.body.notice?.id]);
+
+  expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).status).toBe(409);
+  const respondentCheckout = yield* post(`/api/disputes/${id}/payments/checkout`, { party: "Respondent" }, respondentCookie);
+  expect(respondentCheckout.status).toBe(200);
+  expect(respondentCheckout.body.payment).toMatchObject({ amountCents: 50000, currency: "usd", party: "Respondent" });
+  const respondentIntent = respondentCheckout.body.payment?.intentId ?? "";
+  const claimantOwnShare = yield* post(`/api/disputes/${id}/payments/checkout`, { party: "Respondent" }, claimantCookie);
+  expect(claimantOwnShare.status).toBe(403);
+  expect(claimantOwnShare.body.error).toContain("only pay your own share");
+  expect((yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: respondentIntent }, claimantCookie)).status).toBe(403);
+  const respondentPaid = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: respondentIntent }, respondentCookie);
+  expect(respondentPaid.status).toBe(200);
+  expect(respondentPaid.body.state?.paid).toEqual(["Claimant", "Respondent"]);
+  const respondentDuplicate = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: respondentIntent }, respondentCookie);
+  expect(respondentDuplicate.body.duplicate).toBe(true);
+  expect(respondentDuplicate.body.state?.log.filter((entry) => entry.tag === "PaidEntry")).toHaveLength(2);
+
+  expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).status).toBe(409);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, claimantCookie)).status).toBe(403);
+  const acknowledged = yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie);
+  expect(acknowledged.status).toBe(200);
+  expect(acknowledged.body.state?.noticeAcknowledged).toContain("Respondent");
+  expect((yield* send(base, id, "Respondent", { type: "acknowledge" })).status).toBe(409);
+
+  const joined = yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie);
+  expect(joined.status).toBe(200);
+  expect(joined.body.state?.phase).toBe("Open");
+  expect(joined.body.state?.joined).toBe(true);
+  expect(joined.body.state?.log.map((entry) => entry.tag)).toEqual(["FiledEntry", "PaidEntry", "ServiceProofEntry", "PaidEntry", "JoinedEntry"]);
+
+  const claimantDashboard = yield* dashboardFor(claimantCookie);
+  expect(claimantDashboard.body.disputes?.find((item) => item.id === id)).toMatchObject({ role: "claimant", phase: "Open", claimantPaid: true });
+  const finalRespondentDashboard = yield* dashboardFor(respondentCookie);
+  expect(finalRespondentDashboard.body.disputes?.find((item) => item.id === id)).toMatchObject({ role: "respondent", phase: "Open", respondentPaid: true });
+}));
+
+// spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"
+test("a respondent agrees to an invitation with no clause and joins after both pay, and a served clause dispute goes ahead without a respondent who misses the deadline", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type InviteBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    notices?: { id?: string }[];
+    notice?: { joinDeadlineDay?: number; method?: string; recipient?: string; manualCompletion?: boolean; deliveryEvidence?: string; body?: string };
+    payment?: { intentId?: string; amountCents?: number; party?: string };
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+    disputes?: { id?: string; role?: string; phase?: string }[];
+  };
+  const callI = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as InviteBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callI(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callI(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      return { checkout, confirmed };
+    });
+
+  const inviteClaimant = yield* signInVerified("t07-invite-claimant@example.test");
+  const inviteRespondent = yield* signInVerified("t07-invite-respondent@example.test");
+  const invited = yield* post(
+    "/api/filings",
+    {
+      kind: "Services",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t07-invite-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 60000,
+      underClause: false,
+      noticeAcknowledged: true,
+    },
+    inviteClaimant,
+  );
+  expect(invited.status).toBe(201);
+  expect(invited.body.state?.phase).toBe("Invited");
+  const invitedId = invited.body.id ?? "";
+  const inviteDashboard = yield* callI(`${base}/api/dashboard`, { headers: { cookie: inviteRespondent } });
+  expect(inviteDashboard.body.disputes?.find((item) => item.id === invitedId)).toMatchObject({ role: "respondent", phase: "Invited" });
+
+  expect((yield* post(`/api/disputes/${invitedId}/payments/checkout`, {}, inviteClaimant)).status).toBe(409);
+  expect((yield* post(`/api/disputes/${invitedId}/respondent/join`, {}, inviteRespondent)).status).toBe(409);
+  expect((yield* send(base, invitedId, "Respondent", { type: "agree" })).status).toBe(409);
+
+  const agreed = yield* post(`/api/disputes/${invitedId}/respondent/agree`, {}, inviteRespondent);
+  expect(agreed.status).toBe(200);
+  expect(agreed.body.state?.phase).toBe("Filed");
+  expect(agreed.body.state?.noticeAcknowledged).toContain("Respondent");
+  expect(agreed.body.state?.log).toContainEqual({ tag: "AgreedEntry" });
+
+  const claimantShare = yield* payShare(invitedId, inviteClaimant);
+  expect(claimantShare.confirmed.body.state?.paid).toEqual(["Claimant"]);
+  const respondentSharePaid = yield* payShare(invitedId, inviteRespondent);
+  expect(respondentSharePaid.checkout.body.payment).toMatchObject({ amountCents: 50000, party: "Respondent" });
+  expect(respondentSharePaid.confirmed.body.state?.paid).toEqual(["Claimant", "Respondent"]);
+
+  const joined = yield* post(`/api/disputes/${invitedId}/respondent/join`, {}, inviteRespondent);
+  expect(joined.status).toBe(200);
+  expect(joined.body.state?.phase).toBe("Open");
+  expect(joined.body.state?.joined).toBe(true);
+  expect((yield* post(`/api/disputes/${invitedId}/respondent-notice/serve`, {})).status).toBe(409);
+
+  const expiryClaimant = yield* signInVerified("t07-expiry-claimant@example.test");
+  const expiryRespondent = yield* signInVerified("t07-expiry-respondent@example.test");
+  const expiryFiled = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t07-expiry-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 60000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+      noticeAcknowledged: true,
+    },
+    expiryClaimant,
+  );
+  expect(expiryFiled.status).toBe(201);
+  const expiryId = expiryFiled.body.id ?? "";
+  const expiryPaid = yield* payShare(expiryId, expiryClaimant);
+  expect(expiryPaid.confirmed.body.state?.paid).toEqual(["Claimant"]);
+  const expiryServed = yield* post(`/api/disputes/${expiryId}/respondent-notice/serve`, {});
+  expect(expiryServed.body.state?.phase).toBe("Served");
+  expect(expiryServed.body.state?.joinBy).toBe(14);
+  expect(expiryServed.body.notice?.joinDeadlineDay).toBe(14);
+  expect((yield* send(base, expiryId, "Platform", { type: "goAheadWithout" })).status).toBe(409);
+  const clocked = yield* send(base, expiryId, "Platform", { type: "clock", today: 15 });
+  expect(clocked.status).toBe(200);
+  expect(clocked.body.state?.today).toBe(15);
+  const absent = yield* send(base, expiryId, "Platform", { type: "goAheadWithout" });
+  expect(absent.status).toBe(200);
+  expect(absent.body.state?.respondentAbsent).toBe(true);
+  expect(absent.body.state?.phase).toBe("Open");
+  expect(absent.body.state?.log).toContainEqual({ tag: "ServiceProofEntry", day: 0 });
+  expect(absent.body.state?.log).toContainEqual({ tag: "WentAheadWithoutRespondent" });
+  const lateCheckout = yield* post(`/api/disputes/${expiryId}/payments/checkout`, {}, expiryRespondent);
+  expect(lateCheckout.status).toBe(409);
+  expect(lateCheckout.body.error).toContain("do not allow");
+  expect((yield* post(`/api/disputes/${expiryId}/respondent/join`, {}, expiryRespondent)).status).toBe(409);
+
+  const manualFiled = yield* post(
+    "/api/filings",
+    {
+      kind: "Msa",
+      respondentName: "Example Respondent Ltd",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 60000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by courier to the contract address." },
+      noticeAcknowledged: true,
+    },
+    expiryClaimant,
+  );
+  expect(manualFiled.status).toBe(201);
+  const manualId = manualFiled.body.id ?? "";
+  const manualPaid = yield* payShare(manualId, expiryClaimant);
+  expect(manualPaid.confirmed.body.state?.paid).toEqual(["Claimant"]);
+  const emailServe = yield* post(`/api/disputes/${manualId}/respondent-notice/serve`, { method: "email" });
+  expect(emailServe.status).toBe(400);
+  expect(emailServe.body.state?.phase).toBe("Filed");
+  expect(emailServe.body.state?.joinBy).toBe(-1);
+  expect((yield* callI(`${base}/api/disputes/${manualId}/respondent-notice`)).body.notices).toEqual([]);
+  const courierServed = yield* post(`/api/disputes/${manualId}/respondent-notice/serve`, { method: "courier" });
+  expect(courierServed.status).toBe(200);
+  expect(courierServed.body.notice).toMatchObject({ method: "courier", manualCompletion: true, joinDeadlineDay: 14 });
+  expect(courierServed.body.notice?.recipient).toContain("Example Respondent Ltd");
+  expect(courierServed.body.notice?.recipient).toContain("contract notice address");
+  expect(courierServed.body.notice?.body).toContain("completed manually");
+  expect(courierServed.body.notice?.deliveryEvidence).toContain("dev only");
+  expect(courierServed.body.state?.phase).toBe("Served");
+  expect(courierServed.body.state?.joinBy).toBe(14);
+  expect(courierServed.body.state?.log).toContainEqual({ tag: "ServiceProofEntry", day: 0 });
+  expect((yield* post(`/api/disputes/${manualId}/respondent-notice/serve`, { method: "courier" })).status).toBe(409);
+}));
