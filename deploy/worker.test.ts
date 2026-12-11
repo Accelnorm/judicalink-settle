@@ -932,3 +932,175 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(courierServed.body.state?.log).toContainEqual({ tag: "ServiceProofEntry", day: 0 });
   expect((yield* post(`/api/disputes/${manualId}/respondent-notice/serve`, { method: "courier" })).status).toBe(409);
 }));
+
+// spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"
+test("a filed dispute's parties submit in three tiers, each party sees only its own scope, and no tier 2 or tier 3 reaches the other side, a stranger, or the unauthenticated view", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type SubBody = {
+    id?: string;
+    error?: string;
+    state?: Dispute;
+    accepted?: boolean;
+    privilegeWarning?: string;
+    limitsSignal?: string | null;
+    submissions?: { id?: number; owner?: string; tier?: string; kind?: string; title?: string; text?: string; given?: boolean }[];
+    submissionLog?: { seq?: number; submissionId?: number; owner?: string; tier?: string; kind?: string }[];
+    permittedDerivedOutputs?: { id?: string; label?: string; visibleTo?: string }[];
+    documents?: { title?: string }[];
+  };
+  const callS = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      return { status: response.status, body: JSON.parse(raw) as SubBody, raw, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callS(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callS(`${base}/api/dev-inbox`);
+      const entry = ((inboxAnswer.body as unknown) as { inbox?: { email?: string; token?: string }[] }).inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: (checkout.body as unknown as { payment?: { intentId?: string } }).payment?.intentId }, cookie);
+      return confirmed;
+    });
+  const claimTitle = "t08 claimant confidential title 8101";
+  const claimText = "t08 claimant confidential text 8101 payroll terms";
+  const respText = "t08 respondent confidential text 8202 non-cash term";
+  const claimLimit = "41001";
+  const respLimit = "91002";
+
+  const claimantCookie = yield* signInVerified("t08-claimant@example.test");
+  const respondentCookie = yield* signInVerified("t08-respondent@example.test");
+  const filed = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t08-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 60000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+      noticeAcknowledged: true,
+    },
+    claimantCookie,
+  );
+  expect(filed.status).toBe(201);
+  const id = filed.body.id ?? "";
+  const submissionsOf = (cookie: string) => callS(`${base}/api/disputes/${id}/submissions`, { headers: { cookie } });
+
+  const noAck = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier2Confidential", kind: "document", title: claimTitle, text: claimText, privilegeWarningSeen: false }, claimantCookie);
+  expect(noAck.status).toBe(400);
+  expect(noAck.body.error).toContain("privilege warning");
+  expect(noAck.body.privilegeWarning).toContain("waive privilege");
+  const afterRefusal = yield* submissionsOf(claimantCookie);
+  expect(afterRefusal.body.submissions?.map((item) => item.title)).toEqual(["contract.txt"]);
+  expect(afterRefusal.raw).not.toContain(claimText);
+
+  const sharedArg = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "argument", text: "t08 claimant shared argument 8000", privilegeWarningSeen: true }, claimantCookie);
+  expect(sharedArg.status).toBe(201);
+  const claimT2 = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier2Confidential", kind: "document", title: claimTitle, text: claimText, privilegeWarningSeen: true, owner: "Respondent" }, claimantCookie);
+  expect(claimT2.status).toBe(403);
+  const claimT2Ok = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier2Confidential", kind: "document", title: claimTitle, text: claimText, privilegeWarningSeen: true }, claimantCookie, { "x-acting-as": "Respondent" });
+  expect(claimT2Ok.status).toBe(201);
+  expect(claimT2Ok.raw).toContain(claimText);
+  const claimLimitPost = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier3PrivateLimit", amount: 41001, privilegeWarningSeen: true }, claimantCookie);
+  expect(claimLimitPost.status).toBe(201);
+  expect(claimLimitPost.raw).not.toContain(claimLimit);
+
+  expect((yield* payShare(id, claimantCookie)).body.state?.paid).toEqual(["Claimant"]);
+  expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+  expect((yield* payShare(id, respondentCookie)).body.state?.paid).toEqual(["Claimant", "Respondent"]);
+  expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).body.state?.phase).toBe("Open");
+
+  const respT2 = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier2Confidential", kind: "argument", text: respText, privilegeWarningSeen: true }, respondentCookie);
+  expect(respT2.status).toBe(201);
+  expect(respT2.raw).not.toContain(claimText);
+  const respLimitPost = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier3PrivateLimit", amount: 91002, privilegeWarningSeen: true }, respondentCookie);
+  expect(respLimitPost.status).toBe(201);
+  expect(respLimitPost.raw).not.toContain(respLimit);
+
+  const claimantView = yield* submissionsOf(claimantCookie);
+  expect(claimantView.body.submissions?.map((item) => item.text ?? item.title)).toContain("t08 claimant shared argument 8000");
+  expect(claimantView.raw).toContain(claimText);
+  expect(claimantView.raw).not.toContain(respText);
+  expect(claimantView.raw).not.toContain(claimLimit);
+  expect(claimantView.raw).not.toContain(respLimit);
+  expect(claimantView.body.submissions?.filter((item) => item.tier === "Tier3PrivateLimit")).toEqual([
+    expect.objectContaining({ owner: "Claimant", kind: "private-limit", given: true }),
+  ]);
+  expect(claimantView.body.submissionLog?.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+  expect(claimantView.body.limitsSignal).toBeNull();
+  expect(claimantView.body.permittedDerivedOutputs?.map((output) => output.id)).toEqual([
+    "deal-terms-shaped-by-tier-2",
+    "limits-signal-within-both-limits",
+  ]);
+
+  const respondentView = yield* submissionsOf(respondentCookie);
+  expect(respondentView.raw).toContain(respText);
+  expect(respondentView.raw).toContain("t08 claimant shared argument 8000");
+  expect(respondentView.raw).not.toContain(claimTitle);
+  expect(respondentView.raw).not.toContain(claimText);
+  expect(respondentView.raw).not.toContain(claimLimit);
+  expect(respondentView.raw).not.toContain(respLimit);
+  expect(respondentView.body.submissions?.filter((item) => item.tier === "Tier3PrivateLimit").map((item) => item.owner)).toEqual(["Respondent"]);
+  expect(respondentView.body.submissionLog?.map((entry) => entry.seq)).toEqual([1, 4, 5]);
+
+  const strangerCookie = yield* signInVerified("t08-stranger@example.test");
+  const strangerView = yield* submissionsOf(strangerCookie);
+  expect(strangerView.status).toBe(403);
+  expect(strangerView.raw).not.toContain(claimText);
+  expect(strangerView.raw).not.toContain(respText);
+  expect(strangerView.raw).not.toContain(claimLimit);
+  expect((yield* callS(`${base}/api/disputes/${id}/submissions`)).status).toBe(401);
+
+  const unauthState = yield* callS(`${base}/api/disputes/${id}`);
+  expect(unauthState.status).toBe(200);
+  expect(unauthState.body.state?.phase).toBe("Open");
+  expect(unauthState.raw).not.toContain("submissions");
+  expect(unauthState.raw).not.toContain(claimText);
+  expect(unauthState.raw).not.toContain(respText);
+  expect(unauthState.raw).not.toContain(claimLimit);
+  const demoUpload = yield* callS(`${base}/api/disputes/${id}/demo-upload`);
+  expect(demoUpload.status).toBe(403);
+  expect(demoUpload.raw).not.toContain(claimText);
+
+  const claimantState = yield* callS(`${base}/api/disputes/${id}`, { headers: { cookie: claimantCookie } });
+  expect(claimantState.raw).toContain(claimText);
+  expect(claimantState.raw).not.toContain(respText);
+  expect(claimantState.raw).not.toContain(claimLimit);
+  expect(claimantState.body.submissionLog?.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+
+  expect((yield* send(base, id, "Platform", { type: "startRun" })).status).toBe(200);
+  const drafted = yield* send(base, id, "Platform", { type: "draft", merits: 50000, evidence: [1], second: 50000 });
+  expect(drafted.body.state?.phase).toBe("Proposed");
+  expect(drafted.body.state?.current.merits).toBe(50000);
+
+  for (const cookie of [claimantCookie, respondentCookie]) {
+    const view = yield* submissionsOf(cookie);
+    expect(view.body.limitsSignal).toBe("WithinBothLimits");
+    expect(view.raw).not.toContain(claimLimit);
+    expect(view.raw).not.toContain(respLimit);
+  }
+  expect((yield* submissionsOf(claimantCookie)).raw).not.toContain(respText);
+  expect((yield* submissionsOf(respondentCookie)).raw).not.toContain(claimText);
+}));

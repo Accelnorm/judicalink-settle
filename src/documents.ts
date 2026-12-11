@@ -256,6 +256,7 @@ export interface DocumentToStore {
   readonly extractedText: string;
   readonly extraction: "extracted" | "unavailable";
   readonly translation?: string;
+  readonly submissionKind?: "document" | "argument";
 }
 
 /** A stored document as its own dispute may read it back: the extracted original text, its translation where there is one, and which of the two is authoritative. */
@@ -269,6 +270,7 @@ export interface DocumentView {
   readonly extraction: "extracted" | "unavailable";
   readonly translation?: string;
   readonly authoritativeText: "original";
+  readonly submissionKind?: "document" | "argument";
 }
 
 interface StoredPayload extends Omit<DocumentToStore, "bytes"> {
@@ -285,9 +287,11 @@ interface DocumentIndex {
 
 const KEY_STORAGE_KEY = "encryptionKey";
 const REAL_CONTRACT_KEY = "realContract";
+const REAL_SUBMISSIONS_KEY = "realSubmissions";
 const INDEX_STORAGE_KEY = "documentIndex";
 const RECORDS_STORAGE_KEY = "records";
 const documentKey = (id: number) => `document:${id}`;
+const privateLimitKey = (owner: Actor) => `privateLimit:${owner}`;
 
 /**
  * One dispute's encrypted document store. Every document and the index are AES-GCM ciphertext under a per-dispute
@@ -366,8 +370,13 @@ export class EncryptedDocumentStore {
     return (await this.adapter.get(REAL_CONTRACT_KEY)) !== undefined;
   }
 
+  /** Whether this store holds a real party submission or private limit, which the demo retention clock must never sweep. */
+  async hasRealMaterial(): Promise<boolean> {
+    return (await this.hasRealContract()) || (await this.adapter.get(REAL_SUBMISSIONS_KEY)) !== undefined;
+  }
+
   async sweep(nowMs: number): Promise<{ deleted: boolean; log: RecordsEntry[] }> {
-    if (await this.hasRealContract()) {
+    if (await this.hasRealMaterial()) {
       const records = await this.records();
       return { deleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
     }
@@ -383,8 +392,11 @@ export class EncryptedDocumentStore {
     const deleted = outcome.out.includes("DeleteDocuments");
     if (deleted) {
       for (const key of await this.adapter.keysWithPrefix("document:")) await this.adapter.delete(key);
+      for (const key of await this.adapter.keysWithPrefix("privateLimit:")) await this.adapter.delete(key);
       await this.adapter.delete(INDEX_STORAGE_KEY);
       await this.adapter.delete(KEY_STORAGE_KEY);
+      await this.adapter.delete(REAL_SUBMISSIONS_KEY);
+      await this.adapter.delete(REAL_CONTRACT_KEY);
       this.keyPromise = undefined;
     }
     return { deleted, log: outcome.state.log.filter((entry) => entry.tag === "Deleted") };
@@ -407,6 +419,36 @@ export class EncryptedDocumentStore {
     const views = await this.storeItems(items, amount, false);
     await this.adapter.put(REAL_CONTRACT_KEY, "1");
     return views;
+  }
+
+  /** Stores a real party's tier 1 or tier 2 submissions encrypted under this dispute's key, marking the store real so no demo sweep touches it; the recorded amount is kept. */
+  async addSubmissionDocuments(items: readonly DocumentToStore[]): Promise<DocumentView[]> {
+    const amount = (await this.index(false))?.amount ?? 0;
+    const views = await this.storeItems(items, amount, false);
+    await this.adapter.put(REAL_SUBMISSIONS_KEY, "1");
+    return views;
+  }
+
+  /** Stores one party's private limit encrypted under this dispute's key; only code in this dispute reads it back, for the signal. */
+  async setPrivateLimit(owner: Actor, limit: { readonly given: boolean; readonly amount: number }): Promise<void> {
+    await this.adapter.put(privateLimitKey(owner), await this.encryptJson({ owner, given: limit.given, amount: limit.amount }));
+    await this.adapter.put(REAL_SUBMISSIONS_KEY, "1");
+  }
+
+  /** One party's private limit as this dispute's code reads it, or undefined where none was given. */
+  async privateLimitOf(owner: Actor): Promise<{ readonly given: boolean; readonly amount: number } | undefined> {
+    const raw = await this.adapter.get(privateLimitKey(owner));
+    if (raw === undefined) return undefined;
+    const parsed = await this.decryptJson<{ owner: Actor; given: boolean; amount: number }>(raw);
+    return { given: parsed.given, amount: parsed.amount };
+  }
+
+  /** Both parties' private limits as this dispute's code reads them: a missing limit is not given, with amount 0. */
+  async privateLimits(): Promise<{ claimant: { given: boolean; amount: number }; respondent: { given: boolean; amount: number } }> {
+    return {
+      claimant: (await this.privateLimitOf("Claimant")) ?? { given: false, amount: 0 },
+      respondent: (await this.privateLimitOf("Respondent")) ?? { given: false, amount: 0 },
+    };
   }
 
   /** Stores `items` encrypted under this dispute's key, starting the demo retention clock at `nowMs`; the views read back are this dispute's alone. */
@@ -444,6 +486,7 @@ export class EncryptedDocumentStore {
         extraction: item.extraction,
         translation: item.translation,
         authoritativeText: "original",
+        submissionKind: item.submissionKind,
       });
     }
     const updated: DocumentIndex = {
@@ -480,6 +523,7 @@ export class EncryptedDocumentStore {
         extraction: payload.extraction,
         translation: payload.translation,
         authoritativeText: "original",
+        submissionKind: payload.submissionKind,
       });
     }
     return views;

@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
@@ -20,8 +20,10 @@ import {
   loadUploadStatus,
   logIn,
   logOut,
+  loadSubmissions,
   respondentStep,
   send,
+  submitOneSubmission,
   serveRespondentNotice,
   startPaymentCheckout,
   signUp,
@@ -36,6 +38,9 @@ import {
   type RespondentNotice,
   type DevInboxEntry,
   type SessionUser,
+  type SubmissionKindName,
+  type SubmissionTierName,
+  type SubmissionsView,
   type UploadStatus,
   type UploadedDocument,
 } from "./api.ts";
@@ -52,6 +57,9 @@ export function describe(entry: Entry): string {
   const details = Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`);
   return details.length > 0 ? `${tag} (${details.join(", ")})` : tag;
 }
+
+const tierLabel = (tier: string): string =>
+  tier === "Tier1Shared" ? "Tier 1, shared record" : tier === "Tier2Confidential" ? "Tier 2, confidential to the neutral" : "Tier 3, private limit";
 
 /** What the page calls the phase: filed, proposal pending or closed, with the spec's own phase beside it. */
 function stage(d: Dispute): string {
@@ -138,6 +146,15 @@ export function App() {
   const [respondentNotices, setRespondentNotices] = useState<readonly RespondentNotice[]>([]);
   const [serveMessage, setServeMessage] = useState<string>();
   const [respondentMessage, setRespondentMessage] = useState<string>();
+  const [scoped, setScoped] = useState<SubmissionsView>();
+  const [subTier, setSubTier] = useState<SubmissionTierName>("Tier1Shared");
+  const [subKind, setSubKind] = useState<SubmissionKindName>("document");
+  const [subTitle, setSubTitle] = useState("");
+  const [subText, setSubText] = useState("");
+  const [subFile, setSubFile] = useState<File>();
+  const [subLimit, setSubLimit] = useState("");
+  const [subPrivilegeSeen, setSubPrivilegeSeen] = useState(false);
+  const [subMessage, setSubMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -184,6 +201,10 @@ export function App() {
       },
       () => undefined,
     );
+    loadSubmissions(first).then(
+      (view) => changes.current === before && setScoped(view),
+      () => undefined,
+    );
   }, []);
 
   // The address names the dispute shown, so that a reload shows it again.
@@ -217,6 +238,7 @@ export function App() {
       setDemoRun(undefined);
       setUploaded([]);
       setDeletionLog([]);
+      setScoped(undefined);
     });
 
   const take = (step: Step) =>
@@ -228,6 +250,13 @@ export function App() {
   const refreshDashboard = async () => {
     setDashboard(await loadDashboard());
     setRulesVersion(await loadRulesVersion());
+    if (id !== undefined) {
+      try {
+        setScoped(await loadSubmissions(id));
+      } catch {
+        setScoped(undefined);
+      }
+    }
     if (id !== undefined) {
       try {
         setRespondentNotices(await loadRespondentNotices(id));
@@ -301,6 +330,37 @@ export function App() {
           : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
       );
       await refreshDashboard();
+      try {
+        setScoped(await loadSubmissions(filed.id));
+      } catch {
+        setScoped(undefined);
+      }
+    });
+
+  const doSubmitSubmission = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const isLimit = subTier === "Tier3PrivateLimit";
+      const view = await submitOneSubmission(id, {
+        tier: subTier,
+        kind: isLimit ? "private-limit" : subKind,
+        title: subTitle.trim() === "" ? undefined : subTitle.trim(),
+        text: isLimit || subFile !== undefined ? undefined : subText,
+        contentBase64: subFile === undefined ? undefined : await fileBase64(subFile),
+        amount: isLimit && subLimit.trim() !== "" ? Number(subLimit) : undefined,
+        privilegeWarningSeen: subPrivilegeSeen,
+      });
+      setScoped(view);
+      setSubText("");
+      setSubTitle("");
+      setSubFile(undefined);
+      setSubLimit("");
+      setSubPrivilegeSeen(false);
+      setSubMessage(
+        isLimit
+          ? "Private limit stored for code alone. You see only that a limit was given; no amount is shown to you here or to the other side."
+          : "Submitted. The other side sees only tier 1 material; your tier 2 submission is shown to you, your own advocate for deal terms, the neutral step and the reviewer only.",
+      );
     });
 
   const doStartPayment = () =>
@@ -884,6 +944,135 @@ export function App() {
                 )}
               </div>
               {respondentMessage !== undefined && <p role="status" data-testid="respondent-result">{respondentMessage}</p>}
+            </section>
+          )}
+          {!dispute.demo && isFiledReal && signedIn?.emailVerified === true && myRole !== undefined && (
+            <section aria-label="Submissions in three tiers" className="flex flex-col gap-2">
+              <h2 className="text-lg font-semibold">Submissions in three tiers</h2>
+              <p>
+                Tier 1 is the shared record both sides see. Tier 2 is confidential to the neutral: you, your own advocate
+                when arguing deal terms, the neutral step and the reviewer see it, and the other side never does. Tier 3 is
+                a private limit only code sees: no model and no person sees the amount, and the only output is the boolean
+                signal whether a proposal falls within both limits. This list is scoped to you as the signed-in party.
+              </p>
+              <p data-testid="submission-privilege-warning">{scoped?.privilegeWarning ?? PRIVILEGE_WARNING_TEXT}</p>
+              <div className="flex flex-wrap items-end gap-3">
+                <label htmlFor="submission-tier">
+                  Tier
+                  <select
+                    id="submission-tier"
+                    className="ml-2 rounded border px-2 py-1"
+                    value={subTier}
+                    onChange={(e) => setSubTier(e.target.value as SubmissionTierName)}
+                  >
+                    <option value="Tier1Shared">Tier 1: shared record</option>
+                    <option value="Tier2Confidential">Tier 2: confidential to the neutral</option>
+                    <option value="Tier3PrivateLimit">Tier 3: private limit</option>
+                  </select>
+                </label>
+                {subTier !== "Tier3PrivateLimit" && (
+                  <>
+                    <label htmlFor="submission-kind">
+                      Type
+                      <select
+                        id="submission-kind"
+                        className="ml-2 rounded border px-2 py-1"
+                        value={subKind}
+                        onChange={(e) => setSubKind(e.target.value as SubmissionKindName)}
+                      >
+                        <option value="document">Document</option>
+                        <option value="argument">Argument</option>
+                      </select>
+                    </label>
+                    <label htmlFor="submission-title">
+                      Title
+                      <input id="submission-title" type="text" className="ml-2 rounded border px-2 py-1" value={subTitle} onChange={(e) => setSubTitle(e.target.value)} />
+                    </label>
+                    <label htmlFor="submission-file">
+                      Document file
+                      <input id="submission-file" type="file" accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.docx" className="ml-2" onChange={(e) => setSubFile(e.target.files?.[0])} />
+                    </label>
+                  </>
+                )}
+              </div>
+              {subTier === "Tier3PrivateLimit" ? (
+                <label htmlFor="submission-limit">
+                  Private limit amount ($, optional)
+                  <input id="submission-limit" type="number" min="0" className="ml-2 rounded border px-2 py-1" value={subLimit} onChange={(e) => setSubLimit(e.target.value)} />
+                </label>
+              ) : (
+                <label htmlFor="submission-text">
+                  Document or argument text
+                  <textarea id="submission-text" rows={4} className="ml-2 block w-full rounded border px-2 py-1" value={subText} onChange={(e) => setSubText(e.target.value)} />
+                </label>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  aria-pressed={subPrivilegeSeen}
+                  className="rounded border px-3 py-1 disabled:opacity-40"
+                  onClick={() => setSubPrivilegeSeen(!subPrivilegeSeen)}
+                >
+                  I have read the privilege warning above
+                </button>
+                <button
+                  type="button"
+                  className="rounded border px-3 py-1 disabled:opacity-40"
+                  disabled={busy || !subPrivilegeSeen || (subTier !== "Tier3PrivateLimit" && subText.trim() === "" && subFile === undefined)}
+                  onClick={() => void doSubmitSubmission()}
+                >
+                  Submit
+                </button>
+              </div>
+              {subMessage !== undefined && <p role="status" data-testid="submission-result">{subMessage}</p>}
+              {scoped !== undefined ? (
+                <>
+                  <div>
+                    <h3 className="font-semibold">Your submissions</h3>
+                    {scoped.submissions.length === 0 ? (
+                      <p>No submissions yet.</p>
+                    ) : (
+                      <ul className="list-disc pl-6" data-testid="submissions-list">
+                        {scoped.submissions.map((item) => (
+                          <li key={`${item.tier}-${item.id}-${item.owner}`}>
+                            {tierLabel(item.tier)} ({item.owner}, {item.kind})
+                            {item.kind === "private-limit" ? `: ${item.given === true ? "limit given" : "no limit given"}` : `: ${item.title ?? ""}${item.text !== undefined && item.text !== "" ? ` — ${item.text}` : ""}`}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="font-semibold">Submission log (scoped to you; no content)</h3>
+                    {scoped.submissionLog.length === 0 ? (
+                      <p>Nothing submitted yet.</p>
+                    ) : (
+                      <ul className="list-disc pl-6" data-testid="submission-log">
+                        {scoped.submissionLog.map((entry) => (
+                          <li key={entry.seq}>
+                            #{entry.seq} {tierLabel(entry.tier)} ({entry.owner}, {entry.kind})
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="font-semibold">Derived outputs visible to both parties</h3>
+                    <ul className="list-disc pl-6" data-testid="permitted-outputs">
+                      {scoped.permittedDerivedOutputs.map((output) => (
+                        <li key={output.id}>{output.label}</li>
+                      ))}
+                    </ul>
+                    {scoped.limitsSignal !== null && (
+                      <p data-testid="limits-signal">
+                        Limits signal: {scoped.limitsSignal === "WithinBothLimits" ? "within both private limits" : "not within both private limits"} (boolean only; no amount is shown).
+                      </p>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p>Sign in as a party to this dispute to see your scoped submissions.</p>
+              )}
             </section>
           )}
           {(dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined && (
