@@ -189,7 +189,7 @@ describe("demo upload switches, storage and deletion", () => {
       owner: doc.owner,
       tier: doc.tier,
       title: doc.title,
-      text: doc.translation ?? doc.extractedText,
+      text: doc.translation === undefined ? doc.extractedText : `${doc.extractedText}\n[AI translation: ${doc.translation}]`,
     }));
     const docs = evidence.map(({ id, owner, tier }) => ({ id, owner, tier }));
     expect(lawAdvocatesAreSymmetric(docs, "Claimant", "Merits")).toBe(true);
