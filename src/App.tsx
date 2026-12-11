@@ -4,10 +4,25 @@
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
 import { enabled, isClosed } from "../gen/dispute.ts";
-import { create, load, loadDemoRun, send, startDemo, stepDemo, type DemoRun } from "./api.ts";
+import {
+  create,
+  load,
+  loadDemoRun,
+  loadDemoUpload,
+  loadUploadStatus,
+  send,
+  startDemo,
+  startUploadDemo,
+  stepDemo,
+  uploadDemoDocuments,
+  type DemoRun,
+  type UploadStatus,
+  type UploadedDocument,
+} from "./api.ts";
 import { citationLabel, failedChecks, presentsAsEstablished, type CitationCheck } from "./citations.ts";
 import { DEMO_CASES, demoCase, type DemoCase } from "./demo.ts";
 import { steps, type Step } from "./lifecycle.ts";
+import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT } from "./uploads.ts";
 
 const idFromHash = () => (/^#([0-9a-f]{64})$/.exec(location.hash)?.[1]);
 
@@ -27,6 +42,15 @@ function stage(d: Dispute): string {
 }
 
 const money = (n: number): string => `$${n.toLocaleString("en-US")}`;
+
+const fileBase64 = async (file: File): Promise<string> => {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+};
 
 /** What the page says while the advocates and the neutral step run, one step at a time. */
 function runLabel(run: DemoRun): string {
@@ -61,15 +85,28 @@ export function App() {
   const [demoRun, setDemoRun] = useState<DemoRun>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [uploadStatus, setUploadStatus] = useState<UploadStatus>();
+  const [uploaded, setUploaded] = useState<readonly UploadedDocument[]>([]);
+  const [deletionLog, setDeletionLog] = useState<readonly unknown[]>([]);
+  const [files, setFiles] = useState<File[]>([]);
+  const [amountText, setAmountText] = useState("25000");
+  const [language, setLanguage] = useState("en");
+  const [uploader, setUploader] = useState<"Claimant" | "Respondent">("Claimant");
+  const [noticeSeen, setNoticeSeen] = useState(false);
+  const [privilegeSeen, setPrivilegeSeen] = useState(false);
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
   const changes = useRef(0);
   const opened = useRef(id);
   useEffect(() => {
+    const before = changes.current;
+    loadUploadStatus().then(
+      (s) => changes.current === before && setUploadStatus(s),
+      () => undefined,
+    );
     const first = opened.current;
     if (first === undefined) return;
-    const before = changes.current;
     load(first).then(
       (d) => changes.current === before && setDispute(d),
       (e: unknown) => changes.current === before && setError(String(e)),
@@ -77,6 +114,15 @@ export function App() {
     loadDemoRun(first).then(
       (r) => changes.current === before && setDemoRun(r),
       (e: unknown) => changes.current === before && setError(String(e)),
+    );
+    loadDemoUpload(first).then(
+      (u) => {
+        if (changes.current !== before) return;
+        setUploaded(u.documents);
+        setDeletionLog(u.deletionLog);
+        setUploadStatus({ uploads: u.uploads, notice: u.notice, privilegeWarning: u.privilegeWarning });
+      },
+      () => undefined,
     );
   }, []);
 
@@ -109,6 +155,8 @@ export function App() {
       setId(made.id);
       setDispute(made.state);
       setDemoRun(undefined);
+      setUploaded([]);
+      setDeletionLog([]);
     });
 
   const take = (step: Step) =>
@@ -155,7 +203,57 @@ export function App() {
       await continueDemo(id, demoRun);
     });
 
+  const uploadOwn = () =>
+    run(async () => {
+      let targetId = id;
+      let targetState = dispute;
+      if (targetId === undefined || targetState === undefined || targetState.phase !== "Draft" || demoRun !== undefined) {
+        const made = await create();
+        targetId = made.id;
+        targetState = made.state;
+        setId(made.id);
+        setDispute(made.state);
+        setDemoRun(undefined);
+      }
+      const documents = [];
+      for (const file of files) documents.push({ title: file.name, contentBase64: await fileBase64(file) });
+      const reply = await uploadDemoDocuments(targetId, uploader, {
+        amount: Number(amountText) || 0,
+        language,
+        noticeAcknowledged: noticeSeen,
+        privilegeWarningSeen: privilegeSeen,
+        documents,
+      });
+      setUploaded(reply.documents);
+      setDeletionLog(reply.deletionLog);
+      setUploadStatus({ uploads: reply.uploads, notice: reply.notice, privilegeWarning: reply.privilegeWarning });
+      const started = await startUploadDemo(targetId);
+      changes.current += 1;
+      setDispute(started.state);
+      await continueDemo(targetId, started.run);
+    });
+
   const shownDemo = demoRun === undefined ? undefined : demoCase(demoRun.demoId);
+  const isUploadRun = demoRun?.demoId === "upload";
+  const shownTitle = shownDemo?.title ?? "Your demo upload (demo)";
+  const shownClaimant = shownDemo?.claimant ?? "You (the uploading party, demo)";
+  const shownRespondent = shownDemo?.respondent ?? "The other side (demo)";
+  const shownEvidence = isUploadRun
+    ? uploaded.map((doc) => ({
+        id: doc.id,
+        owner: doc.owner,
+        tier: doc.tier,
+        title: doc.title,
+        text: doc.translation ?? (doc.extraction === "extracted" ? doc.extractedText : "(text could not be extracted from this scanned or unreadable document)"),
+      }))
+    : (shownDemo?.evidence ?? []);
+  const uploadsOn = uploadStatus?.uploads.uploadsOn ?? false;
+  const uploadSwitchText =
+    uploadStatus === undefined
+      ? "Uploads: checking whether uploads are on\u2026"
+      : uploadsOn
+        ? `Uploads are on for ${uploadStatus.uploads.provider} (data terms confirmed: yes; US-only processing: yes).`
+        : `Uploads are off for ${uploadStatus.uploads.provider} (data terms confirmed: ${uploadStatus.uploads.termsConfirmed ? "yes" : "no"}; US-only processing: ${uploadStatus.uploads.usOnly ? "yes" : "no"}). Uploads are refused and nothing is stored until the operator switches them on.`;
   const shownSteps = dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps;
   const claimantChecks = demoRun?.citationLog.filter((check) => check.source === "claimant") ?? [];
   const respondentChecks = demoRun?.citationLog.filter((check) => check.source === "respondent") ?? [];
@@ -202,6 +300,95 @@ export function App() {
           </div>
         </section>
       )}
+      {(dispute === undefined || dispute.phase === "Draft") && demoRun === undefined && (
+        <section aria-label="Upload your own dispute" className="flex flex-col gap-3">
+          <h2 className="text-lg font-semibold">Upload your own dispute — demo</h2>
+          <p data-testid="upload-switch">{uploadSwitchText}</p>
+          <p data-testid="upload-notice">{NOTICE_TEXT}</p>
+          <p data-testid="privilege-warning">{PRIVILEGE_WARNING_TEXT}</p>
+          <p>
+            PDF and common document uploads are stored encrypted, separately for this demo dispute, and deleted automatically within 7 days.
+            Documents in other languages are accepted: the AI translates them, and the original stays the authoritative text and is shown as
+            such. The run that follows is the same advocate-and-neutral run as a ready-made dispute, stamped demo, not a proposal.
+          </p>
+          <div className="flex flex-wrap items-end gap-3">
+            <label htmlFor="upload-amount">
+              Amount in dispute
+              <input
+                id="upload-amount"
+                type="number"
+                min="0"
+                className="ml-2 rounded border px-2 py-1"
+                value={amountText}
+                onChange={(e) => setAmountText(e.target.value)}
+              />
+            </label>
+            <label htmlFor="upload-language">
+              Document language
+              <select id="upload-language" className="ml-2 rounded border px-2 py-1" value={language} onChange={(e) => setLanguage(e.target.value)}>
+                <option value="en">English</option>
+                <option value="Spanish">Spanish</option>
+                <option value="French">French</option>
+                <option value="German">German</option>
+              </select>
+            </label>
+            <label htmlFor="upload-owner">
+              Uploading as
+              <select
+                id="upload-owner"
+                className="ml-2 rounded border px-2 py-1"
+                value={uploader}
+                onChange={(e) => setUploader(e.target.value === "Respondent" ? "Respondent" : "Claimant")}
+              >
+                <option value="Claimant">Claimant</option>
+                <option value="Respondent">Respondent</option>
+              </select>
+            </label>
+            <label htmlFor="upload-files">
+              Contract and documents
+              <input
+                id="upload-files"
+                type="file"
+                multiple
+                accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.docx"
+                className="ml-2"
+                onChange={(e) => setFiles([...(e.target.files ?? [])])}
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              aria-pressed={noticeSeen}
+              className="rounded border px-3 py-1 disabled:opacity-40"
+              onClick={() => setNoticeSeen(!noticeSeen)}
+            >
+              I have read the notice above
+            </button>
+            <button
+              type="button"
+              aria-pressed={privilegeSeen}
+              className="rounded border px-3 py-1 disabled:opacity-40"
+              onClick={() => setPrivilegeSeen(!privilegeSeen)}
+            >
+              I have read the privilege warning above
+            </button>
+          </div>
+          <button
+            type="button"
+            className="self-start rounded border px-3 py-1 disabled:opacity-40"
+            disabled={busy || !uploadsOn || !noticeSeen || !privilegeSeen || files.length === 0}
+            onClick={() => void uploadOwn()}
+          >
+            Upload and run the demo
+          </button>
+          {files.length > 0 && (
+            <p>
+              Selected: {files.map((file) => file.name).join(", ")}
+            </p>
+          )}
+        </section>
+      )}
       {dispute === undefined ? (
         <p>Create a dispute to see its state and audit log, or run a demo dispute above.</p>
       ) : (
@@ -222,15 +409,17 @@ export function App() {
               </p>
             )}
           </section>
-          {(dispute.demo || demoRun !== undefined) && shownDemo !== undefined && demoRun !== undefined && (
+          {(dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined && (
             <section aria-label="Demo run" className="flex flex-col gap-3">
-              <h2 className="text-lg font-semibold">{shownDemo.title}</h2>
+              <h2 className="text-lg font-semibold">{shownTitle}</h2>
               <p role="status" data-testid="demo-progress">{runLabel(demoRun)}</p>
               <p>
                 Model: {demoRun.config.provider} ({demoRun.config.model}), US-only processing requested (inference_geo: "us"); data terms
-                confirmed: {demoRun.config.termsConfirmed ? "yes" : "no"}. The demo answers are recorded responses; the demo dispute
-                holds no customer data. Legal citations are checked before a step is shown, and unverified ones are flagged, never
-                presented as established law.
+                confirmed: {demoRun.config.termsConfirmed ? "yes" : "no"}.{" "}
+                {isUploadRun
+                  ? "The demo answers are recorded responses over your uploaded documents, which are deleted within 7 days."
+                  : "The demo answers are recorded responses; the demo dispute holds no customer data."}{" "}
+                Legal citations are checked before a step is shown, and unverified ones are flagged, never presented as established law.
               </p>
               {demoRun.stage !== "done" && (
                 <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void resumeDemo()}>
@@ -240,16 +429,33 @@ export function App() {
               <div>
                 <h3 className="font-semibold">Shared record</h3>
                 <ol className="list-decimal pl-6">
-                  {shownDemo.evidence.map((item) => (
+                  {shownEvidence.map((item) => (
                     <li key={item.id}>
                       Evidence {item.id} ({item.title}, submitted by {item.owner}): {item.text}
                     </li>
                   ))}
                 </ol>
               </div>
+              {isUploadRun && uploaded.length > 0 && (
+                <div>
+                  <h3 className="font-semibold">Uploaded documents</h3>
+                  <ul className="list-disc pl-6">
+                    {uploaded.map((doc) => (
+                      <li key={doc.id} data-testid="uploaded-document">
+                        {doc.title} ({doc.language}) — Original (authoritative):{" "}
+                        {doc.extraction === "extracted" ? doc.extractedText : "text could not be extracted from this scanned or unreadable document"}
+                        {doc.translation !== undefined && <span> AI translation (recorded demo translation): {doc.translation}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                  {deletionLog.length > 0 && (
+                    <p data-testid="deletion-log">Deletion log (no document content): {deletionLog.map((entry) => JSON.stringify(entry)).join("; ")}</p>
+                  )}
+                </div>
+              )}
               {demoRun.claimantCase !== undefined && (
                 <article>
-                  <h3 className="font-semibold">The claimant's case ({shownDemo.claimant})</h3>
+                  <h3 className="font-semibold">The claimant's case ({shownClaimant})</h3>
                   <p>{demoRun.claimantCase.text}</p>
                   <p>Cites evidence: {demoRun.claimantCase.evidence.join(", ")}</p>
                   {claimantChecks.length > 0 && (
@@ -262,7 +468,7 @@ export function App() {
               )}
               {demoRun.respondentCase !== undefined && (
                 <article>
-                  <h3 className="font-semibold">The respondent's case ({shownDemo.respondent})</h3>
+                  <h3 className="font-semibold">The respondent's case ({shownRespondent})</h3>
                   <p>{demoRun.respondentCase.text}</p>
                   <p>Cites evidence: {demoRun.respondentCase.evidence.join(", ")}</p>
                   {respondentChecks.length > 0 && (
@@ -288,7 +494,7 @@ export function App() {
                     Evidence citations recorded in the audit log:{" "}
                     {demoRun.neutral.evidence
                       .map((evidenceId) => {
-                        const item = shownDemo.evidence.find((doc) => doc.id === evidenceId);
+                        const item = shownEvidence.find((doc) => doc.id === evidenceId);
                         return item === undefined ? `Evidence ${evidenceId}` : `Evidence ${evidenceId} (${item.title})`;
                       })
                       .join(", ")}
