@@ -1,10 +1,12 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
 import { enabled, isClosed } from "../gen/dispute.ts";
+import { QUOTED, claimantShare, respondentShare } from "../gen/fees.ts";
 import {
+  confirmFakePayment,
   create,
   fileDispute,
   load,
@@ -18,6 +20,7 @@ import {
   logIn,
   logOut,
   send,
+  startPaymentCheckout,
   signUp,
   startDemo,
   startUploadDemo,
@@ -26,6 +29,7 @@ import {
   verifyEmail,
   type DashboardEntry,
   type DemoRun,
+  type PaymentCheckout,
   type DevInboxEntry,
   type SessionUser,
   type UploadStatus,
@@ -125,6 +129,8 @@ export function App() {
   const [contractFile, setContractFile] = useState<File>();
   const [filingNoticeSeen, setFilingNoticeSeen] = useState(false);
   const [filingMessage, setFilingMessage] = useState<string>();
+  const [paymentCheckout, setPaymentCheckout] = useState<PaymentCheckout>();
+  const [paymentMessage, setPaymentMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -277,8 +283,32 @@ export function App() {
       setDispute(filed.state);
       setFilingMessage(
         filingBasis === "clause"
-          ? `Filed under the clause. Fee per party $${filed.fee} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
-          : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party $${filed.fee} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
+          ? `Filed under the clause. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
+          : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
+      );
+      await refreshDashboard();
+    });
+
+  const doStartPayment = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const checkout = await startPaymentCheckout(id);
+      setPaymentCheckout(checkout);
+      setPaymentMessage(
+        `Checkout started for your share: $${checkout.amountCents / 100} (${checkout.currency}). Confirm the test payment at the local fake checkout to record it; no real charge is made anywhere.`,
+      );
+    });
+
+  const doConfirmPayment = () =>
+    run(async () => {
+      if (id === undefined || paymentCheckout === undefined) return;
+      const answer = await confirmFakePayment(id, paymentCheckout.intentId);
+      changes.current += 1;
+      setDispute(answer.state);
+      setPaymentMessage(
+        answer.duplicate
+          ? "That payment was already recorded once; a second payment is refused and nothing more was charged."
+          : "Your share is paid and recorded in the audit log. Nothing runs until every share the rules require is paid.",
       );
       await refreshDashboard();
     });
@@ -377,7 +407,10 @@ export function App() {
       : uploadsOn
         ? `Uploads are on for ${uploadStatus.uploads.provider} (data terms confirmed: yes; US-only processing: yes).`
         : `Uploads are off for ${uploadStatus.uploads.provider} (data terms confirmed: ${uploadStatus.uploads.termsConfirmed ? "yes" : "no"}; US-only processing: ${uploadStatus.uploads.usOnly ? "yes" : "no"}). Uploads are refused and nothing is stored until the operator switches them on.`;
-  const shownSteps = dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps;
+  const isFiledReal = id !== undefined && dashboard.some((entry) => entry.id === id);
+  const shownSteps = (dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps).filter(
+    (step) => step.event.type !== "pay" || !isFiledReal,
+  );
   const claimantChecks = demoRun?.citationLog.filter((check) => check.source === "claimant") ?? [];
   const respondentChecks = demoRun?.citationLog.filter((check) => check.source === "respondent") ?? [];
   const neutralChecks = demoRun?.citationLog.filter((check) => check.source === "neutral") ?? [];
@@ -529,9 +562,10 @@ export function App() {
               <ul className="list-disc pl-6" data-testid="dashboard">
                 {dashboard.map((entry) => (
                   <li key={entry.id}>
-                    {entry.kind} v. {entry.respondentName} — ${entry.amount.toLocaleString("en-US")}, fee per party ${entry.fee}, Platform Rules v
-                    {entry.rulesVersion}, phase {entry.phase}
+                    {entry.kind} v. {entry.respondentName} — ${entry.amount.toLocaleString("en-US")}, fee per party{" "}
+                    {entry.fee === QUOTED ? "quoted" : `$${entry.fee}`}, Platform Rules v{entry.rulesVersion}, phase {entry.phase}
                     {entry.underClause ? `, filed under the clause${entry.clauseReference !== undefined ? ` (${entry.clauseReference})` : ""}` : ", invitation awaiting the respondent's agreement"}
+                    {entry.claimantPaid === true ? ", your share paid" : ""}
                   </li>
                 ))}
               </ul>
@@ -673,7 +707,8 @@ export function App() {
               Stage: <strong data-testid="stage">{stage(dispute)}</strong> (phase <code data-testid="phase">{dispute.phase}</code>)
             </p>
             <p>
-              Fee per party: {dispute.fee}; proposal version: {dispute.current.version}; signatures: {dispute.signatures.join(", ") || "none"}
+              Fee per party: {dispute.fee === QUOTED ? "quoted (over $5M)" : dispute.fee}; proposal version: {dispute.current.version}; signatures:{" "}
+              {dispute.signatures.join(", ") || "none"}
             </p>
             {dispute.demo && (
               <p data-testid="demo-stamp">
@@ -681,6 +716,53 @@ export function App() {
               </p>
             )}
           </section>
+          {!dispute.demo && dispute.phase !== "Draft" && (
+            <section aria-label="Pay the fee" className="flex flex-col gap-2">
+              <h2 className="text-lg font-semibold">Pay your share of the fee</h2>
+              {dispute.fee === QUOTED ? (
+                <p data-testid="fee-quoted">
+                  Fee: quoted, because the amount is over $5M. No payment can be taken on a guessed amount: the operator sets the quoted fee once,
+                  before anyone pays, and payment opens for yours and the other party&apos;s shares only then. Nothing runs on this dispute meanwhile.
+                </p>
+              ) : (
+                <>
+                  <p>
+                    The fee was fixed at filing from the amount, the mode and the allocation, and it never depends on a proposal or the outcome: total $
+                    {2 * dispute.fee} ({dispute.terms.claimantPercent}% claimant / {100 - dispute.terms.claimantPercent}% respondent under the terms in
+                    force) — your share as claimant is ${claimantShare(dispute.fee, dispute.terms.claimantPercent)}, the respondent&apos;s share is $
+                    {respondentShare(dispute.fee, dispute.terms.claimantPercent)}. No AI run starts on this real dispute until the shares the rules
+                    require are paid.
+                  </p>
+                  {dispute.paid.includes("Claimant") ? (
+                    <p data-testid="fee-paid">Your share is paid and recorded in the audit log below.</p>
+                  ) : dispute.phase === "Filed" || dispute.phase === "Served" ? (
+                    isFiledReal && signedIn?.emailVerified === true ? (
+                      <>
+                        {paymentCheckout === undefined ? (
+                          <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStartPayment()}>
+                            Start paying your share (local fake checkout)
+                          </button>
+                        ) : (
+                          <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doConfirmPayment()}>
+                            Confirm the test payment at the fake checkout
+                          </button>
+                        )}
+                        <p className="text-sm">
+                          Local fake only in this build: the checkout above makes no real charge anywhere, and confirming sends a signed webhook that
+                          is verified against your fixed share before the payment is recorded. Live card payments are not wired up yet.
+                        </p>
+                      </>
+                    ) : (
+                      <p>Sign in as the claimant who filed this dispute to pay your share.</p>
+                    )
+                  ) : (
+                    <p>Payment of your share opens when this dispute is filed{dispute.phase === "Invited" ? ", after the respondent agrees to the process" : ""}.</p>
+                  )}
+                  {paymentMessage !== undefined && <p role="status" data-testid="payment-result">{paymentMessage}</p>}
+                </>
+              )}
+            </section>
+          )}
           {(dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined && (
             <section aria-label="Demo run" className="flex flex-col gap-3">
               <h2 className="text-lg font-semibold">{shownTitle}</h2>

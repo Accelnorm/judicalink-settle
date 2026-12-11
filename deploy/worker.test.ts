@@ -451,3 +451,129 @@ test("a verified claimant files a real dispute that appears only on their dashbo
   yield* post("/api/auth/logout", {}, bobCookie);
   expect((yield* callFiling(`${base}/api/dashboard`, { headers: { cookie: bobCookie } })).status).toBe(401);
 }));
+
+// spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "The fee is fixed at filing, so it can't depend on the outcome"; spec/fees.md, "The fee tier is set by the amount in dispute"
+test("the signed-in claimant pays their fixed share through the local fake checkout and signed webhook, once, and no run starts before payment", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type PaymentBody = {
+    id?: string;
+    error?: string;
+    state?: Dispute;
+    accepted?: boolean;
+    duplicate?: boolean;
+    fee?: number;
+    payment?: { intentId?: string; amountCents?: number; currency?: string; party?: string };
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+    disputes?: { id?: string; fee?: number; claimantPaid?: boolean }[];
+  };
+  const callPay = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as PaymentBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callPay(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callPay(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const filingBody = {
+    kind: "Saas",
+    respondentName: "Example Respondent Ltd",
+    respondentEmail: "respondent@example.test",
+    claimantInUs: true,
+    respondentInUs: true,
+    amount: 60000,
+    underClause: true,
+    clauseReference: "Section 9",
+    contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first." },
+    noticeAcknowledged: true,
+  };
+
+  const cookie = yield* signInVerified("payer@example.test");
+  const filed = yield* post("/api/filings", filingBody, cookie);
+  expect(filed.status).toBe(201);
+  expect(filed.body.fee).toBe(500);
+  const id = filed.body.id ?? "";
+
+  expect((yield* post(`/api/disputes/${id}/payments/checkout`, {})).status).toBe(401);
+  const otherCookie = yield* signInVerified("other-payer@example.test");
+  const otherCheckout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, otherCookie);
+  expect(otherCheckout.status).toBe(403);
+  expect(otherCheckout.body.error).toContain("another claimant");
+  const wrongParty = yield* post(`/api/disputes/${id}/payments/checkout`, { party: "Respondent" }, cookie);
+  expect(wrongParty.status).toBe(403);
+  expect(wrongParty.body.error).toContain("only pay your own share");
+
+  const directPay = yield* send(base, id, "Claimant", { type: "pay" });
+  expect(directPay.status).toBe(409);
+  expect(directPay.body.state?.paid).toEqual([]);
+  expect((yield* post(`/api/disputes/${id}/demo-run/start`, { demoId: "saas" }, undefined, { "x-acting-as": "Platform" })).status).toBe(409);
+  expect((yield* send(base, id, "Platform", { type: "startRun" })).status).toBe(409);
+
+  const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+  expect(checkout.status).toBe(200);
+  expect(checkout.body.payment).toMatchObject({ amountCents: 50000, currency: "usd", party: "Claimant" });
+  const intentId = checkout.body.payment?.intentId ?? "";
+  expect(intentId).toBeTruthy();
+
+  const tampered = yield* callPay(`${base}/api/disputes/${id}/payments/webhook`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-payment-signature": "0".repeat(64) },
+    body: JSON.stringify({ id: "evt_tampered", type: "payment.succeeded", intentId, disputeId: id, party: "Claimant", amountCents: 50000, currency: "usd", status: "succeeded" }),
+  });
+  expect(tampered.status).toBe(400);
+  expect(tampered.body.error).toContain("signature");
+  expect((yield* call(`${base}/api/disputes/${id}`)).body.state?.paid).toEqual([]);
+
+  expect((yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: "fake_unknown" }, cookie)).status).toBe(404);
+
+  const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId }, cookie);
+  expect(confirmed.status).toBe(200);
+  expect(confirmed.body.state?.paid).toEqual(["Claimant"]);
+  expect(confirmed.body.state?.log.filter((entry) => entry.tag === "PaidEntry")).toEqual([{ tag: "PaidEntry", party: "Claimant" }]);
+  expect(confirmed.body.state?.fee).toBe(500);
+
+  const duplicate = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId }, cookie);
+  expect(duplicate.status).toBe(200);
+  expect(duplicate.body.duplicate).toBe(true);
+  const kept = yield* call(`${base}/api/disputes/${id}`);
+  expect(kept.body.state?.log.filter((entry) => entry.tag === "PaidEntry")).toHaveLength(1);
+  expect((yield* send(base, id, "Platform", { type: "startRun" })).status).toBe(409);
+
+  const dashboard = yield* callPay(`${base}/api/dashboard`, { headers: { cookie } });
+  expect(dashboard.body.disputes?.find((item) => item.id === id)?.claimantPaid).toBe(true);
+
+  const quotedFiling = yield* post("/api/filings", { ...filingBody, amount: 6000000 }, cookie);
+  expect(quotedFiling.body.fee).toBe(-1);
+  const quotedId = quotedFiling.body.id ?? "";
+  const guessed = yield* post(`/api/disputes/${quotedId}/payments/checkout`, {}, cookie);
+  expect(guessed.status).toBe(409);
+  expect(guessed.body.error).toContain("quoted");
+  expect(guessed.body.error).toContain("guessed amount");
+  expect((yield* post(`/api/disputes/${quotedId}/quote`, { fee: 7500 }, undefined, { "x-acting-as": "Claimant" })).status).toBe(403);
+  const quoted = yield* post(`/api/disputes/${quotedId}/quote`, { fee: 7500 }, undefined, { "x-acting-as": "Operator" });
+  expect(quoted.status).toBe(200);
+  expect(quoted.body.state?.fee).toBe(7500);
+  expect((yield* post(`/api/disputes/${quotedId}/quote`, { fee: 9000 }, undefined, { "x-acting-as": "Operator" })).status).toBe(409);
+  const quotedCheckout = yield* post(`/api/disputes/${quotedId}/payments/checkout`, {}, cookie);
+  expect(quotedCheckout.body.payment).toMatchObject({ amountCents: 750000, currency: "usd", party: "Claimant" });
+  const quotedPaid = yield* post(`/api/disputes/${quotedId}/payments/fake-confirm`, { intentId: quotedCheckout.body.payment?.intentId }, cookie);
+  expect(quotedPaid.status).toBe(200);
+  expect(quotedPaid.body.state?.paid).toEqual(["Claimant"]);
+  expect(quotedPaid.body.state?.fee).toBe(7500);
+}));
