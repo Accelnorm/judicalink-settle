@@ -1,0 +1,24 @@
+// spec/dispute.md, "Story: File a dispute"
+// The shell of one dispute: the machine of spec/dispute.md kept in the KeyValueStore the host provides. The durable
+// object of deploy/worker.ts gives each dispute its own store, so one durable object holds one dispute's state.
+// Every change goes through the generated Machine, so it can only be what the rules allow.
+import { Machine, stored } from "../gen/dispute.effect.vibe"
+import type { Actor } from "../gen/submissions.ts"
+import type { Sender } from "../gen/_machine.ts"
+
+/** The key the dispute is kept under in its own store. */
+export const KEY = "dispute"
+
+/** The dispute's Machine, kept under KEY. */
+export const dispute = stored(KEY)
+
+/** The dispute as it is kept now. */
+export effect function current() {
+  return try (try Machine).get()
+}
+
+/** An event from outside, from `by`: decoded, refused unless the rules allow it, and kept before it returns. */
+export effect function received(input: unknown, by: Sender<Actor>) {
+  const machine = try Machine
+  return try machine.receive(input, by)
+}

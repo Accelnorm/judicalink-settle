@@ -1,0 +1,130 @@
+// The shell of src/dispute.vibe over a store, as the durable object of deploy/worker.ts gives it one: a dispute
+// filed, brought to a pending proposal and closed, its audit log after each step, a refused event, and the dispute
+// read again from its store.
+import { assert, layer } from "@effect/vitest"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import type { Dispute, Entry } from "../gen/dispute.ts"
+import { actingAs } from "../src/acting.auth.vibe"
+import { current, dispute, KEY, received } from "../src/dispute.vibe"
+import { steps } from "../src/lifecycle.ts"
+
+/** A step or a party the test names that the page does not have. */
+error Missing { name: string }
+
+/** The event of the page's step called `label`, sent as its party; the state it led to. */
+effect function take(label: string) {
+  const found = steps.find((step) => step.label === label)
+  if (found === undefined) throw new Missing({ name: label })
+  const by = actingAs(found.by)
+  if (by === undefined) throw new Missing({ name: found.by })
+  return (try received(found.event, by)).state
+}
+
+/** A dispute filed and then closed by a notice of failure, by a dispute machine of its own. */
+effect function filedAndClosed() {
+  provide Layer.fresh(dispute) {
+    try take("File the dispute")
+    return try take("Give written notice of failure")
+  }
+}
+
+/** What paying does to that dispute, by a dispute machine started again from the store. */
+effect function payAfterClosing() {
+  provide Layer.fresh(dispute) {
+    return take("Pay the claimant's share") catch (error) => error._tag
+  }
+}
+
+/** The dispute a durable object started again would read from its store. */
+effect function reopened() {
+  provide Layer.fresh(dispute) { return try current() }
+}
+
+/** Whether `after` is `before` with at most one entry added at its end, the earlier entries unchanged. */
+function appendedAtMostOne(before: readonly Entry[], after: readonly Entry[]): boolean {
+  if (after.length !== before.length && after.length !== before.length + 1) return false
+  return JSON.stringify(after.slice(0, before.length)) === JSON.stringify(before)
+}
+
+const toProposal = [
+  "File the dispute", "Pay the claimant's share", "Record proof of service", "Acknowledge the notice",
+  "Pay the respondent's share", "Join the dispute", "Start a round", "Draft a proposal",
+]
+
+layer(KeyValueStore.layerMemory)((it) => {
+  // spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "A dispute starts as a blank draft"
+  it.effect("File a dispute: a new dispute is a blank draft, and filing records the Rules version and fee", () => effect {
+    provide Layer.fresh(dispute) {
+      const blank = try current()
+      const filed = try take("File the dispute")
+      try Effect.try(() => {
+        assert.strictEqual(blank.phase, "Draft")
+        assert.deepStrictEqual(blank.log, [])
+        assert.strictEqual(filed.phase, "Filed")
+        assert.deepStrictEqual(filed.log, [{ tag: "FiledEntry", rulesVersion: 1, fee: filed.fee }])
+      })
+    }
+  })
+
+  // spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Release and settlement record the close date"
+  it.effect("Filed, proposal pending, closed: every step adds at most one audit entry and changes none", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      const states: Dispute[] = [try current()]
+      for (const label of toProposal) states.push(try take(label))
+      const proposed = states[states.length - 1]
+      states.push(try take("Give written notice of failure"))
+      const closed = states[states.length - 1]
+      try Effect.try(() => {
+        assert.strictEqual(proposed.phase, "Proposed")
+        assert.strictEqual(closed.phase, "Released")
+        assert.strictEqual(closed.closedOn, closed.today)
+        for (let i = 1; i < states.length; i += 1) assert.isTrue(appendedAtMostOne(states[i - 1].log, states[i].log), `step ${i}`)
+        assert.deepStrictEqual(closed.log.map((entry) => entry.tag), [
+          "FiledEntry", "PaidEntry", "ServiceProofEntry", "PaidEntry", "JoinedEntry", "ProposalEntry", "FailureNoticeEntry",
+        ])
+      })
+    }
+  })
+
+  // spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"
+  it.effect("Accept and sign the same version: the dispute settles once both parties sign the delivered proposal", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      for (const label of toProposal) try take(label)
+      try take("Deliver the proposal")
+      const half = try take("Sign as claimant")
+      const settled = try take("Sign as respondent")
+      try Effect.try(() => {
+        assert.strictEqual(half.phase, "Delivered")
+        assert.strictEqual(settled.phase, "Settled")
+        assert.deepStrictEqual(settled.log.slice(-2), [
+          { tag: "SignedEntry", signer: "Claimant", version: 1 },
+          { tag: "SignedEntry", signer: "Respondent", version: 1 },
+        ])
+      })
+    }
+  })
+
+  // spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "The audit log is append-only"
+  it.effect("A closed dispute refuses every further event, and its state and log stay as they were, read again from the store", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    const closed = try filedAndClosed()
+    const refused = try payAfterClosing()
+    const again = try reopened()
+    try Effect.try(() => {
+      assert.strictEqual(refused, "Rejected")
+      assert.deepStrictEqual(again, closed)
+      assert.strictEqual(again.phase, "Released")
+    })
+  })
+
+  // spec/dispute.md, "A dispute starts as a blank draft"
+  it.effect("A dispute starts as a blank draft: only a named party can send an event", () => effect {
+    try Effect.try(() => {
+      assert.isUndefined(actingAs(null))
+      assert.isUndefined(actingAs("Someone"))
+      assert.strictEqual(actingAs("Claimant"), "Claimant")
+    })
+  })
+})

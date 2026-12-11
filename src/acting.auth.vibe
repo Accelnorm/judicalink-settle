@@ -1,0 +1,17 @@
+// spec/dispute.md, "A dispute starts as a blank draft"
+// The one module that says who sent an event to a dispute. There is no sign-in yet: until one exists, the local
+// skeleton takes the acting party from the `x-acting-as` request header, which is what the caller sent, not who the
+// caller is. This is fine for local use and for a demo, and must be replaced by the sign-in's session before a real
+// party uses a deployed copy.
+import { type Sender, authenticated } from "../gen/_machine.ts"
+import type { Actor } from "../gen/submissions.ts"
+import { parseSender } from "../gen/dispute.ts"
+
+/** The header the skeleton reads the acting party from. */
+export const ACTING_AS = "x-acting-as"
+
+/** The sender named by the skeleton's `x-acting-as` header, or undefined for a value that names nobody. */
+export function actingAs(header: string | null): Sender<Actor> | undefined {
+  const by = parseSender(header)
+  return by === undefined ? undefined : authenticated(by)
+}

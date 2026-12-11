@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "strict": true,
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../.cache/tsbuildinfo/deploy.tsbuildinfo",
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "lib": ["es2024"],
+    "types": ["node", "@cloudflare/workers-types"],
+    "rootDirs": ["..", "../.vibe/declarations"]
+  },
+  "include": ["./**/*.ts", "../alchemy.run.ts"],
+  "vibe": { "sidecarDir": "../.vibe/declarations" }
+}

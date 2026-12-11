@@ -1,5 +1,5 @@
 {
-  "mode": "specs-only",
+  "mode": "vibelang",
   "spec": {
     "exclude": [
       "web"
