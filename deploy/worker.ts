@@ -36,6 +36,10 @@
 //                                           step delivers only when the machine's deliver guard allows it
 //   GET  /api/disputes/:id/live-run         the live run so far, for a page that comes back to it
 //   GET  /api/disputes/:id/proposal         the one stored canonical proposal bytes, identical for both parties, once delivered
+//   GET  /api/roster                        the dev roster's public profiles (licence and jurisdiction, no affiliations)
+//   GET|POST /api/disputes/:id/roster[...]  roster selection (src/roster.ts): operator profile checks and platform
+//                                          conflict/assignment steps are localhost dev steps; parties view disclosures
+//                                          (a shown event per party), choose jointly, or strike and finish striking
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -104,6 +108,35 @@ import {
 } from "../src/proposal.ts";
 import { drawSampleOutcome, parseReviewEdit, reviewQueueEntry, reviewStatusOf, shouldDrawSample } from "../src/review.ts";
 import {
+  canAssignAfterStrikes as rosterCanAssignAfterStrikes,
+  canAssignByPlatform as rosterCanAssignByPlatform,
+  canCheckConflicts as rosterCanCheckConflicts,
+  canCheckProfile as rosterCanCheckProfile,
+  canChoose as rosterCanChoose,
+  canDisclose as rosterCanDisclose,
+  canFinishStrikes as rosterCanFinishStrikes,
+  canStrike as rosterCanStrike,
+  initial as rosterInitial,
+  parseState as parseRosterState,
+  step as rosterStep,
+  type Event as RosterEvent,
+  type Selection as RosterSelection,
+} from "../gen/roster.ts";
+import {
+  DEV_ROSTER,
+  checkedAgainstFor,
+  emptyRosterRecord,
+  firstEligibleNeutral,
+  operatorRosterView,
+  partyRosterView,
+  profileById,
+  publicProfile,
+  runConflictCheck,
+  type ConflictLogEntry,
+  type NeutralProfile,
+  type RosterRecord,
+} from "../src/roster.ts";
+import {
   buildAdvocatePrompt,
   buildNeutralPrompt,
   recordedModel,
@@ -119,6 +152,8 @@ const RUN_KEY = "demoRun";
 const LIVE_RUN_KEY = "liveRun";
 const LIVE_PROPOSAL_KEY = "liveProposal";
 const REVIEW_KEY = "reviewRecord";
+const ROSTER_KEY = "rosterSelection";
+const ROSTER_RECORD_KEY = "rosterRecord";
 const REVIEWER_EMAIL_HEADER = "x-reviewer-email";
 
 const headers = {
@@ -184,6 +219,8 @@ interface StoredReview {
   sampleDrawn?: boolean;
   sampled?: boolean;
   assignedReviewerEmail?: string;
+  assignedVia?: string;
+  assignedNeutralId?: number;
   reviewerEmail?: string;
   edited?: boolean;
   outcome?: string;
@@ -215,7 +252,11 @@ interface FiledRecord {
   readonly id: string;
   readonly claimantUserId: string;
   readonly claimantEmail: string;
+  readonly claimantName?: string;
+  readonly claimantCompany?: string;
   readonly respondentName: string;
+  readonly respondentCompany?: string;
+  readonly relatedEntities?: string[];
   readonly respondentEmail?: string;
   readonly kind: string;
   readonly amount: number;
@@ -246,6 +287,14 @@ export class RegistryObject extends DurableObject {
     return kvAdapter(this.ctx.storage.kv);
   }
 
+  private async rosterProfiles(): Promise<NeutralProfile[]> {
+    const store = this.store();
+    const raw = await store.get("rosterProfiles");
+    if (raw !== undefined) return JSON.parse(raw) as NeutralProfile[];
+    await store.put("rosterProfiles", JSON.stringify(DEV_ROSTER));
+    return [...DEV_ROSTER];
+  }
+
   private async rulebook(): Promise<Rulebook> {
     const store = this.store();
     const raw = await store.get(RULEBOOK_KEY);
@@ -273,6 +322,9 @@ export class RegistryObject extends DurableObject {
     if (path === "/rules" && request.method === "GET") {
       const rules = await this.rulebook();
       return json({ version: inForce(rules), versions: rules.versions });
+    }
+    if (path === "/roster-profiles" && request.method === "GET") {
+      return json({ profiles: await this.rosterProfiles() });
     }
     if (path.endsWith("/rules/publish") && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
@@ -442,6 +494,12 @@ const registryRecordNotice = async (env: AppEnv, entry: DevNoticeEntry): Promise
   );
 };
 
+const registryRosterProfiles = async (env: AppEnv): Promise<NeutralProfile[]> => {
+  const answer = await registryOf(env).fetch(new Request("http://registry/roster-profiles"));
+  if (!answer.ok) return [...DEV_ROSTER];
+  return ((await answer.json()) as { profiles?: NeutralProfile[] }).profiles ?? [...DEV_ROSTER];
+};
+
 const registryNoticesFor = async (env: AppEnv, id: string): Promise<DevNoticeEntry[]> => {
   const lookup = new URL("http://registry/notices");
   lookup.searchParams.set("id", id);
@@ -483,7 +541,7 @@ const partyForRecord = (user: SessionUser | undefined, record: FiledRecord | und
 
 type ReviewerGate = { user: SessionUser } | { response: Response };
 
-/** The review queue and its decisions belong to a signed-in, verified local dev reviewer (the role ticket 11 replaces with roster assignment); a party or a stranger is refused. */
+/** The review queue belongs to a signed-in, verified local dev reviewer account; which neutrals a dispute is queued for comes from roster assignment, and only the assigned neutral's account may decide it. A party or a stranger is refused. */
 const reviewerGate = async (request: Request, env: AppEnv): Promise<ReviewerGate> => {
   const user = await sessionUserFor(request, env);
   if (user === undefined) return { response: json({ error: "sign in required" }, 401) };
@@ -534,12 +592,236 @@ export class DisputeObject extends DurableObject<AppEnv> {
   /** Saves a version's review record, keeping earlier versions' records as history beside it. */
   private saveReview(record: StoredReview): void {
     const existing = this.readReview();
+    const assigned = {
+      assignedReviewerEmail: record.assignedReviewerEmail ?? existing?.assignedReviewerEmail,
+      assignedVia: record.assignedVia ?? existing?.assignedVia,
+      assignedNeutralId: record.assignedNeutralId ?? existing?.assignedNeutralId,
+    };
     if (existing !== undefined && existing.version !== record.version) {
       const { past: _past, ...earlier } = existing;
-      this.ctx.storage.kv.put(REVIEW_KEY, JSON.stringify({ ...record, past: [...(existing.past ?? []), earlier, ...(record.past ?? [])] }));
+      this.ctx.storage.kv.put(REVIEW_KEY, JSON.stringify({ ...assigned, ...record, past: [...(existing.past ?? []), earlier, ...(record.past ?? [])] }));
       return;
     }
-    this.ctx.storage.kv.put(REVIEW_KEY, JSON.stringify({ ...record, past: record.past ?? existing?.past ?? [] }));
+    this.ctx.storage.kv.put(REVIEW_KEY, JSON.stringify({ ...assigned, ...record, past: record.past ?? existing?.past ?? [] }));
+  }
+
+  private rosterSelection(): RosterSelection {
+    const raw = this.ctx.storage.kv.get<string>(ROSTER_KEY);
+    if (raw === undefined) return rosterInitial;
+    try {
+      return parseRosterState(JSON.parse(raw) as unknown) ?? rosterInitial;
+    } catch {
+      return rosterInitial;
+    }
+  }
+
+  private saveRosterSelection(selection: RosterSelection): void {
+    this.ctx.storage.kv.put(ROSTER_KEY, JSON.stringify(selection));
+  }
+
+  private rosterRecord(): RosterRecord {
+    const raw = this.ctx.storage.kv.get<string>(ROSTER_RECORD_KEY);
+    return raw === undefined ? emptyRosterRecord : (JSON.parse(raw) as RosterRecord);
+  }
+
+  private saveRosterRecord(record: RosterRecord): void {
+    this.ctx.storage.kv.put(ROSTER_RECORD_KEY, JSON.stringify(record));
+  }
+
+  private rosterHistory(record: RosterRecord, entry: { action: string; by: string; neutral?: number }): RosterRecord {
+    return { ...record, history: [...record.history.slice(-99), entry] };
+  }
+
+  private neutralIdentity(state: Dispute): { neutralName: string | null; neutralEmail: string | null; assignedVia: string | null } {
+    const record = this.readReview();
+    const rosterRecord = this.rosterRecord();
+    if (state.neutral > 0 && rosterRecord.assignedVia === "roster") {
+      const profile = profileById(state.neutral);
+      if (profile !== undefined) return { neutralName: profile.name, neutralEmail: profile.devReviewerEmail, assignedVia: "roster" };
+    }
+    if (record?.assignedVia === "dev-seed") {
+      return { neutralName: null, neutralEmail: record.assignedReviewerEmail ?? null, assignedVia: "dev-seed" };
+    }
+    return { neutralName: null, neutralEmail: null, assignedVia: null };
+  }
+
+  private async syncRosterAssignment(selection: RosterSelection): Promise<{ state: Dispute; assigned: boolean }> {
+    const state = await this.stateNow();
+    if (selection.chosen <= 0 || state.neutral >= 0) return { state, assigned: false };
+    if (!canAssignNeutral(state, "Platform", selection.chosen)) return { state, assigned: false };
+    const platform = actingAs("Platform");
+    if (platform === undefined) return { state, assigned: false };
+    const applied = await this.apply({ type: "assignNeutral", neutral: selection.chosen }, platform);
+    if ("error" in applied) return { state: applied.state, assigned: false };
+    const profile = profileById(selection.chosen);
+    const record = this.readReview();
+    this.saveReview({
+      ...(record !== undefined && record.version === applied.state.current.version ? record : {}),
+      version: applied.state.current.version,
+      assignedReviewerEmail: profile?.devReviewerEmail ?? record?.assignedReviewerEmail,
+      assignedVia: "roster",
+      assignedNeutralId: selection.chosen,
+    });
+    const rosterRecord = this.rosterRecord();
+    this.saveRosterRecord({ ...rosterRecord, assignedVia: "roster" });
+    return { state: applied.state, assigned: true };
+  }
+
+  private async roster(request: Request, action: string | undefined): Promise<Response> {
+    const caller = request.headers.get(ACTING_AS);
+    const by = actingAs(caller);
+    const state = await this.stateNow();
+    const selection = this.rosterSelection();
+    const record = this.rosterRecord();
+    const partyView = (sel: RosterSelection, rec: RosterRecord) =>
+      partyRosterView(sel, rec, (caller === "Claimant" || caller === "Respondent" ? caller : "Claimant") as "Claimant" | "Respondent");
+    if (request.method === "GET" && action === undefined) {
+      if (caller === "Operator") return json({ selection, roster: operatorRosterView(selection, record), state });
+      if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "the roster is viewed by a party of this dispute or the operator" }, 403);
+      return json({ selection, roster: partyView(selection, record), state });
+    }
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    if (state.demo || state.phase === "Draft" || isClosed(state.phase)) {
+      return json({ error: "roster selection runs on a filed dispute that is not closed; nothing was changed", state, selection }, 409);
+    }
+    const text = await request.text();
+    if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+    let body: Record<string, unknown> = {};
+    if (text.trim() !== "") {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return json({ error: "not an object" }, 400);
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return json({ error: "not JSON" }, 400);
+      }
+    }
+    const neutralOf = (): number | undefined =>
+      typeof body.neutral === "number" && Number.isSafeInteger(body.neutral) && profileById(body.neutral) !== undefined
+        ? body.neutral
+        : undefined;
+    const refused = (message: string) =>
+      json({ accepted: false, error: message, state, selection, roster: caller === "Operator" || caller === "Platform" ? operatorRosterView(selection, record) : partyView(selection, record) }, 409);
+    const applied = async (event: RosterEvent, byActor: "Claimant" | "Respondent" | "Platform" | "Operator", history: { action: string; neutral?: number }) => {
+      const next = rosterStep(selection, event, byActor);
+      this.saveRosterSelection(next);
+      let updatedRecord = this.rosterHistory(record, { by: byActor, ...history });
+      if (event.type === "checkConflicts") {
+        const entry: ConflictLogEntry = {
+          neutral: event.neutral,
+          passed: event.passed,
+          checkedAgainst: Array.isArray(body.checkedAgainst)
+            ? (body.checkedAgainst as unknown[]).filter((item): item is string => typeof item === "string").slice(0, 20)
+            : [],
+          matchedAgainst: typeof body.matchedAgainst === "string" ? body.matchedAgainst : null,
+        };
+        updatedRecord = { ...updatedRecord, conflictLog: [...updatedRecord.conflictLog.slice(-49), entry] };
+      }
+      this.saveRosterRecord(updatedRecord);
+      const synced = await this.syncRosterAssignment(next);
+      const viewRecord = this.rosterRecord();
+      const roster =
+        caller === "Operator" || caller === "Platform" ? operatorRosterView(next, viewRecord) : partyView(next, viewRecord);
+      return json({ accepted: true, state: synced.state, selection: next, roster, assigned: synced.assigned });
+    };
+
+    if (action === "check-profile") {
+      if ((by as string | undefined) !== "Operator") return json({ error: "only the operator checks a roster profile here; nothing was changed" }, 403);
+      const neutral = neutralOf();
+      if (neutral === undefined) return json({ error: "no such roster neutral" }, 400);
+      if (!rosterCanCheckProfile(selection, "Operator", neutral)) return refused("The rules do not allow checking this profile now; nothing was changed.");
+      return applied({ type: "checkProfile", neutral }, "Operator", { action: "checkProfile", neutral });
+    }
+    if (action === "conflict-check") {
+      if ((by as string) !== "Platform") return json({ error: "the conflict check is the platform's step; nothing was changed" }, 403);
+      const neutral = neutralOf();
+      if (neutral === undefined) return json({ error: "no such roster neutral" }, 400);
+      if (typeof body.passed !== "boolean") return json({ error: "the conflict check needs its outcome from the platform" }, 400);
+      if (!rosterCanCheckConflicts(selection, "Platform", neutral)) return refused("The rules do not allow a conflict check now; nothing was changed.");
+      return applied({ type: "checkConflicts", neutral, passed: body.passed }, "Platform", { action: "checkConflicts", neutral });
+    }
+    if (action === "disclose-view") {
+      if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "disclosures are viewed by a party of this dispute" }, 403);
+      const neutral = neutralOf();
+      if (neutral === undefined) return json({ error: "no such roster neutral" }, 400);
+      const party = caller as "Claimant" | "Respondent";
+      const shown = { ...(record.shown[String(neutral)] ?? {}), [party]: true };
+      let nextRecord: RosterRecord = { ...record, shown: { ...record.shown, [String(neutral)]: shown } };
+      nextRecord = this.rosterHistory(nextRecord, { action: "disclosureViewed", by: party, neutral });
+      this.saveRosterRecord(nextRecord);
+      let next = selection;
+      if (shown.Claimant === true && shown.Respondent === true && rosterCanDisclose(selection, "Platform", neutral)) {
+        next = rosterStep(selection, { type: "disclose", neutral }, "Platform");
+        this.saveRosterSelection(next);
+        nextRecord = this.rosterHistory(this.rosterRecord(), { action: "disclosuresShownToBoth", by: "Platform", neutral });
+        this.saveRosterRecord(nextRecord);
+      }
+      const profile = profileById(neutral);
+      return json({
+        accepted: true,
+        state,
+        selection: next,
+        roster: partyView(next, this.rosterRecord()),
+        disclosure: { neutral, text: profile?.disclosures ?? null, shownToYou: true, shownToBoth: shown.Claimant === true && shown.Respondent === true },
+      });
+    }
+    if (action === "choose" || action === "strike" || action === "finish-strikes") {
+      if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "choosing and striking are a party's steps" }, 403);
+      const party = caller as "Claimant" | "Respondent";
+      if (action === "finish-strikes") {
+        if (!rosterCanFinishStrikes(selection, party)) return refused("The rules do not allow finishing strikes now; nothing was changed.");
+        return applied({ type: "finishStrikes" }, party, { action: "finishStrikes" });
+      }
+      const neutral = neutralOf();
+      if (neutral === undefined) return json({ error: "no such roster neutral" }, 400);
+      if (action === "strike") {
+        if (!rosterCanStrike(selection, party, neutral)) {
+          return refused(
+            selection.chosen >= 0
+              ? "A neutral is already assigned; strikes cannot change the assignment. Nothing was changed."
+              : "You have already finished striking, or selection is closed; nothing was changed.",
+          );
+        }
+        return applied({ type: "strike", neutral }, party, { action: "strike", neutral });
+      }
+      if (!rosterCanChoose(selection, party, neutral)) {
+        return refused(
+          selection.chosen >= 0
+            ? "A neutral is already assigned; the assignment never changes. Nothing was changed."
+            : selection.struck.includes(neutral)
+              ? "This neutral was struck, so they cannot be chosen. Nothing was changed."
+              : "This neutral is not eligible yet: assignment needs a checked profile, a passed conflict check and disclosures shown to both parties. Nothing was changed.",
+        );
+      }
+      return applied({ type: "choose", neutral }, party, { action: "choose", neutral });
+    }
+    if (action === "assign-after-strikes" || action === "assign-by-platform") {
+      if ((by as string) !== "Platform") return json({ error: "assigning a neutral is the platform's step; nothing was changed" }, 403);
+      const afterStrikes = action === "assign-after-strikes";
+      const neutral = neutralOf() ?? firstEligibleNeutral(selection, DEV_ROSTER, afterStrikes);
+      if (neutral <= 0) {
+        return refused(
+          afterStrikes
+            ? "No eligible neutral remains who was not struck; nothing was assigned."
+            : "No eligible neutral is available to assign yet; nothing was assigned.",
+        );
+      }
+      if (afterStrikes) {
+        if (!rosterCanAssignAfterStrikes(selection, "Platform", neutral)) {
+          return refused(
+            "Assignment after strikes needs both parties to have finished striking, an eligible neutral, and one neither party struck; nothing was assigned.",
+          );
+        }
+        return applied({ type: "assignAfterStrikes", neutral }, "Platform", { action: "assignAfterStrikes", neutral });
+      }
+      if (!rosterCanAssignByPlatform(selection, "Platform", neutral)) {
+        return refused(
+          "Platform assignment needs an eligible neutral and no strikes begun; nothing was assigned.",
+        );
+      }
+      return applied({ type: "assignByPlatform", neutral }, "Platform", { action: "assignByPlatform", neutral });
+    }
+    return json({ error: "no such roster action" }, 404);
   }
 
   /** The party-visible review status and label: status only, never queue internals or the sample draw. */
@@ -1275,7 +1557,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const run = this.readLiveRun();
     const record = this.readReview();
     return json({
-      entry: reviewQueueEntry({ disputeId: this.ctx.id.toString(), state, stage: run?.stage, sampleDrawn: record?.sampleDrawn === true }) ?? null,
+      entry:
+        reviewQueueEntry({
+          disputeId: this.ctx.id.toString(),
+          state,
+          stage: run?.stage,
+          sampleDrawn: record?.sampleDrawn === true,
+          ...this.neutralIdentity(state),
+        }) ?? null,
     });
   }
 
@@ -1283,7 +1572,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const state = await this.stateNow();
     const run = this.readLiveRun();
     const record = this.readReview();
-    const entry = reviewQueueEntry({ disputeId: this.ctx.id.toString(), state, stage: run?.stage, sampleDrawn: record?.sampleDrawn === true }) ?? null;
+    const entry =
+      reviewQueueEntry({
+        disputeId: this.ctx.id.toString(),
+        state,
+        stage: run?.stage,
+        sampleDrawn: record?.sampleDrawn === true,
+        ...this.neutralIdentity(state),
+      }) ?? null;
     return json({
       entry,
       state,
@@ -1296,7 +1592,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
       sampleDrawn: record?.sampleDrawn === true,
       sampled: state.sampled,
       assignedReviewerEmail: record?.assignedReviewerEmail ?? null,
+      assignedNeutralName: this.neutralIdentity(state).neutralName,
+      assignedVia: this.neutralIdentity(state).assignedVia,
     });
+  }
+
+  private assignedMismatch(reviewerEmail: string): boolean {
+    const assigned = this.readReview()?.assignedReviewerEmail;
+    return assigned !== undefined && assigned !== "" && reviewerEmail !== "" && assigned !== reviewerEmail;
   }
 
   private reviewAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200, extra: Record<string, unknown> = {}): Response {
@@ -1326,7 +1629,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         return this.reviewAnswer(state, run, 409, {
           error:
             state.neutral >= 0
-              ? "A neutral is already assigned to this dispute; the local dev assignment step (the seam ticket 11 replaces) assigns only an unassigned dispute."
+              ? "A neutral is already assigned to this dispute; this labelled local dev-seed step (kept only for local tests while roster assignment is the real path) assigns only an unassigned dispute."
               : "The rules do not allow assigning a neutral now; nothing was changed.",
         });
       }
@@ -1337,7 +1640,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
         ...(record !== undefined && record.version === applied.state.current.version ? record : {}),
         version: applied.state.current.version,
         assignedReviewerEmail: reviewerEmail !== "" ? reviewerEmail : record?.assignedReviewerEmail,
+        assignedVia: "dev-seed",
+        assignedNeutralId: 1,
       });
+      const rosterRecord = this.rosterRecord();
+      this.saveRosterRecord({ ...rosterRecord, assignedVia: "dev-seed" });
       return this.reviewAnswer(applied.state, run);
     }
 
@@ -1367,6 +1674,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
     if (action === "send-back") {
       if (run?.stage === "held-for-reviewer") {
+        if (state.neutral >= 0 && this.assignedMismatch(reviewerEmail)) {
+          return this.reviewAnswer(state, run, 403, {
+            error: "Only the assigned neutral's reviewer account may send this held proposal back; nothing was changed.",
+          });
+        }
         const record = this.readReview();
         this.saveReview({
           ...(record !== undefined && record.version === state.current.version ? record : {}),
@@ -1382,8 +1694,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
         return this.reviewAnswer(state, run, 409, {
           error:
             state.neutral < 0
-              ? "No neutral is assigned yet: assign the local dev neutral first, then send the proposal back. Nothing was changed and nothing was delivered."
+              ? "No neutral is assigned yet: assign a neutral first (roster selection, or the labelled local dev-seed step), then send the proposal back. Nothing was changed and nothing was delivered."
               : "The rules do not allow sending this proposal back now; nothing was changed.",
+        });
+      }
+      if (this.assignedMismatch(reviewerEmail)) {
+        return this.reviewAnswer(state, run, 403, {
+          error: "Only the assigned neutral's reviewer account may send this proposal back; nothing was changed and nothing was delivered.",
         });
       }
       const applied = await this.apply({ type: "sendBack" }, neutralSender);
@@ -1428,7 +1745,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
         });
       }
       if (state.neutral < 0) {
-        return this.reviewAnswer(state, run, 409, { error: "No neutral is assigned yet: assign the local dev neutral first, then decide. Nothing was changed and nothing was delivered." });
+        return this.reviewAnswer(state, run, 409, { error: "No neutral is assigned yet: assign a neutral first (roster selection, or the labelled local dev-seed step), then decide. Nothing was changed and nothing was delivered." });
+      }
+      if (this.assignedMismatch(reviewerEmail)) {
+        return this.reviewAnswer(state, run, 403, {
+          error: "Only the assigned neutral's reviewer account may decide this held proposal; nothing was changed and nothing was delivered.",
+        });
       }
       const decidedReasoning = edit.reasoning ?? merits.reasoning;
       const check = leakCheck([decidedReasoning, edit.dealTerms], confidentialTexts, sharedRecordTexts, [decidedReasoning]);
@@ -1505,10 +1827,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return this.reviewAnswer(state, run, 409, {
         error:
           state.neutral < 0
-            ? "No neutral is assigned yet: assign the local dev neutral first, then approve. Nothing was changed and nothing was delivered."
+            ? "No neutral is assigned yet: assign a neutral first (roster selection, or the labelled local dev-seed step), then approve. Nothing was changed and nothing was delivered."
             : state.approved
               ? "This proposal was already approved by a reviewer; it is delivered by the run's delivery step. Nothing was changed."
               : "The rules do not allow approving this proposal now; nothing was changed and nothing was delivered.",
+      });
+    }
+    if (this.assignedMismatch(reviewerEmail)) {
+      return this.reviewAnswer(state, run, 403, {
+        error: "Only the assigned neutral's reviewer account may approve this proposal; nothing was changed and nothing was delivered.",
       });
     }
     const stored = this.readLiveProposal();
@@ -1618,6 +1945,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (demo !== null) return this.demoRun(request, demo[1]);
     const liveRun = /^\/api\/disputes\/[^/]+\/live-run(?:\/(start|step))?$/.exec(new URL(request.url).pathname);
     if (liveRun !== null) return this.liveRun(request, liveRun[1]);
+    const rosterRoute = /^\/api\/disputes\/[^/]+\/roster(?:\/(check-profile|conflict-check|disclose-view|choose|strike|finish-strikes|assign-after-strikes|assign-by-platform))?$/.exec(
+      new URL(request.url).pathname,
+    );
+    if (rosterRoute !== null) return this.roster(request, rosterRoute[1]);
     const reviewStateRoute = /^\/api\/disputes\/[^/]+\/review-state$/.exec(new URL(request.url).pathname);
     if (reviewStateRoute !== null) return request.method === "GET" ? this.queueState() : json({ error: "method not allowed" }, 405);
     const reviewDetailRoute = /^\/api\/disputes\/[^/]+\/review$/.exec(new URL(request.url).pathname);
@@ -1703,6 +2034,11 @@ export default {
       if (!localOnly) return json({ error: "the dev inbox is local only, on this machine; no email is sent anywhere" }, 403);
       return registryOf(env).fetch(request);
     }
+    if (url.pathname === "/api/roster") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const profiles = await registryRosterProfiles(env);
+      return json({ roster: profiles.map(publicProfile) });
+    }
     if (url.pathname === "/api/rules") {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
       return registryOf(env).fetch(new Request("http://registry/rules"));
@@ -1781,7 +2117,11 @@ export default {
         id,
         claimantUserId: user.id,
         claimantEmail: user.email,
+        claimantName: accepted.claimantName,
+        claimantCompany: accepted.claimantCompany,
         respondentName: accepted.respondentName,
+        respondentCompany: accepted.respondentCompany,
+        relatedEntities: accepted.relatedEntities,
         respondentEmail: accepted.respondentEmail,
         kind: accepted.filing.kind,
         amount: accepted.filing.amount,
@@ -2217,6 +2557,109 @@ export default {
       }
       return answer;
     }
+    const rosterMatch = /^\/api\/disputes\/([^/]+)\/roster(?:\/(check-profile|conflict-check|disclose-view|choose|strike|finish-strikes|assign-after-strikes|assign-by-platform))?$/.exec(url.pathname);
+    if (rosterMatch) {
+      const id = rosterMatch[1] ?? "";
+      const action = rosterMatch[2];
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; roster selection is for a filed dispute's parties" }, 404);
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const syncFrom = async (answer: Response): Promise<Response> => {
+        if (answer.ok) {
+          try {
+            const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+            if (state !== undefined) await syncRegistryState(env, id, state);
+          } catch {
+            // The dashboard index sync is best-effort beside the dispute's own answer.
+          }
+        }
+        return answer;
+      };
+      const operatorActions = action === "check-profile";
+      const platformActions = action === "conflict-check" || action === "assign-after-strikes" || action === "assign-by-platform";
+      if (operatorActions || platformActions) {
+        if (!localOnly) {
+          return json(
+            {
+              error: operatorActions
+                ? "checking a roster profile is a local operator-dev step in this emulator; production admin authentication is blocked on the owner"
+                : "platform roster steps are local dev steps in this emulator; production platform automation is blocked on the owner",
+            },
+            403,
+          );
+        }
+        if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+        const wanted = operatorActions ? "Operator" : "Platform";
+        if (request.headers.get(ACTING_AS) !== wanted) {
+          return json(
+            { error: operatorActions ? "only the operator checks a roster profile here; nothing was changed" : "only the platform runs this roster step here; nothing was changed" },
+            403,
+          );
+        }
+        const text = await request.text();
+        if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+        let body: Record<string, unknown> = {};
+        if (text.trim() !== "") {
+          try {
+            body = (JSON.parse(text) as Record<string, unknown>) ?? {};
+          } catch {
+            return json({ error: "not JSON" }, 400);
+          }
+        }
+        if (action === "conflict-check") {
+          const neutral = typeof body.neutral === "number" ? body.neutral : -1;
+          const profiles = await registryRosterProfiles(env);
+          const profile = profiles.find((item) => item.id === neutral);
+          if (profile === undefined) return json({ error: "no such roster neutral" }, 400);
+          const checkedAgainst = checkedAgainstFor(record);
+          const outcome = runConflictCheck(profile, checkedAgainst);
+          const answer = await stub.fetch(
+            new Request(`http://dispute/api/disputes/${id}/roster/conflict-check`, {
+              method: "POST",
+              headers: { "content-type": "application/json", [ACTING_AS]: "Platform" },
+              body: JSON.stringify({ neutral, passed: outcome.passed, checkedAgainst: outcome.checkedAgainst, matchedAgainst: outcome.matchedAgainst }),
+            }),
+          );
+          return syncFrom(answer);
+        }
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/roster/${action}`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: wanted },
+            body: JSON.stringify(body),
+          }),
+        );
+        return syncFrom(answer);
+      }
+      if (action === undefined) {
+        if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+        if (localOnly && request.headers.get(ACTING_AS) === "Operator") {
+          return stub.fetch(new Request(`http://dispute/api/disputes/${id}/roster`, { headers: { [ACTING_AS]: "Operator" } }));
+        }
+        const gate = partyForRecord(await sessionUserFor(request, env), record);
+        if ("response" in gate) return gate.response;
+        return stub.fetch(new Request(`http://dispute/api/disputes/${id}/roster`, { headers: { [ACTING_AS]: gate.party } }));
+      }
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      const text = await request.text();
+      if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/roster/${action}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          body: text,
+        }),
+      );
+      return syncFrom(answer);
+    }
     const reviewMatch = /^\/api\/disputes\/([^/]+)\/review(?:\/(assign|approve|send-back|flag|ask-off))?$/.exec(url.pathname);
     if (reviewMatch) {
       const id = reviewMatch[1] ?? "";
@@ -2343,11 +2786,11 @@ export default {
           recordService:
             "proof of service for a filed dispute is recorded only by the local dev serve route, after the notice itself; a direct recordService event records nothing and starts no deadline",
           approve:
-            "a filed dispute's proposal is approved only by the signed-in dev reviewer through the review route, after a neutral is assigned; a direct approve event records nothing and delivers nothing",
+            "a filed dispute's proposal is approved only by the assigned neutral's signed-in reviewer account through the review route, after a neutral is assigned (roster selection, or the labelled local dev-seed step); a direct approve event records nothing and delivers nothing",
           sendBack:
-            "a filed dispute's proposal is sent back only by the signed-in dev reviewer through the review route; a direct sendBack event records nothing",
+            "a filed dispute's proposal is sent back only by the assigned neutral's signed-in reviewer account through the review route; a direct sendBack event records nothing",
           assignNeutral:
-            "the neutral for a filed dispute is assigned only through the reviewer's local dev assignment step (the seam ticket 11 replaces); a direct assignNeutral event records nothing",
+            "the neutral for a filed dispute is assigned only through roster selection (ticket 11), or the labelled local dev-seed step on the review route; a direct assignNeutral event records nothing",
           sample:
             "the random sample for a filed dispute is drawn server-side at draft time and recorded; a direct sample event records nothing and no party can set it",
           flag:

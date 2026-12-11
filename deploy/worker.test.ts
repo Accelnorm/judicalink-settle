@@ -1873,3 +1873,246 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
   expect(heldBytes).toContain("Edited held deal terms: payable in two monthly instalments.");
   expect(heldBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
 }));
+
+// spec/roster.md, "Story: Choose the neutral for a dispute"; spec/roster.md, "A neutral is eligible after a profile check, a passed conflict check and disclosures shown to both parties"; spec/roster.md, "A neutral is assigned only after a passed conflict check and disclosures shown to both parties"; spec/roster.md, "Joint choice, strikes and platform assignment each end with exactly one assigned neutral"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"
+test("the roster: fictional neutrals pass profile, conflict and disclosure gates, then joint choice, strikes and platform assignment each assign exactly one", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type NeutralView = { id?: number; name?: string; conflict?: string; eligible?: boolean; disclosureText?: string | null; disclosuresShownToBoth?: boolean };
+  type RosterBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    run?: { stage?: string } | null;
+    queue?: { disputeId?: string; neutral?: number; neutralName?: string | null; neutralEmail?: string | null; assignedVia?: string | null }[];
+    selection?: { profileChecked?: number[]; conflictCleared?: number[]; disclosed?: number[]; chosen?: number; how?: string; struck?: number[]; strikesDone?: string[] };
+    roster?: {
+      neutrals?: NeutralView[];
+      assigned?: { id?: number; name?: string; how?: string } | null;
+      conflictLog?: { neutral?: number; passed?: boolean; checkedAgainst?: string[]; matchedAgainst?: string | null }[];
+      profiles?: { id?: number; licence?: string; jurisdiction?: string; profileChecked?: boolean }[];
+    };
+    disclosure?: { neutral?: number; text?: string | null; shownToBoth?: boolean };
+    proposalBytes?: string | null;
+    inbox?: { email?: string; token?: string }[];
+    payment?: { intentId?: string };
+  };
+  const callL = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      return { status: response.status, raw, body: JSON.parse(raw) as RosterBody };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, headers: Record<string, string> = {}) =>
+    callL(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers, ...(cookie !== undefined ? { cookie } : {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callL(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const session = yield* Effect.promise(async () => {
+        const response = await fetch(`${base}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        return cookieOf(response.headers).split(";")[0] ?? "";
+      });
+      return session;
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const fileAndJoin = (prefix: string, amount: number, extra: Record<string, unknown> = {}) =>
+    Effect.gen(function* () {
+      const claimantCookie = yield* signInVerified(`${prefix}-claimant@example.test`);
+      const respondentCookie = yield* signInVerified(`${prefix}-respondent@example.test`);
+      const filed = yield* post(
+        "/api/filings",
+        {
+          kind: "Saas",
+          respondentName: "Example Respondent Ltd",
+          respondentEmail: `${prefix}-respondent@example.test`,
+          claimantInUs: true,
+          respondentInUs: true,
+          amount,
+          underClause: true,
+          clauseReference: "Section 9",
+          contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+          noticeAcknowledged: true,
+          ...extra,
+        },
+        claimantCookie,
+      );
+      expect(filed.status).toBe(201);
+      const id = filed.body.id ?? "";
+      yield* payShare(id, claimantCookie);
+      expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+      yield* payShare(id, respondentCookie);
+      expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).status).toBe(200);
+      return { id, claimantCookie, respondentCookie };
+    });
+  const getRoster = (id: string, cookie: string) => callL(`${base}/api/disputes/${id}/roster`, { headers: { cookie } });
+  const getRosterOperator = (id: string) =>
+    callL(`${base}/api/disputes/${id}/roster`, { headers: { "x-acting-as": "Operator" } });
+  const partyRoster = (id: string, action: string, bodyValue: unknown, cookie: string) => post(`/api/disputes/${id}/roster/${action}`, bodyValue, cookie);
+  const operatorRoster = (id: string, action: string, bodyValue: unknown) => post(`/api/disputes/${id}/roster/${action}`, bodyValue, undefined, { "x-acting-as": "Operator" });
+  const platformRoster = (id: string, action: string, bodyValue: unknown) => post(`/api/disputes/${id}/roster/${action}`, bodyValue, undefined, { "x-acting-as": "Platform" });
+  const viewForBoth = (id: string, neutral: number, claimantCookie: string, respondentCookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* partyRoster(id, "disclose-view", { neutral }, claimantCookie)).status).toBe(200);
+      return yield* partyRoster(id, "disclose-view", { neutral }, respondentCookie);
+    });
+  const strangerCookie = yield* signInVerified("t11-stranger@example.test");
+
+  // joint choice, with the disclosure gate first and the assignment feeding the review queue identity
+  const joint = yield* fileAndJoin("t11a", 60000, { claimantName: "Alpha Widgets", relatedEntities: ["Alpha Widgets Europe"] });
+  expect((yield* getRoster(joint.id, strangerCookie)).status).toBe(403);
+  const jointView = yield* getRoster(joint.id, joint.claimantCookie);
+  expect(jointView.status).toBe(200);
+  expect(jointView.body.roster?.neutrals?.[0]?.name).toContain("Mara Ellison");
+  expect(jointView.body.roster?.neutrals?.[0]?.conflict).toBe("not-checked");
+  expect(jointView.body.roster?.neutrals?.[0]?.disclosureText).toBeNull();
+  expect(jointView.raw).not.toContain("Ellison Vane");
+  expect(jointView.raw).not.toContain("checkedAgainst");
+  expect((yield* post(`/api/disputes/${joint.id}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Claimant" })).status).toBe(403);
+  const profiled = yield* operatorRoster(joint.id, "check-profile", { neutral: 1 });
+  expect(profiled.status).toBe(200);
+  expect(profiled.body.selection?.profileChecked).toEqual([1]);
+  expect(profiled.body.roster?.profiles?.[0]?.licence).toContain("Fictional dev licence");
+  expect(profiled.body.roster?.profiles?.[0]?.jurisdiction).toContain("dev roster only");
+  const conflicted = yield* platformRoster(joint.id, "conflict-check", { neutral: 1 });
+  expect(conflicted.status).toBe(200);
+  expect(conflicted.body.selection?.conflictCleared).toEqual([1]);
+  const jointOperator = yield* getRosterOperator(joint.id);
+  expect(jointOperator.body.roster?.conflictLog).toContainEqual({
+    neutral: 1,
+    passed: true,
+    checkedAgainst: expect.arrayContaining(["Alpha Widgets", "Example Respondent Ltd", "Alpha Widgets Europe"]),
+    matchedAgainst: null,
+  });
+  expect((yield* partyRoster(joint.id, "choose", { neutral: 1 }, joint.claimantCookie)).status).toBe(409);
+  const claimantViewed = yield* partyRoster(joint.id, "disclose-view", { neutral: 1 }, joint.claimantCookie);
+  expect(claimantViewed.status).toBe(200);
+  expect(claimantViewed.body.disclosure?.text).toContain("Mara Ellison");
+  expect(claimantViewed.body.selection?.disclosed).toEqual([]);
+  expect((yield* partyRoster(joint.id, "choose", { neutral: 1 }, joint.respondentCookie)).status).toBe(409);
+  expect((yield* platformRoster(joint.id, "assign-by-platform", { neutral: 1 })).status).toBe(409);
+  const bothViewed = yield* partyRoster(joint.id, "disclose-view", { neutral: 1 }, joint.respondentCookie);
+  expect(bothViewed.body.selection?.disclosed).toEqual([1]);
+  const claimantChose = yield* partyRoster(joint.id, "choose", { neutral: 1 }, joint.claimantCookie);
+  expect(claimantChose.status).toBe(200);
+  expect(claimantChose.body.selection?.chosen).toBe(-1);
+  expect(claimantChose.body.state?.neutral).toBe(-1);
+  const jointly = yield* partyRoster(joint.id, "choose", { neutral: 1 }, joint.respondentCookie);
+  expect(jointly.status).toBe(200);
+  expect(jointly.body.selection?.chosen).toBe(1);
+  expect(jointly.body.selection?.how).toBe("Jointly");
+  expect(jointly.body.state?.neutral).toBe(1);
+  expect(jointly.body.roster?.assigned?.id).toBe(1);
+  expect((yield* partyRoster(joint.id, "choose", { neutral: 2 }, joint.claimantCookie)).status).toBe(409);
+
+  expect((yield* post(`/api/disputes/${joint.id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Agreement", text: "Shared agreement text for the roster test.", privilegeWarningSeen: true }, joint.claimantCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${joint.id}/submissions`, { tier: "Tier1Shared", kind: "argument", text: "Shared respondent argument for the roster test.", privilegeWarningSeen: true }, joint.respondentCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${joint.id}/submissions`, { tier: "Tier2Confidential", kind: "argument", text: "Cash tight.", privilegeWarningSeen: true }, joint.claimantCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${joint.id}/submissions`, { tier: "Tier2Confidential", kind: "argument", text: "Terms flexible.", privilegeWarningSeen: true }, joint.respondentCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${joint.id}/live-run/start`, {}, joint.claimantCookie)).status).toBe(200);
+  yield* post(`/api/disputes/${joint.id}/live-run/step`, {}, joint.claimantCookie);
+  yield* post(`/api/disputes/${joint.id}/live-run/step`, {}, joint.claimantCookie);
+  yield* post(`/api/disputes/${joint.id}/live-run/step`, {}, joint.claimantCookie);
+  yield* post(`/api/disputes/${joint.id}/live-run/step`, {}, joint.claimantCookie);
+  const jointAwaiting = yield* post(`/api/disputes/${joint.id}/live-run/step`, {}, joint.claimantCookie);
+  expect(jointAwaiting.body.run?.stage).toBe("awaiting-review");
+  const neutral1Email = "mara.ellison@dev-neutral.local";
+  const neutral1Cookie = yield* signInVerified(neutral1Email);
+  expect((yield* post("/api/dev-reviewer", { email: neutral1Email })).status).toBe(200);
+  const otherReviewerCookie = yield* signInVerified("jonas.reid@dev-neutral.local");
+  expect((yield* post("/api/dev-reviewer", { email: "jonas.reid@dev-neutral.local" })).status).toBe(200);
+  const queue = yield* callL(`${base}/api/review-queue`, { headers: { cookie: neutral1Cookie } });
+  expect(queue.status).toBe(200);
+  const queueEntry = queue.body.queue?.find((entry) => entry.disputeId === joint.id);
+  expect(queueEntry?.neutral).toBe(1);
+  expect(queueEntry?.neutralName).toContain("Mara Ellison");
+  expect(queueEntry?.neutralEmail).toBe(neutral1Email);
+  expect(queueEntry?.assignedVia).toBe("roster");
+  expect((yield* post(`/api/disputes/${joint.id}/review/approve`, {}, otherReviewerCookie)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${joint.id}/review/approve`, {}, neutral1Cookie)).status).toBe(200);
+  const jointDelivered = yield* post(`/api/disputes/${joint.id}/live-run/step`, {}, joint.claimantCookie);
+  expect(jointDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
+  const jointProposal = yield* callL(`${base}/api/disputes/${joint.id}/proposal`, { headers: { cookie: joint.respondentCookie } });
+  expect(jointProposal.body.proposalBytes).toContain(`"reviewLabel":"Reviewed by ${neutral1Email}"`);
+
+  // strikes: a related-entity conflict fails one neutral; one party finishing assigns nobody
+  const strikes = yield* fileAndJoin("t11b", 20000, { claimantCompany: "Beta Claimant Co", respondentCompany: "Northgate Components Inc" });
+  for (const neutral of [1, 2, 3]) {
+    expect((yield* operatorRoster(strikes.id, "check-profile", { neutral })).status).toBe(200);
+    expect((yield* platformRoster(strikes.id, "conflict-check", { neutral })).status).toBe(200);
+  }
+  const strikesOperator = yield* getRosterOperator(strikes.id);
+  expect(strikesOperator.body.roster?.conflictLog).toContainEqual({
+    neutral: 2,
+    passed: false,
+    checkedAgainst: expect.arrayContaining(["Beta Claimant Co", "Example Respondent Ltd", "Northgate Components Inc"]),
+    matchedAgainst: "Northgate Components Inc",
+  });
+  yield* viewForBoth(strikes.id, 1, strikes.claimantCookie, strikes.respondentCookie);
+  yield* viewForBoth(strikes.id, 3, strikes.claimantCookie, strikes.respondentCookie);
+  expect((yield* partyRoster(strikes.id, "strike", { neutral: 2 }, strikes.claimantCookie)).status).toBe(200);
+  expect((yield* partyRoster(strikes.id, "finish-strikes", {}, strikes.claimantCookie)).status).toBe(200);
+  expect((yield* platformRoster(strikes.id, "assign-after-strikes", { neutral: 1 })).status).toBe(409);
+  expect((yield* platformRoster(strikes.id, "assign-by-platform", { neutral: 1 })).status).toBe(409);
+  expect((yield* partyRoster(strikes.id, "strike", { neutral: 3 }, strikes.respondentCookie)).status).toBe(200);
+  expect((yield* partyRoster(strikes.id, "finish-strikes", {}, strikes.respondentCookie)).status).toBe(200);
+  expect((yield* platformRoster(strikes.id, "assign-after-strikes", { neutral: 2 })).status).toBe(409);
+  expect((yield* platformRoster(strikes.id, "assign-after-strikes", { neutral: 3 })).status).toBe(409);
+  const afterStrikes = yield* platformRoster(strikes.id, "assign-after-strikes", {});
+  expect(afterStrikes.status).toBe(200);
+  expect(afterStrikes.body.selection?.chosen).toBe(1);
+  expect(afterStrikes.body.selection?.how).toBe("AfterStrikes");
+  expect(afterStrikes.body.state?.neutral).toBe(1);
+  expect((yield* platformRoster(strikes.id, "assign-after-strikes", { neutral: 1 })).status).toBe(409);
+
+  // platform assignment: every gate refuses first, then the first eligible neutral is assigned
+  const platform = yield* fileAndJoin("t11c", 20000, { respondentName: "Silverlake Freight LLC" });
+  expect((yield* operatorRoster(platform.id, "check-profile", { neutral: 1 })).status).toBe(200);
+  expect((yield* platformRoster(platform.id, "conflict-check", { neutral: 1 })).status).toBe(200);
+  expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 1 })).status).toBe(409);
+  yield* partyRoster(platform.id, "disclose-view", { neutral: 1 }, platform.claimantCookie);
+  expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 1 })).status).toBe(409);
+  yield* partyRoster(platform.id, "disclose-view", { neutral: 1 }, platform.respondentCookie);
+  expect((yield* platformRoster(platform.id, "conflict-check", { neutral: 2 })).status).toBe(200);
+  expect((yield* platformRoster(platform.id, "conflict-check", { neutral: 3 })).status).toBe(200);
+  const platformOperator = yield* getRosterOperator(platform.id);
+  expect(platformOperator.body.roster?.conflictLog).toContainEqual(
+    expect.objectContaining({ neutral: 3, passed: false, matchedAgainst: "Silverlake Freight LLC" }),
+  );
+  yield* viewForBoth(platform.id, 2, platform.claimantCookie, platform.respondentCookie);
+  const failedViewed = yield* viewForBoth(platform.id, 3, platform.claimantCookie, platform.respondentCookie);
+  expect(failedViewed.body.selection?.disclosed).toEqual(expect.arrayContaining([1, 2]));
+  expect(failedViewed.body.selection?.disclosed).not.toContain(3);
+  expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 2 })).status).toBe(409);
+  expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 3 })).status).toBe(409);
+  expect((yield* partyRoster(platform.id, "choose", { neutral: 3 }, platform.claimantCookie)).status).toBe(409);
+  expect((yield* operatorRoster(platform.id, "check-profile", { neutral: 2 })).status).toBe(200);
+  const byPlatform = yield* platformRoster(platform.id, "assign-by-platform", {});
+  expect(byPlatform.status).toBe(200);
+  expect(byPlatform.body.selection?.chosen).toBe(1);
+  expect(byPlatform.body.selection?.how).toBe("ByPlatform");
+  expect(byPlatform.body.state?.neutral).toBe(1);
+  expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 2 })).status).toBe(409);
+}));

@@ -56,19 +56,30 @@ export interface ReviewQueueEntry {
   readonly reason: string;
   readonly heldForReviewer: boolean;
   readonly neutral: number;
+  readonly neutralName: string | null;
+  readonly neutralEmail: string | null;
+  readonly assignedVia: string | null;
   readonly sampleDrawn: boolean;
   readonly sampled: boolean;
   readonly flagged: boolean;
 }
 
-/** The queue entry for one dispute, or undefined when nothing waits for a reviewer. */
+/** The queue entry for one dispute, or undefined when nothing waits for a reviewer. The neutral identity is the roster assignment's where one exists; a labelled local dev seed carries no roster identity. */
 export function reviewQueueEntry(args: {
   readonly disputeId: string;
   readonly state: Dispute;
   readonly stage: string | undefined;
   readonly sampleDrawn: boolean;
+  readonly neutralName?: string | null;
+  readonly neutralEmail?: string | null;
+  readonly assignedVia?: string | null;
 }): ReviewQueueEntry | undefined {
   const { state, stage } = args;
+  const identity = {
+    neutralName: args.neutralName ?? null,
+    neutralEmail: args.neutralEmail ?? null,
+    assignedVia: args.assignedVia ?? null,
+  };
   if (stage === "held-for-reviewer") {
     return {
       disputeId: args.disputeId,
@@ -78,6 +89,7 @@ export function reviewQueueEntry(args: {
       reason: "leak check held the candidate",
       heldForReviewer: true,
       neutral: state.neutral,
+      ...identity,
       sampleDrawn: args.sampleDrawn,
       sampled: state.sampled,
       flagged: state.flagged,
@@ -92,6 +104,7 @@ export function reviewQueueEntry(args: {
     reason: reviewReason(state) ?? "review required",
     heldForReviewer: false,
     neutral: state.neutral,
+    ...identity,
     sampleDrawn: args.sampleDrawn,
     sampled: state.sampled,
     flagged: state.flagged,

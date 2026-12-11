@@ -26,6 +26,15 @@ import {
   approveReview,
   askReviewOff,
   assignReviewNeutral,
+  assignRosterAfterStrikes,
+  assignRosterByPlatform,
+  checkRosterProfile,
+  chooseNeutral,
+  finishStrikes,
+  loadRoster,
+  runRosterConflictCheck,
+  strikeNeutral,
+  viewDisclosures,
   flagForReview,
   loadReviewDetail,
   loadReviewQueue,
@@ -49,6 +58,7 @@ import {
   type ProposalView,
   type ReviewDetailView,
   type ReviewQueueEntryView,
+  type RosterView,
   type PaymentCheckout,
   type RespondentNotice,
   type DevInboxEntry,
@@ -158,6 +168,10 @@ export function App() {
   const [rulesVersion, setRulesVersion] = useState<number>();
   const [accountMessage, setAccountMessage] = useState<string>();
   const [filingKind, setFilingKind] = useState("Saas");
+  const [claimantName, setClaimantName] = useState("");
+  const [claimantCompany, setClaimantCompany] = useState("");
+  const [respondentCompany, setRespondentCompany] = useState("");
+  const [relatedEntities, setRelatedEntities] = useState("");
   const [respondentName, setRespondentName] = useState("");
   const [respondentEmail, setRespondentEmail] = useState("");
   const [claimantPlace, setClaimantPlace] = useState("US");
@@ -190,6 +204,8 @@ export function App() {
   const [reviewEditDealTerms, setReviewEditDealTerms] = useState("");
   const [reviewEditReasoning, setReviewEditReasoning] = useState("");
   const [reviewMessage, setReviewMessage] = useState<string>();
+  const [roster, setRoster] = useState<RosterView>();
+  const [rosterMessage, setRosterMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -324,6 +340,13 @@ export function App() {
     } catch {
       setReviewQueue([]);
     }
+    if (id !== undefined) {
+      try {
+        setRoster(await loadRoster(id));
+      } catch {
+        setRoster(undefined);
+      }
+    }
   };
 
   const refreshReview = async () => {
@@ -393,6 +416,16 @@ export function App() {
         kind: filingKind,
         respondentName,
         respondentEmail: respondentEmail.trim() === "" ? undefined : respondentEmail.trim(),
+        claimantName: claimantName.trim() === "" ? undefined : claimantName.trim(),
+        claimantCompany: claimantCompany.trim() === "" ? undefined : claimantCompany.trim(),
+        respondentCompany: respondentCompany.trim() === "" ? undefined : respondentCompany.trim(),
+        relatedEntities:
+          relatedEntities.trim() === ""
+            ? undefined
+            : relatedEntities
+                .split(",")
+                .map((item) => item.trim())
+                .filter((item) => item !== ""),
         claimantInUs: claimantPlace === "US",
         respondentInUs: respondentPlace === "US",
         amount: Number(filingAmount) || 0,
@@ -520,7 +553,7 @@ export function App() {
       const answer = await assignReviewNeutral(id);
       changes.current += 1;
       setDispute(answer.state);
-      setReviewMessage("The local dev neutral is assigned to this dispute. Roster selection and conflict checks replace this dev step (ticket 11).");
+      setReviewMessage("The labelled local dev-seed neutral is assigned to this dispute for local testing. Roster selection above is the real assignment path.");
       setReviewDetail(await loadReviewDetail(id));
       await refreshReview();
     });
@@ -553,6 +586,84 @@ export function App() {
       setReviewMessage("Sent back: the proposal was not delivered and the dispute has returned to the run, where the next draft is a new version.");
       setReviewDetail(await loadReviewDetail(id));
       await refreshReview();
+    });
+
+  const applyRosterAnswer = (answer: { roster?: RosterView; state?: Dispute }, message: string) => {
+    if (answer.roster !== undefined) setRoster(answer.roster);
+    if (answer.state !== undefined) {
+      changes.current += 1;
+      setDispute(answer.state);
+    }
+    setRosterMessage(message);
+  };
+
+  const doViewDisclosures = (neutral: number) =>
+    run(async () => {
+      if (id === undefined) return;
+      applyRosterAnswer(
+        await viewDisclosures(id, neutral),
+        "Disclosures shown to you and recorded. A neutral can be assigned only once both parties have been shown their disclosures.",
+      );
+    });
+
+  const doChooseNeutral = (neutral: number) =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await chooseNeutral(id, neutral);
+      applyRosterAnswer(
+        answer,
+        answer.roster?.assigned !== null && answer.roster?.assigned !== undefined
+          ? `Assigned: ${answer.roster.assigned.name} (${answer.roster.assigned.how}). Exactly one neutral is assigned and it never changes.`
+          : "Your choice is recorded. Assignment by joint choice needs the other party to choose the same eligible neutral.",
+      );
+    });
+
+  const doStrikeNeutral = (neutral: number) =>
+    run(async () => {
+      if (id === undefined) return;
+      applyRosterAnswer(await strikeNeutral(id, neutral), "Struck and recorded: a struck neutral is never assigned. Finish striking when you are done; assignment after strikes needs both parties to finish.");
+    });
+
+  const doFinishStrikes = () =>
+    run(async () => {
+      if (id === undefined) return;
+      applyRosterAnswer(await finishStrikes(id), "Your strikes are finished and recorded. The platform assigns only once both parties have finished striking.");
+    });
+
+  const doCheckRosterProfile = (neutral: number) =>
+    run(async () => {
+      if (id === undefined) return;
+      applyRosterAnswer(await checkRosterProfile(id, neutral), "Profile checked by the operator (local dev step) and recorded for this dispute.");
+    });
+
+  const doRunConflictCheck = (neutral: number) =>
+    run(async () => {
+      if (id === undefined) return;
+      applyRosterAnswer(await runRosterConflictCheck(id, neutral), "Conflict check run against both parties' filing names and related entities; pass or fail is logged for this dispute.");
+    });
+
+  const doAssignRosterByPlatform = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await assignRosterByPlatform(id);
+      applyRosterAnswer(
+        answer,
+        answer.roster?.assigned
+          ? `Platform assigned ${answer.roster.assigned.name}. Exactly one neutral is assigned and it never changes.`
+          : "No eligible neutral could be assigned by the platform yet; nothing was assigned.",
+      );
+    });
+
+  const doAssignRosterAfterStrikes = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await assignRosterAfterStrikes(id);
+      applyRosterAnswer(
+        answer,
+        answer.roster?.assigned
+          ? `Assigned after strikes: ${answer.roster.assigned.name}. Exactly one neutral is assigned and it never changes.`
+          : "Assignment after strikes needs both parties to finish striking and an eligible neutral neither struck; nothing was assigned.",
+      );
     });
 
   const doStartPayment = () =>
@@ -806,6 +917,22 @@ export function App() {
               <label htmlFor="respondent-email">
                 Other party&apos;s email (optional)
                 <input id="respondent-email" type="email" className="ml-2 rounded border px-2 py-1" value={respondentEmail} onChange={(e) => setRespondentEmail(e.target.value)} />
+              </label>
+              <label htmlFor="claimant-name">
+                Your name (optional, for the neutral conflict check)
+                <input id="claimant-name" type="text" className="ml-2 rounded border px-2 py-1" value={claimantName} onChange={(e) => setClaimantName(e.target.value)} />
+              </label>
+              <label htmlFor="claimant-company">
+                Your company (optional)
+                <input id="claimant-company" type="text" className="ml-2 rounded border px-2 py-1" value={claimantCompany} onChange={(e) => setClaimantCompany(e.target.value)} />
+              </label>
+              <label htmlFor="respondent-company">
+                Other party&apos;s company (optional)
+                <input id="respondent-company" type="text" className="ml-2 rounded border px-2 py-1" value={respondentCompany} onChange={(e) => setRespondentCompany(e.target.value)} />
+              </label>
+              <label htmlFor="related-entities">
+                Related entities, comma separated (optional)
+                <input id="related-entities" type="text" className="ml-2 rounded border px-2 py-1" value={relatedEntities} onChange={(e) => setRelatedEntities(e.target.value)} />
               </label>
               <label htmlFor="claimant-place">
                 You are
@@ -1451,14 +1578,123 @@ export function App() {
               )}
             </section>
           )}
+          {!dispute.demo && isFiledReal && (
+            <section aria-label="Choose the neutral" className="flex flex-col gap-3">
+              <h2 className="text-lg font-semibold">Choose the neutral</h2>
+              <p>
+                The dev roster holds fictional invented neutrals only, each with a licence and jurisdiction the operator checks.
+                A neutral can be assigned only after their profile is checked, they pass a conflict check against both
+                parties&apos; filing names and related entities, and their disclosures have been shown to both parties.
+                You may jointly choose a neutral with the other party, each strike names, or leave the platform to assign
+                one: each path ends with exactly one assigned neutral, and ineligible neutrals cannot be assigned.
+              </p>
+              {roster === undefined ? (
+                <button
+                  type="button"
+                  className="self-start rounded border px-3 py-1 disabled:opacity-40"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      if (id !== undefined) setRoster(await loadRoster(id));
+                    })
+                  }
+                >
+                  Load the roster for this dispute
+                </button>
+              ) : (
+                <>
+                  {roster.assigned !== null ? (
+                    <p data-testid="roster-assigned">
+                      Assigned neutral: <strong>{roster.assigned.name}</strong> ({roster.assigned.kind}), by {roster.assigned.how}. Exactly one neutral is assigned.
+                    </p>
+                  ) : (
+                    <p>No neutral is assigned yet. Your choice: {roster.claimantChoice >= 0 || roster.respondentChoice >= 0 ? "recorded" : "none"}; strikes done by: {roster.strikesDone.join(", ") || "nobody yet"}.</p>
+                  )}
+                  <ul className="flex flex-col gap-3" data-testid="roster-neutrals">
+                    {roster.neutrals.map((neutral) => (
+                      <li key={neutral.id} className="rounded border p-3" data-testid={`roster-neutral-${neutral.id}`}>
+                        <p>
+                          <strong>{neutral.name}</strong> — {neutral.kind}; licence: {neutral.licence}; jurisdiction: {neutral.jurisdiction}
+                        </p>
+                        <p>
+                          Conflict check: {neutral.conflict === "passed" ? "passed" : neutral.conflict === "failed" ? "did not pass" : "not checked yet"}
+                          {neutral.struck ? "; struck (never assigned)" : ""}
+                          {neutral.eligible ? "; eligible" : "; not eligible yet"}
+                        </p>
+                        {neutral.disclosureText !== null ? (
+                          <p data-testid={`roster-disclosure-${neutral.id}`}>{neutral.disclosureText}</p>
+                        ) : (
+                          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || roster.assigned !== null} onClick={() => void doViewDisclosures(neutral.id)}>
+                            View disclosures
+                          </button>
+                        )}
+                        <p className="text-sm">
+                          Disclosures shown to you: {neutral.disclosuresShownToYou ? "yes" : "no"}; shown to both parties: {neutral.disclosuresShownToBoth ? "yes" : "no"}.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="rounded border px-3 py-1 disabled:opacity-40"
+                            disabled={busy || roster.assigned !== null || !neutral.eligible || neutral.struck}
+                            onClick={() => void doChooseNeutral(neutral.id)}
+                          >
+                            Choose this neutral
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded border px-3 py-1 disabled:opacity-40"
+                            disabled={busy || roster.assigned !== null || neutral.struck || roster.strikesDone.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
+                            onClick={() => void doStrikeNeutral(neutral.id)}
+                          >
+                            Strike this neutral
+                          </button>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doCheckRosterProfile(neutral.id)}>
+                            Operator: check this profile (local dev)
+                          </button>
+                          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunConflictCheck(neutral.id)}>
+                            Run conflict check (local dev)
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="rounded border px-3 py-1 disabled:opacity-40"
+                      disabled={busy || roster.assigned !== null || roster.strikesDone.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
+                      onClick={() => void doFinishStrikes()}
+                    >
+                      Done striking
+                    </button>
+                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterByPlatform()}>
+                      Platform assigns the first eligible neutral (local dev step)
+                    </button>
+                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterAfterStrikes()}>
+                      Assign after strikes (local dev step)
+                    </button>
+                  </div>
+                  <p className="text-sm">
+                    The operator and platform buttons are local dev steps on this machine only; production admin
+                    authentication and a real recruited roster are blocked on the owner. A party sees only conflict
+                    pass/fail and disclosures here, never a neutral&apos;s affiliations.
+                  </p>
+                </>
+              )}
+              {rosterMessage !== undefined && <p role="status" data-testid="roster-result">{rosterMessage}</p>}
+            </section>
+          )}
           {signedIn?.role === "reviewer" && (
             <section aria-label="Reviewer queue" className="flex flex-col gap-3">
               <h2 className="text-lg font-semibold">Human review queue (local dev reviewer)</h2>
               <p>
                 Proposals that need review wait here — $50k and over unless both parties or the clause turned review off, a
                 sampled or flagged case below $50k, an escalated cross-check, or a leak-held candidate — and none is
-                delivered until you approve it. Approve, edit, or send it back. This local dev reviewer role and the
-                one-step neutral assignment below are the seam the roster replaces (ticket 11); parties never see this queue.
+                delivered until you approve it. Approve, edit, or send it back. The neutral for a dispute comes from
+                roster selection above; the one-step assignment below is a labelled local dev seed kept only for local
+                tests. Only the assigned neutral&apos;s reviewer account may decide a dispute; parties never see this queue.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadReview()}>
@@ -1473,6 +1709,7 @@ export function App() {
                     <li key={entry.disputeId}>
                       Dispute <code>{entry.disputeId}</code> — proposal version {entry.version}, ${entry.amount.toLocaleString("en-US")}, {entry.reason}
                       {entry.heldForReviewer ? " (leak-held, no draft yet)" : ""}, phase {entry.phase}
+                      {entry.neutralName !== null ? `, assigned neutral ${entry.neutralName} (${entry.assignedVia})` : entry.assignedVia === "dev-seed" ? ", assigned by the labelled local dev seed" : ""}
                     </li>
                   ))}
                 </ul>
@@ -1516,7 +1753,7 @@ export function App() {
                   <div className="flex flex-wrap gap-2">
                     {dispute.neutral < 0 && (
                       <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAssignReviewNeutral()}>
-                        Assign the local dev neutral (ticket 11 replaces this)
+                        Assign the labelled local dev-seed neutral (roster selection above is the real path)
                       </button>
                     )}
                     <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
@@ -1526,7 +1763,14 @@ export function App() {
                       Send back to the run
                     </button>
                   </div>
-                  {reviewDetail.assignedReviewerEmail !== null && <p>Assigned reviewer (dev): {reviewDetail.assignedReviewerEmail}</p>}
+                  {reviewDetail.assignedNeutralName !== null && (
+                    <p>
+                      Assigned neutral (roster): {reviewDetail.assignedNeutralName} — {reviewDetail.assignedReviewerEmail}
+                    </p>
+                  )}
+                  {reviewDetail.assignedVia === "dev-seed" && reviewDetail.assignedReviewerEmail !== null && (
+                    <p>Assigned reviewer (labelled local dev seed): {reviewDetail.assignedReviewerEmail}</p>
+                  )}
                 </article>
               )}
               {reviewMessage !== undefined && <p role="status" data-testid="review-result">{reviewMessage}</p>}

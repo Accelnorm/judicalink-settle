@@ -44,6 +44,10 @@ export interface AcceptedFiling {
   readonly filing: Filing;
   readonly respondentName: string;
   readonly respondentEmail?: string;
+  readonly claimantName?: string;
+  readonly claimantCompany?: string;
+  readonly respondentCompany?: string;
+  readonly relatedEntities?: string[];
   readonly clauseReference?: string;
   readonly contract?: ContractInput;
   readonly tier: FeeTier;
@@ -102,6 +106,36 @@ export function parseFiling(
   if (respondentName === "" || respondentName.length > 200) {
     return { ok: false, message: "Enter the other party's name. Nothing was filed." };
   }
+  const optionalName = (field: string, label: string): string | { message: string } | undefined => {
+    const value = body[field];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string") return { message: `The ${label} does not look like a name. Nothing was filed.` };
+    const trimmed = value.trim();
+    if (trimmed === "") return undefined;
+    if (trimmed.length > 200) return { message: `The ${label} is too long. Nothing was filed.` };
+    return trimmed;
+  };
+  const claimantName = optionalName("claimantName", "your name");
+  if (claimantName !== undefined && typeof claimantName === "object") return { ok: false, message: claimantName.message };
+  const claimantCompany = optionalName("claimantCompany", "your company");
+  if (claimantCompany !== undefined && typeof claimantCompany === "object") return { ok: false, message: claimantCompany.message };
+  const respondentCompany = optionalName("respondentCompany", "the other party's company");
+  if (respondentCompany !== undefined && typeof respondentCompany === "object") return { ok: false, message: respondentCompany.message };
+  const rawEntities = body.relatedEntities;
+  let relatedEntities: string[] | undefined;
+  if (rawEntities !== undefined) {
+    const list =
+      typeof rawEntities === "string"
+        ? rawEntities.split(",")
+        : Array.isArray(rawEntities) && rawEntities.every((item) => typeof item === "string")
+          ? (rawEntities as string[])
+          : undefined;
+    if (list === undefined || list.length > 10 || list.some((item) => item.trim() === "" || item.trim().length > 200)) {
+      return { ok: false, message: "Related entities for the conflict check must be a short list of names (at most 10). Nothing was filed." };
+    }
+    relatedEntities = [...new Set(list.map((item) => item.trim()))];
+    if (relatedEntities.length === 0) relatedEntities = undefined;
+  }
   const respondentEmail =
     typeof body.respondentEmail === "string" && body.respondentEmail.trim() !== "" ? body.respondentEmail.trim().toLowerCase() : undefined;
   if (respondentEmail !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(respondentEmail)) {
@@ -153,6 +187,10 @@ export function parseFiling(
       filing,
       respondentName,
       respondentEmail,
+      claimantName,
+      claimantCompany,
+      respondentCompany,
+      relatedEntities,
       clauseReference,
       contract,
       tier: feeTier(amount),
