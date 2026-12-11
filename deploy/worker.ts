@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -20,15 +20,20 @@
 //   POST /api/filings                      a signed-in claimant's real filing (src/filing.ts): session required, the
 //                                          x-acting-as header is worker-set from the session, never read from the caller
 //   GET  /api/dashboard                    the signed-in user's filed disputes, from the registry index
-//   POST /api/disputes/:id/payments/checkout   the signed-in claimant starts paying their share (src/payments.ts, local fake)
+//   POST /api/disputes/:id/payments/checkout   the signed-in party starts paying their share (src/payments.ts, local fake)
 //   POST /api/disputes/:id/payments/fake-confirm  local only: the fake provider's test payment, delivered as a signed webhook
 //   POST /api/disputes/:id/payments/webhook    local only: the signed webhook; verified before any pay event is recorded
 //   POST /api/disputes/:id/quote           local operator step: set a quoted fee (over $5M) before anyone pays
+//   POST /api/disputes/:id/respondent-notice/serve  local operator-dev step: serve the respondent through the dev
+//                                          inbox transport; the machine's serve effect then recordService (proof first)
+//   GET  /api/disputes/:id/respondent-notice  the served notice: the verified respondent by session, or localhost dev
+//   POST /api/disputes/:id/respondent/(acknowledge|join|agree)  the respondent's own session-gated steps
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import type { AppEnv } from "../alchemy.run.ts";
 import { canSetQuote, type Dispute } from "../gen/dispute.ts";
+import { QUOTED } from "../gen/fees.ts";
 import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import {
   ACTING_AS,
@@ -38,6 +43,7 @@ import {
   devInbox,
   logIn,
   logOut,
+  normalizeEmail,
   parseSessionCookie,
   sessionCookie,
   sessionUser,
@@ -52,7 +58,8 @@ import { EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textByte
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
-import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, type Party } from "../src/payments.ts";
+import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
+import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
 import {
   buildAdvocatePrompt,
   buildNeutralPrompt,
@@ -124,6 +131,7 @@ interface FiledRecord {
   readonly clauseReference?: string;
   readonly contractTitle?: string;
   readonly claimantPaid?: boolean;
+  readonly respondentPaid?: boolean;
   readonly createdAtMs: number;
 }
 
@@ -190,7 +198,7 @@ export class RegistryObject extends DurableObject {
     if (path === "/sync" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
-      const sync = body.value as { id?: string; phase?: string; fee?: number; rulesVersion?: number; claimantPaid?: boolean };
+      const sync = body.value as { id?: string; phase?: string; fee?: number; rulesVersion?: number; claimantPaid?: boolean; respondentPaid?: boolean };
       if (typeof sync.id !== "string") return json({ error: "no such dispute" }, 400);
       const raw = await store.get(`${FILED_PREFIX}${sync.id}`);
       if (raw === undefined) return json({ synced: false });
@@ -201,6 +209,7 @@ export class RegistryObject extends DurableObject {
         fee: typeof sync.fee === "number" ? sync.fee : filed.fee,
         rulesVersion: typeof sync.rulesVersion === "number" ? sync.rulesVersion : filed.rulesVersion,
         claimantPaid: typeof sync.claimantPaid === "boolean" ? sync.claimantPaid : filed.claimantPaid,
+        respondentPaid: typeof sync.respondentPaid === "boolean" ? sync.respondentPaid : filed.respondentPaid,
       };
       await store.put(`${FILED_PREFIX}${sync.id}`, JSON.stringify(updated));
       return json({ synced: true });
@@ -212,15 +221,32 @@ export class RegistryObject extends DurableObject {
     }
     if (path === "/mine" && request.method === "GET") {
       const userId = url.searchParams.get("userId") ?? "";
+      const email = (url.searchParams.get("email") ?? "").toLowerCase();
       const disputes: FiledRecord[] = [];
       for (const key of await store.keysWithPrefix(FILED_PREFIX)) {
         const raw = await store.get(key);
         if (raw === undefined) continue;
         const filed = JSON.parse(raw) as FiledRecord;
-        if (filed.claimantUserId === userId && userId !== "") disputes.push(filed);
+        const asClaimant = userId !== "" && filed.claimantUserId === userId;
+        const asRespondent = email !== "" && filed.respondentEmail !== undefined && filed.respondentEmail.toLowerCase() === email;
+        if (asClaimant || asRespondent) disputes.push(filed);
       }
       disputes.sort((a, b) => a.createdAtMs - b.createdAtMs);
       return json({ disputes });
+    }
+    if (path === "/notice" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const entry = (body.value as { entry?: DevNoticeEntry } | null)?.entry;
+      if (entry === undefined || typeof entry.id !== "string" || typeof entry.disputeId !== "string") {
+        return json({ error: "no such notice entry" }, 400);
+      }
+      await recordDevNotice(store, entry);
+      return json({ recorded: true });
+    }
+    if (path === "/notices" && request.method === "GET") {
+      const id = url.searchParams.get("id") ?? "";
+      return json({ notices: id === "" ? [] : await devNoticesFor(store, id) });
     }
     if (path.endsWith("/auth/signup") && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
@@ -281,12 +307,55 @@ const syncRegistryState = async (env: AppEnv, id: string, state: Dispute): Promi
       new Request("http://registry/sync", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id, phase: state.phase, fee: state.fee, rulesVersion: state.rulesVersion, claimantPaid: state.paid.includes("Claimant") }),
+        body: JSON.stringify({
+          id,
+          phase: state.phase,
+          fee: state.fee,
+          rulesVersion: state.rulesVersion,
+          claimantPaid: state.paid.includes("Claimant"),
+          respondentPaid: state.paid.includes("Respondent"),
+        }),
       }),
     );
   } catch {
     // The dashboard index sync is best-effort beside the dispute's own answer.
   }
+};
+
+const registryRecordNotice = async (env: AppEnv, entry: DevNoticeEntry): Promise<void> => {
+  await registryOf(env).fetch(
+    new Request("http://registry/notice", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entry }),
+    }),
+  );
+};
+
+const registryNoticesFor = async (env: AppEnv, id: string): Promise<DevNoticeEntry[]> => {
+  const lookup = new URL("http://registry/notices");
+  lookup.searchParams.set("id", id);
+  const answer = await registryOf(env).fetch(lookup);
+  if (!answer.ok) return [];
+  return ((await answer.json()) as { notices?: DevNoticeEntry[] }).notices ?? [];
+};
+
+type RespondentGate = { user: SessionUser; record: FiledRecord } | { response: Response };
+
+const respondentGate = async (request: Request, env: AppEnv, id: string): Promise<RespondentGate> => {
+  const user = await sessionUserFor(request, env);
+  if (user === undefined) return { response: json({ error: "sign in required" }, 401) };
+  const record = await registryLookup(env, id);
+  const isRespondent =
+    record !== undefined &&
+    user.emailVerified &&
+    record.respondentEmail !== undefined &&
+    record.respondentEmail.toLowerCase() === user.email.toLowerCase();
+  if (record === undefined) return { response: json({ error: "no such filed dispute" }, 404) };
+  if (!isRespondent) {
+    return { response: json({ error: "this dispute is not listed for your verified account; nothing was revealed or changed" }, 403) };
+  }
+  return { user, record };
 };
 
 const LOCAL_HEADER = "x-judicalink-local";
@@ -454,7 +523,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
-    if ((by as string) !== "Claimant") return json({ error: "only the claimant starts their own fee payment here" }, 403);
+    const sender = by as string;
+    if (sender !== "Claimant" && sender !== "Respondent") return json({ error: "only a party starts their own fee payment here" }, 403);
+    const senderParty = sender as Party;
     const raw = await request.text();
     if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
     let body: Record<string, unknown> = {};
@@ -468,11 +539,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
       }
     }
     if (action === "checkout") {
-      if (body.party !== undefined && body.party !== "Claimant") {
-        return json({ error: "you can only pay your own share as the claimant of this dispute; nothing was charged" }, 403);
+      if (body.party !== undefined && body.party !== senderParty) {
+        return json({ error: `you can only pay your own share as the ${senderParty.toLowerCase()} of this dispute; nothing was charged` }, 403);
       }
       const state = await this.stateNow();
-      const verdict = await createCheckoutFor(store, disputeId, state, "Claimant");
+      const verdict = await createCheckoutFor(store, disputeId, state, senderParty);
       if (!verdict.ok) return json({ accepted: false, error: verdict.message, state }, verdict.status);
       return json({ accepted: true, payment: verdict.checkout, state });
     }
@@ -481,7 +552,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (typeof intentId !== "string" || intentId === "") return json({ error: "start the payment checkout first, then confirm its intent" }, 400);
     const intent = await paymentIntentOf(store, intentId);
     if (intent === undefined) return json({ error: "no such payment intent for this dispute; nothing was paid" }, 404);
-    if (intent.party !== "Claimant") return json({ error: "this checkout is for another party and cannot be confirmed as yours; nothing was paid" }, 403);
+    if (intent.party !== senderParty) return json({ error: "this checkout is for another party and cannot be confirmed as yours; nothing was paid" }, 403);
     const confirmed = await new FakePaymentProvider(store).confirm(intent.id);
     if (!confirmed.ok) return json({ accepted: false, error: confirmed.message, state: await this.stateNow() }, confirmed.status);
     const outcome = await handlePaymentWebhook(store, {
@@ -769,9 +840,13 @@ export default {
       if (user === undefined) return json({ error: "sign in required" }, 401);
       const mine = new URL("http://registry/mine");
       mine.searchParams.set("userId", user.id);
+      if (user.emailVerified) mine.searchParams.set("email", user.email);
       const answer = await registryOf(env).fetch(mine);
       const body = (await answer.json()) as { disputes?: FiledRecord[] };
-      const disputes = (body.disputes ?? []).map(({ claimantUserId: _claimantId, claimantEmail: _claimantEmail, ...entry }) => entry);
+      const disputes = (body.disputes ?? []).map(({ claimantUserId, claimantEmail: _claimantEmail, ...entry }) => ({
+        ...entry,
+        role: claimantUserId === user.id ? "claimant" : "respondent",
+      }));
       return json({ user, disputes });
     }
     if (url.pathname === "/api/filings") {
@@ -923,23 +998,40 @@ export default {
       }
       const user = await sessionUserFor(request, env);
       if (user === undefined) return json({ error: "sign in required" }, 401);
-      if (claimantSender(user) === undefined) {
+      if (!user.emailVerified) {
         return json({ error: "Verify your email before paying: use the verification link in the local dev inbox, then sign in again. Nothing was charged." }, 403);
       }
       if (action === "fake-confirm" && !localOnly) {
         return json({ error: "confirming a test payment at the fake checkout is a local dev step; no charge is made anywhere" }, 403);
       }
       const record = await registryLookup(env, id);
-      if (record === undefined) return json({ error: "no such filed dispute; only a filed dispute's claimant pays its fee here" }, 404);
-      if (record.claimantUserId !== user.id) {
-        return json({ error: "this dispute was filed by another claimant; only its claimant pays its share here, and nothing was charged" }, 403);
+      if (record === undefined) return json({ error: "no such filed dispute; only a filed dispute's parties pay its fee here" }, 404);
+      let party: Party | undefined;
+      if (record.claimantUserId === user.id) party = "Claimant";
+      else if (record.respondentEmail !== undefined && record.respondentEmail.toLowerCase() === user.email.toLowerCase()) party = "Respondent";
+      if (party === undefined) {
+        return json(
+          { error: "this dispute was filed by another claimant; only its claimant or the respondent named in the filing pays its share here, and nothing was charged" },
+          403,
+        );
       }
       const raw = await request.text();
       if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      let requestedParty: unknown;
+      if (raw.trim() !== "") {
+        try {
+          requestedParty = (JSON.parse(raw) as { party?: unknown } | null)?.party;
+        } catch {
+          return json({ error: "not JSON" }, 400);
+        }
+      }
+      if (requestedParty !== undefined && requestedParty !== party) {
+        return json({ error: `you can only pay your own share as the ${party.toLowerCase()} of this dispute; nothing was charged` }, 403);
+      }
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/payments/${action}`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: "Claimant", ...(action === "fake-confirm" ? { [LOCAL_HEADER]: "1" } : {}) },
+          headers: { "content-type": "application/json", [ACTING_AS]: party, ...(action === "fake-confirm" ? { [LOCAL_HEADER]: "1" } : {}) },
           body: raw,
         }),
       );
@@ -976,6 +1068,131 @@ export default {
       }
       return answer;
     }
+    const serveMatch = /^\/api\/disputes\/([^/]+)\/respondent-notice\/serve$/.exec(url.pathname);
+    if (serveMatch) {
+      const id = serveMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      if (!localOnly) {
+        return json({ error: "serving the respondent is a local dev step in this build: the notice goes to the localhost dev inbox and no email is sent anywhere; a production sending domain is blocked on the owner" }, 403);
+      }
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute to serve on" }, 404);
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      let body: { method?: unknown; recipient?: unknown } = {};
+      if (raw.trim() !== "") {
+        try {
+          body = (JSON.parse(raw) as { method?: unknown; recipient?: unknown } | null) ?? {};
+        } catch {
+          return json({ error: "not JSON" }, 400);
+        }
+      }
+      const method = parseNoticeMethod(body.method) ?? (record.respondentEmail !== undefined ? "email" : "postal");
+      const internalEvent = (event: unknown) =>
+        stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/events`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: "Platform" },
+            body: JSON.stringify(event),
+          }),
+        );
+      const served = await internalEvent({ type: "serve" });
+      const servedBody = (await served.json()) as { state?: Dispute; out?: unknown; error?: string };
+      const preState = servedBody.state;
+      if (!served.ok || preState === undefined) {
+        return json(
+          {
+            accepted: false,
+            error: "the rules do not allow serving this respondent now: the claimant's share must be paid first, and a dispute is served once. No notice was recorded and no deadline has started.",
+            state: preState ?? null,
+          },
+          served.status === 200 ? 409 : served.status,
+        );
+      }
+      let recipient: string;
+      if (method === "email") {
+        const email = record.respondentEmail ?? normalizeEmail(body.recipient);
+        if (email === undefined) {
+          return json({ accepted: false, error: "this filing names no respondent email to serve by email; name the contract notice method and address instead. No notice was recorded and no deadline has started.", state: preState }, 400);
+        }
+        recipient = email;
+      } else {
+        recipient = `${record.respondentName} at the contract notice address (dev/manual completion)`;
+      }
+      const entry = buildDevNotice({
+        disputeId: id,
+        respondentName: record.respondentName,
+        recipient,
+        method,
+        rulesVersion: preState.rulesVersion,
+        servedDay: preState.today,
+        respondentShare: preState.fee === QUOTED ? undefined : shareFor(preState, "Respondent"),
+        servedAtMs: Date.now(),
+      });
+      await registryRecordNotice(env, entry);
+      const recorded = await internalEvent({ type: "recordService" });
+      const recordedBody = (await recorded.json()) as { state?: Dispute; error?: string };
+      if (!recorded.ok || recordedBody.state === undefined) {
+        return json(
+          { accepted: false, error: "the notice reached the local dev inbox but proof of service could not be recorded, so no joining deadline has started; keep the dev notice entry for the operator", notice: entry },
+          recorded.status === 200 ? 409 : recorded.status,
+        );
+      }
+      await syncRegistryState(env, id, recordedBody.state);
+      return json({ accepted: true, state: recordedBody.state, out: servedBody.out ?? [], notice: entry });
+    }
+    const noticeMatch = /^\/api\/disputes\/([^/]+)\/respondent-notice$/.exec(url.pathname);
+    if (noticeMatch) {
+      const id = noticeMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user !== undefined) {
+        const gate = await respondentGate(request, env, id);
+        if ("response" in gate) return gate.response;
+        return json({ notices: await registryNoticesFor(env, id) });
+      }
+      if (!localOnly) return json({ error: "sign in required" }, 401);
+      return json({ notices: await registryNoticesFor(env, id) });
+    }
+    const respondentMatch = /^\/api\/disputes\/([^/]+)\/respondent\/(acknowledge|join|agree)$/.exec(url.pathname);
+    if (respondentMatch) {
+      const id = respondentMatch[1] ?? "";
+      const action = respondentMatch[2] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const gate = await respondentGate(request, env, id);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: "Respondent" },
+          body: JSON.stringify({ type: action }),
+        }),
+      );
+      if (answer.ok) {
+        try {
+          const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+          if (state !== undefined) await syncRegistryState(env, id, state);
+        } catch {
+          // The dashboard index sync is best-effort beside the dispute's own answer.
+        }
+      }
+      return answer;
+    }
     const match = /^\/api\/disputes\/([^/]+)((?:\/events)|(?:\/demo-run(?:\/(?:start|step))?)|(?:\/demo-upload))?$/.exec(url.pathname);
     if (match) {
       const [, id = "", suffix] = match;
@@ -1001,17 +1218,21 @@ export default {
         } catch {
           eventType = undefined;
         }
-        if (eventType === "pay" && (await registryLookup(env, id)) !== undefined) {
+        const gatedMessages: Record<string, string> = {
+          pay: "a filed dispute's fee is paid through the payment checkout, where the signed webhook records the payment; a direct pay event records nothing and charges nothing",
+          acknowledge:
+            "a filed dispute's respondent acknowledges through their verified-account session route, after the notice is served; a direct acknowledge event records nothing",
+          join: "a filed dispute's respondent joins through their verified-account session route, after acknowledging the notice and paying their share; a direct join event records nothing",
+          agree:
+            "a filed dispute's respondent agrees through their verified-account session route; a direct agree event records nothing, and without their agreement nothing proceeds",
+          serve: "a filed dispute's respondent is served through the local dev serve route, which records the notice before proof of service starts the joining deadline; a direct serve event records nothing",
+          recordService:
+            "proof of service for a filed dispute is recorded only by the local dev serve route, after the notice itself; a direct recordService event records nothing and starts no deadline",
+        };
+        if (typeof eventType === "string" && gatedMessages[eventType] !== undefined && (await registryLookup(env, id)) !== undefined) {
           const current = await stub.fetch(new Request(`http://dispute/api/disputes/${id}`, { method: "GET" }));
           const state = ((await current.json()) as { state?: Dispute }).state;
-          return json(
-            {
-              accepted: false,
-              error: "a filed dispute's fee is paid through the payment checkout, where the signed webhook records the payment; a direct pay event records nothing and charges nothing",
-              state,
-            },
-            409,
-          );
+          return json({ accepted: false, error: gatedMessages[eventType], state }, 409);
         }
       }
       const answer = await stub.fetch(request);

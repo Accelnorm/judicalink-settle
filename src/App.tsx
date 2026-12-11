@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
@@ -15,11 +15,14 @@ import {
   loadDemoUpload,
   loadDevInbox,
   loadMe,
+  loadRespondentNotices,
   loadRulesVersion,
   loadUploadStatus,
   logIn,
   logOut,
+  respondentStep,
   send,
+  serveRespondentNotice,
   startPaymentCheckout,
   signUp,
   startDemo,
@@ -30,6 +33,7 @@ import {
   type DashboardEntry,
   type DemoRun,
   type PaymentCheckout,
+  type RespondentNotice,
   type DevInboxEntry,
   type SessionUser,
   type UploadStatus,
@@ -131,6 +135,9 @@ export function App() {
   const [filingMessage, setFilingMessage] = useState<string>();
   const [paymentCheckout, setPaymentCheckout] = useState<PaymentCheckout>();
   const [paymentMessage, setPaymentMessage] = useState<string>();
+  const [respondentNotices, setRespondentNotices] = useState<readonly RespondentNotice[]>([]);
+  const [serveMessage, setServeMessage] = useState<string>();
+  const [respondentMessage, setRespondentMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -221,6 +228,13 @@ export function App() {
   const refreshDashboard = async () => {
     setDashboard(await loadDashboard());
     setRulesVersion(await loadRulesVersion());
+    if (id !== undefined) {
+      try {
+        setRespondentNotices(await loadRespondentNotices(id));
+      } catch {
+        setRespondentNotices([]);
+      }
+    }
   };
 
   const doSignUp = () =>
@@ -311,6 +325,41 @@ export function App() {
           : "Your share is paid and recorded in the audit log. Nothing runs until every share the rules require is paid.",
       );
       await refreshDashboard();
+    });
+
+  const doServe = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const served = await serveRespondentNotice(id);
+      changes.current += 1;
+      setDispute(served.state);
+      setRespondentNotices([served.notice]);
+      setServeMessage(
+        `Served on the respondent by ${served.notice.method} through the local dev inbox (no email was sent anywhere): ${served.notice.deliveryEvidence}. Proof of service is in the audit log below before the joining deadline starts: join by day ${served.state.joinBy}. The notice links Platform Rules v${served.notice.rulesVersion}, pinned at filing.`,
+      );
+      await refreshDashboard();
+    });
+
+  const doRespondentStep = (action: "acknowledge" | "join" | "agree") =>
+    run(async () => {
+      if (id === undefined) return;
+      const state = await respondentStep(id, action);
+      changes.current += 1;
+      setDispute(state);
+      setRespondentMessage(
+        action === "agree"
+          ? "You have agreed to the process. Nothing proceeded before your agreement; the claimant's share is payable now, then yours, before you join."
+          : action === "acknowledge"
+            ? `Notice acknowledged: ${NOTICE_TEXT} Now pay your share, then join.`
+            : "Joined. The dispute is open to both parties.",
+      );
+      await refreshDashboard();
+    });
+
+  const doShowNotice = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setRespondentNotices(await loadRespondentNotices(id));
     });
 
   // The advocates and the neutral step run as separate requests, one after another, so the page stays free to
@@ -408,9 +457,12 @@ export function App() {
         ? `Uploads are on for ${uploadStatus.uploads.provider} (data terms confirmed: yes; US-only processing: yes).`
         : `Uploads are off for ${uploadStatus.uploads.provider} (data terms confirmed: ${uploadStatus.uploads.termsConfirmed ? "yes" : "no"}; US-only processing: ${uploadStatus.uploads.usOnly ? "yes" : "no"}). Uploads are refused and nothing is stored until the operator switches them on.`;
   const isFiledReal = id !== undefined && dashboard.some((entry) => entry.id === id);
+  const myRole = dashboard.find((entry) => entry.id === id)?.role;
+  const gatedForFiled = ["pay", "acknowledge", "join", "recordService", "serve"];
   const shownSteps = (dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps).filter(
-    (step) => step.event.type !== "pay" || !isFiledReal,
+    (step) => !isFiledReal || !gatedForFiled.includes(step.event.type),
   );
+  const latestNotice = respondentNotices[respondentNotices.length - 1];
   const claimantChecks = demoRun?.citationLog.filter((check) => check.source === "claimant") ?? [];
   const respondentChecks = demoRun?.citationLog.filter((check) => check.source === "respondent") ?? [];
   const neutralChecks = demoRun?.citationLog.filter((check) => check.source === "neutral") ?? [];
@@ -562,10 +614,12 @@ export function App() {
               <ul className="list-disc pl-6" data-testid="dashboard">
                 {dashboard.map((entry) => (
                   <li key={entry.id}>
-                    {entry.kind} v. {entry.respondentName} — ${entry.amount.toLocaleString("en-US")}, fee per party{" "}
-                    {entry.fee === QUOTED ? "quoted" : `$${entry.fee}`}, Platform Rules v{entry.rulesVersion}, phase {entry.phase}
+                    {entry.role === "respondent" ? `${entry.kind} — you are the respondent (filed against you)` : `${entry.kind} v. ${entry.respondentName}`} — $
+                    {entry.amount.toLocaleString("en-US")}, fee per party {entry.fee === QUOTED ? "quoted" : `$${entry.fee}`}, Platform Rules v{entry.rulesVersion}, phase{" "}
+                    {entry.phase}
                     {entry.underClause ? `, filed under the clause${entry.clauseReference !== undefined ? ` (${entry.clauseReference})` : ""}` : ", invitation awaiting the respondent's agreement"}
-                    {entry.claimantPaid === true ? ", your share paid" : ""}
+                    {entry.role === "respondent" && entry.respondentPaid === true ? ", your share paid" : ""}
+                    {entry.role !== "respondent" && entry.claimantPaid === true ? ", your share paid" : ""}
                   </li>
                 ))}
               </ul>
@@ -729,11 +783,23 @@ export function App() {
                   <p>
                     The fee was fixed at filing from the amount, the mode and the allocation, and it never depends on a proposal or the outcome: total $
                     {2 * dispute.fee} ({dispute.terms.claimantPercent}% claimant / {100 - dispute.terms.claimantPercent}% respondent under the terms in
-                    force) — your share as claimant is ${claimantShare(dispute.fee, dispute.terms.claimantPercent)}, the respondent&apos;s share is $
-                    {respondentShare(dispute.fee, dispute.terms.claimantPercent)}. No AI run starts on this real dispute until the shares the rules
-                    require are paid.
+                    force)
+                    {myRole === "respondent" ? (
+                      <>
+                        {" "}
+                        — your share as respondent is ${respondentShare(dispute.fee, dispute.terms.claimantPercent)}, the claimant&apos;s share is $
+                        {claimantShare(dispute.fee, dispute.terms.claimantPercent)}
+                      </>
+                    ) : (
+                      <>
+                        {" "}
+                        — your share as claimant is ${claimantShare(dispute.fee, dispute.terms.claimantPercent)}, the respondent&apos;s share is $
+                        {respondentShare(dispute.fee, dispute.terms.claimantPercent)}
+                      </>
+                    )}
+                    . No AI run starts on this real dispute until the shares the rules require are paid.
                   </p>
-                  {dispute.paid.includes("Claimant") ? (
+                  {dispute.paid.includes(myRole === "respondent" ? "Respondent" : "Claimant") ? (
                     <p data-testid="fee-paid">Your share is paid and recorded in the audit log below.</p>
                   ) : dispute.phase === "Filed" || dispute.phase === "Served" ? (
                     isFiledReal && signedIn?.emailVerified === true ? (
@@ -753,7 +819,7 @@ export function App() {
                         </p>
                       </>
                     ) : (
-                      <p>Sign in as the claimant who filed this dispute to pay your share.</p>
+                      <p>Sign in as the party who owes this share (the claimant who filed, or the respondent named in the filing) to pay it.</p>
                     )
                   ) : (
                     <p>Payment of your share opens when this dispute is filed{dispute.phase === "Invited" ? ", after the respondent agrees to the process" : ""}.</p>
@@ -761,6 +827,63 @@ export function App() {
                   {paymentMessage !== undefined && <p role="status" data-testid="payment-result">{paymentMessage}</p>}
                 </>
               )}
+            </section>
+          )}
+          {!dispute.demo && isFiledReal && myRole !== "respondent" && dispute.phase === "Filed" && dispute.paid.includes("Claimant") && dispute.joinBy < 0 && (
+            <section aria-label="Serve the respondent" className="flex flex-col gap-2">
+              <h2 className="text-lg font-semibold">Serve the respondent</h2>
+              <p>
+                Your share is paid, so the platform now serves notice on the respondent by the method in the contract&apos;s notice clause, by email at
+                minimum. In this local dev build the notice goes to the localhost dev inbox and no email is sent anywhere; proof of service (method,
+                timestamp, recipient and the dev inbox delivery evidence) goes into the audit log before the joining deadline starts. Setting up a
+                production sending domain is blocked on the owner.
+              </p>
+              <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doServe()}>
+                Serve the respondent (local dev transport)
+              </button>
+              {serveMessage !== undefined && <p role="status" data-testid="serve-result">{serveMessage}</p>}
+            </section>
+          )}
+          {!dispute.demo && dispute.joinBy >= 0 && (
+            <p data-testid="service-proof">
+              Proof of service is in the audit log below, recorded before the joining deadline started: the respondent may join by day {dispute.joinBy}.
+            </p>
+          )}
+          {!dispute.demo && myRole === "respondent" && (
+            <section aria-label="Respondent notice and joining" className="flex flex-col gap-2">
+              <h2 className="text-lg font-semibold">The notice served on you</h2>
+              <p>
+                You are the respondent in this dispute. {NOTICE_TEXT} After the notice is served you acknowledge it, pay your allocated share, and then
+                join — in that order.
+              </p>
+              <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doShowNotice()}>
+                Show the notice served on you
+              </button>
+              {latestNotice !== undefined && (
+                <article data-testid="respondent-notice">
+                  <h3 className="font-semibold">{latestNotice.subject}</h3>
+                  <p className="whitespace-pre-wrap">{latestNotice.body}</p>
+                  <p className="text-sm">Delivery evidence: {latestNotice.deliveryEvidence}</p>
+                </article>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {dispute.phase === "Invited" && (
+                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondentStep("agree")}>
+                    Agree to the process
+                  </button>
+                )}
+                {(dispute.phase === "Served" || dispute.phase === "Filed") && !dispute.noticeAcknowledged.includes("Respondent") && (
+                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondentStep("acknowledge")}>
+                    I acknowledge: {NOTICE_TEXT}
+                  </button>
+                )}
+                {(dispute.phase === "Served" || (dispute.phase === "Filed" && !dispute.underClause)) && (
+                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondentStep("join")}>
+                    Join the dispute
+                  </button>
+                )}
+              </div>
+              {respondentMessage !== undefined && <p role="status" data-testid="respondent-result">{respondentMessage}</p>}
             </section>
           )}
           {(dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined && (
