@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"
 // The page's client of the Worker in deploy/worker.ts. What comes back is read through the generated parseState.
 import { shownAs } from "../gen/citations.ts";
 import type { CheckResult } from "../gen/citations.ts";
@@ -615,6 +615,108 @@ export async function confirmFakePayment(id: string, intentId: string): Promise<
     body: JSON.stringify({ intentId }),
   });
   return { state: stateOf(body), duplicate: isRecord(body) && body.duplicate === true };
+}
+
+export type SubmissionTierName = "Tier1Shared" | "Tier2Confidential" | "Tier3PrivateLimit";
+export type SubmissionKindName = "document" | "argument" | "private-limit";
+
+export interface SubmissionEntry {
+  readonly id: number;
+  readonly owner: string;
+  readonly tier: SubmissionTierName;
+  readonly kind: SubmissionKindName;
+  readonly title?: string;
+  readonly text?: string;
+  readonly extraction?: string;
+  readonly language?: string;
+  readonly given?: boolean;
+}
+
+export interface SubmissionLogEntry {
+  readonly seq: number;
+  readonly submissionId: number;
+  readonly owner: string;
+  readonly tier: SubmissionTierName;
+  readonly kind: SubmissionKindName;
+}
+
+export interface PermittedOutput {
+  readonly id: string;
+  readonly label: string;
+  readonly visibleTo: string;
+}
+
+export interface SubmissionsView {
+  readonly submissions: readonly SubmissionEntry[];
+  readonly submissionLog: readonly SubmissionLogEntry[];
+  readonly limitsSignal: string | null;
+  readonly permittedDerivedOutputs: readonly PermittedOutput[];
+  readonly privilegeWarning: string;
+}
+
+const submissionOf = (value: unknown): SubmissionEntry | undefined => {
+  if (!isRecord(value) || typeof value.id !== "number" || typeof value.owner !== "string") return undefined;
+  if (value.tier !== "Tier1Shared" && value.tier !== "Tier2Confidential" && value.tier !== "Tier3PrivateLimit") return undefined;
+  if (value.kind !== "document" && value.kind !== "argument" && value.kind !== "private-limit") return undefined;
+  return {
+    id: value.id,
+    owner: value.owner,
+    tier: value.tier,
+    kind: value.kind,
+    title: typeof value.title === "string" ? value.title : undefined,
+    text: typeof value.text === "string" ? value.text : undefined,
+    extraction: typeof value.extraction === "string" ? value.extraction : undefined,
+    language: typeof value.language === "string" ? value.language : undefined,
+    given: typeof value.given === "boolean" ? value.given : undefined,
+  };
+};
+
+const submissionLogOf = (value: unknown): SubmissionLogEntry | undefined => {
+  if (!isRecord(value) || typeof value.seq !== "number" || typeof value.submissionId !== "number" || typeof value.owner !== "string") return undefined;
+  if (value.tier !== "Tier1Shared" && value.tier !== "Tier2Confidential" && value.tier !== "Tier3PrivateLimit") return undefined;
+  if (value.kind !== "document" && value.kind !== "argument" && value.kind !== "private-limit") return undefined;
+  return { seq: value.seq, submissionId: value.submissionId, owner: value.owner, tier: value.tier, kind: value.kind };
+};
+
+const permittedOf = (value: unknown): PermittedOutput | undefined =>
+  isRecord(value) && typeof value.id === "string" && typeof value.label === "string" && typeof value.visibleTo === "string"
+    ? { id: value.id, label: value.label, visibleTo: value.visibleTo }
+    : undefined;
+
+const submissionsViewOf = (body: unknown): SubmissionsView => {
+  const rawSubmissions = isRecord(body) && Array.isArray(body.submissions) ? body.submissions.map(submissionOf) : undefined;
+  const rawLog = isRecord(body) && Array.isArray(body.submissionLog) ? body.submissionLog.map(submissionLogOf) : undefined;
+  const rawPermitted = isRecord(body) && Array.isArray(body.permittedDerivedOutputs) ? body.permittedDerivedOutputs.map(permittedOf) : undefined;
+  if (rawSubmissions === undefined || rawLog === undefined || rawPermitted === undefined || rawSubmissions.some((v) => v === undefined) || rawLog.some((v) => v === undefined) || rawPermitted.some((v) => v === undefined)) {
+    throw new Error("The server answered something that is not a submissions view");
+  }
+  return {
+    submissions: rawSubmissions as SubmissionEntry[],
+    submissionLog: rawLog as SubmissionLogEntry[],
+    limitsSignal: isRecord(body) && typeof body.limitsSignal === "string" ? body.limitsSignal : null,
+    permittedDerivedOutputs: rawPermitted as PermittedOutput[],
+    privilegeWarning: isRecord(body) && typeof body.privilegeWarning === "string" ? body.privilegeWarning : "",
+  };
+};
+
+/** This signed-in party's scoped submissions for a filed dispute: tier 1, their own tier 2, and only their own tier 3 existence. */
+export async function loadSubmissions(id: string): Promise<SubmissionsView> {
+  return submissionsViewOf(await call(`/api/disputes/${id}/submissions`));
+}
+
+export interface SubmissionForm {
+  readonly tier: SubmissionTierName;
+  readonly kind: SubmissionKindName;
+  readonly title?: string;
+  readonly text?: string;
+  readonly contentBase64?: string;
+  readonly amount?: number;
+  readonly privilegeWarningSeen: boolean;
+}
+
+/** Submits one tier 1, tier 2 or tier 3 item as the signed-in party; the server refuses until the privilege warning was seen. */
+export async function submitOneSubmission(id: string, input: SubmissionForm): Promise<SubmissionsView> {
+  return submissionsViewOf(await call(`/api/disputes/${id}/submissions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) }));
 }
 
 /** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */

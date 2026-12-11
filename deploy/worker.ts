@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -28,11 +28,12 @@
 //                                          inbox transport; the machine's serve effect then recordService (proof first)
 //   GET  /api/disputes/:id/respondent-notice  the served notice: the verified respondent by session, or localhost dev
 //   POST /api/disputes/:id/respondent/(acknowledge|join|agree)  the respondent's own session-gated steps
+//   GET|POST /api/disputes/:id/submissions  a filed dispute party's own scoped submissions (src/submissions.ts), session-gated
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import type { AppEnv } from "../alchemy.run.ts";
-import { canSetQuote, type Dispute } from "../gen/dispute.ts";
+import { canSetQuote, isClosed, type Dispute } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
 import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import {
@@ -60,6 +61,7 @@ import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
 import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
+import { parseSubmissionInput, scopedPayload, submitSubmission, type Party as SubmissionParty } from "../src/submissions.ts";
 import {
   buildAdvocatePrompt,
   buildNeutralPrompt,
@@ -358,7 +360,21 @@ const respondentGate = async (request: Request, env: AppEnv, id: string): Promis
   return { user, record };
 };
 
+type PartyGate = { party: SubmissionParty } | { response: Response };
+
+const partyForRecord = (user: SessionUser | undefined, record: FiledRecord | undefined): PartyGate => {
+  if (user === undefined) return { response: json({ error: "sign in required" }, 401) };
+  if (record === undefined) return { response: json({ error: "no such filed dispute" }, 404) };
+  if (!user.emailVerified) {
+    return { response: json({ error: "Verify your email before submitting or viewing submissions: use the verification link in the local dev inbox, then sign in again. Nothing was stored or revealed." }, 403) };
+  }
+  if (record.claimantUserId === user.id) return { party: "Claimant" };
+  if (record.respondentEmail !== undefined && record.respondentEmail.toLowerCase() === user.email.toLowerCase()) return { party: "Respondent" };
+  return { response: json({ error: "this dispute is not listed for your verified account; nothing was revealed or changed" }, 403) };
+};
+
 const LOCAL_HEADER = "x-judicalink-local";
+const SUBMISSION_VIEWER = "x-submission-viewer";
 
 /** One dispute: its state machine, kept in this object's storage, changed only by an event the rules allow. */
 export class DisputeObject extends DurableObject<AppEnv> {
@@ -395,8 +411,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   private async demoUpload(request: Request): Promise<Response> {
     const store = this.documentStore();
-    if (await store.hasRealContract()) {
-      return json({ error: "this dispute holds a real filing's contract; the demo upload store is for demo disputes only" }, 403);
+    if (await store.hasRealMaterial()) {
+      return json({ error: "this dispute holds real material; the demo upload store is for demo disputes only" }, 403);
     }
     if (request.method === "GET") {
       await store.sweep(Date.now());
@@ -469,6 +485,49 @@ export class DisputeObject extends DurableObject<AppEnv> {
       }
     }
     return this.uploadsAnswer(outcome.documents, outcome.amount, await store.deletionLog());
+  }
+
+  private async submissions(request: Request): Promise<Response> {
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "a submission is sent by the party submitting" }, 403);
+    const party = by as unknown as SubmissionParty;
+    const state = await this.stateNow();
+    if (state.phase === "Draft" || isClosed(state.phase)) {
+      return json({ error: "submissions are open for a filed dispute before it closes; nothing was stored", state }, 409);
+    }
+    const store = this.documentStore();
+    const adapter = kvAdapter(this.ctx.storage.kv);
+    const proposalMerits = state.current.version > 0 ? state.current.merits : null;
+    if (request.method === "GET") {
+      return json(await scopedPayload(store, adapter, party, proposalMerits));
+    }
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    const raw = await request.text();
+    if (raw.length > MAX_UPLOAD_BYTES) return json({ error: "too large" }, 413);
+    let input: unknown;
+    try {
+      input = JSON.parse(raw);
+    } catch {
+      return json({ error: "not JSON" }, 400);
+    }
+    const parsed = parseSubmissionInput(input);
+    if (!parsed.ok) return json({ error: parsed.message, privilegeWarning: PRIVILEGE_WARNING_TEXT }, 400);
+    const verdict = await submitSubmission(store, adapter, party, parsed.input);
+    if (!verdict.ok) {
+      const status = verdict.reason === "owner-mismatch" ? 403 : 400;
+      return json({ error: verdict.message, privilegeWarning: PRIVILEGE_WARNING_TEXT }, status);
+    }
+    const payload = await scopedPayload(store, adapter, party, proposalMerits);
+    return json({ accepted: true, submission: verdict.view, entry: verdict.entry, ...payload }, 201);
+  }
+
+  private async scopedView(request: Request): Promise<Response> {
+    const viewer = request.headers.get(SUBMISSION_VIEWER);
+    if (viewer !== "Claimant" && viewer !== "Respondent") return json({ error: "no scoped viewer" }, 403);
+    const state = await this.stateNow();
+    const proposalMerits = state.current.version > 0 ? state.current.merits : null;
+    return json(await scopedPayload(this.documentStore(), kvAdapter(this.ctx.storage.kv), viewer, proposalMerits));
   }
 
   override async alarm(): Promise<void> {
@@ -773,6 +832,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (quote !== null) return this.quote(request);
     const contract = /^\/api\/disputes\/[^/]+\/contract-upload$/.exec(new URL(request.url).pathname);
     if (contract !== null) return this.contractUpload(request);
+    const submissions = /^\/api\/disputes\/[^/]+\/submissions$/.exec(new URL(request.url).pathname);
+    if (submissions !== null) return this.submissions(request);
+    const scoped = /^\/api\/disputes\/[^/]+\/submission-view$/.exec(new URL(request.url).pathname);
+    if (scoped !== null) return this.scopedView(request);
     const upload = /^\/api\/disputes\/[^/]+\/demo-upload$/.exec(new URL(request.url).pathname);
     if (upload !== null) return this.demoUpload(request);
     const demo = /^\/api\/disputes\/[^/]+\/demo-run(?:\/(start|step))?$/.exec(new URL(request.url).pathname);
@@ -1193,6 +1256,39 @@ export default {
       }
       return answer;
     }
+    const submissionsMatch = /^\/api\/disputes\/([^/]+)\/submissions$/.exec(url.pathname);
+    if (submissionsMatch) {
+      const id = submissionsMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "GET" && request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; submissions are for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      if (request.method === "GET") {
+        return stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/submissions`, {
+            method: "GET",
+            headers: { [ACTING_AS]: gate.party },
+          }),
+        );
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_UPLOAD_BYTES) return json({ error: "too large" }, 413);
+      return stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/submissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          body: raw,
+        }),
+      );
+    }
     const match = /^\/api\/disputes\/([^/]+)((?:\/events)|(?:\/demo-run(?:\/(?:start|step))?)|(?:\/demo-upload))?$/.exec(url.pathname);
     if (match) {
       const [, id = "", suffix] = match;
@@ -1236,6 +1332,26 @@ export default {
         }
       }
       const answer = await stub.fetch(request);
+      if (suffix === undefined && request.method === "GET" && answer.ok) {
+        const record = await registryLookup(env, id);
+        if (record !== undefined) {
+          const gate = partyForRecord(await sessionUserFor(request, env), record);
+          if ("party" in gate) {
+            const scoped = await stub.fetch(
+              new Request(`http://dispute/api/disputes/${id}/submission-view`, {
+                method: "GET",
+                headers: { [SUBMISSION_VIEWER]: gate.party },
+              }),
+            );
+            if (scoped.ok) {
+              const body = (await answer.json()) as { state?: Dispute };
+              const scopedBody = (await scoped.json()) as Record<string, unknown>;
+              return json({ state: body.state, ...scopedBody });
+            }
+          }
+        }
+        return answer;
+      }
       if (suffix === "/events" && request.method === "POST" && answer.ok) {
         try {
           const state = ((await answer.clone().json()) as { state?: Dispute }).state;
