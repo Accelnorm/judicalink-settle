@@ -4,7 +4,7 @@
 //
 //   POST /api/disputes             a new dispute, still a blank draft; answers its id and state
 //   GET  /api/disputes/:id         the dispute's state, audit log included
-//   POST /api/disputes/:id/events  an event, sent by the party the `x-acting-as` header names (src/acting.auth.vibe)
+//   POST /api/disputes/:id/events  an event, sent by the party the `x-acting-as` header names (src/acting.auth.ts)
 //   POST /api/disputes/:id/demo-run/start  open a ready-made demo dispute; the advocates and neutral step run
 //   POST /api/disputes/:id/demo-run/step   one step of that run at a time, so progress shows between steps; each
 //                                          step's legal citations are checked and logged before the step is shown
@@ -14,16 +14,38 @@
 //   GET  /api/disputes/:id/demo-upload     the switch state and this dispute's uploaded documents
 //   GET  /api/uploads/status               the upload switch state, with the notice and privilege warning
 //   POST /api/uploads/switch               the operator's switch steps, through the providers machine, local only
+//   POST /api/auth/signup|login|verify|logout, GET /api/auth/me   the local-first emulator accounts (src/acting.auth.ts), session cookie
+//   GET  /api/dev-inbox                    the local dev inbox with verification links, localhost only; nothing is emailed
+//   GET  /api/rules, POST /api/rules/publish   the Platform Rules versions in force; publishing is a local operator step
+//   POST /api/filings                      a signed-in claimant's real filing (src/filing.ts): session required, the
+//                                          x-acting-as header is worker-set from the session, never read from the caller
+//   GET  /api/dashboard                    the signed-in user's filed disputes, from the registry index
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import type { AppEnv } from "../alchemy.run.ts";
 import type { Dispute } from "../gen/dispute.ts";
 import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
-import { ACTING_AS, actingAs } from "../src/acting.auth.vibe";
+import {
+  ACTING_AS,
+  actingAs,
+  claimantSender,
+  clearCookie,
+  devInbox,
+  logIn,
+  logOut,
+  parseSessionCookie,
+  sessionCookie,
+  sessionUser,
+  signUp,
+  verifyEmailToken,
+  type SessionUser,
+} from "../src/acting.auth.ts";
+import { parseFiling } from "../src/filing.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
-import { EncryptedDocumentStore, base64ToBytes, kvAdapter, textBytes } from "../src/documents.ts";
+import { EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
+import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
 import {
@@ -78,6 +100,161 @@ const storageOver = (kv: SyncKvStorage): Storage => {
   };
 };
 
+const RULEBOOK_KEY = "rulebook";
+const FILED_PREFIX = "filed:";
+
+/** One filed dispute as the dashboard index keeps it: enough to list it for its parties, with the fee and Rules version filing fixed. */
+interface FiledRecord {
+  readonly id: string;
+  readonly claimantUserId: string;
+  readonly claimantEmail: string;
+  readonly respondentName: string;
+  readonly respondentEmail?: string;
+  readonly kind: string;
+  readonly amount: number;
+  readonly fee: number;
+  readonly rulesVersion: number;
+  readonly phase: string;
+  readonly underClause: boolean;
+  readonly clauseReference?: string;
+  readonly contractTitle?: string;
+  readonly createdAtMs: number;
+}
+
+const readJsonBody = async (request: Request, max: number): Promise<{ ok: true; value: unknown } | { ok: false; response: Response }> => {
+  const text = await request.text();
+  if (text.length > max) return { ok: false, response: json({ error: "too large" }, 413) };
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false, response: json({ error: "not JSON" }, 400) };
+  }
+};
+
+/** The registry: accounts and sessions (src/acting.auth.ts), the Platform Rules versions in force, and the index of filed disputes by party. */
+export class RegistryObject extends DurableObject {
+  private store(): StorageAdapter {
+    return kvAdapter(this.ctx.storage.kv);
+  }
+
+  private async rulebook(): Promise<Rulebook> {
+    const store = this.store();
+    const raw = await store.get(RULEBOOK_KEY);
+    if (raw !== undefined) return JSON.parse(raw) as Rulebook;
+    const seeded = rulebookStep(rulebookInitial, { type: "publish", textHash: 1 }, "Operator");
+    await store.put(RULEBOOK_KEY, JSON.stringify(seeded));
+    return seeded;
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const store = this.store();
+    if (path === "/session" && request.method === "GET") {
+      const user = await sessionUser(store, parseSessionCookie(request.headers.get("cookie")), Date.now());
+      return user === undefined ? json({ error: "sign in required" }, 401) : json({ user });
+    }
+    if (path.endsWith("/auth/me") && request.method === "GET") {
+      const user = await sessionUser(store, parseSessionCookie(request.headers.get("cookie")), Date.now());
+      return user === undefined ? json({ error: "sign in required" }, 401) : json({ user });
+    }
+    if (path.endsWith("/dev-inbox") && request.method === "GET") {
+      return json({ inbox: await devInbox(store) });
+    }
+    if (path === "/rules" && request.method === "GET") {
+      const rules = await this.rulebook();
+      return json({ version: inForce(rules), versions: rules.versions });
+    }
+    if (path.endsWith("/rules/publish") && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const textHash = (body.value as { textHash?: unknown } | null)?.textHash;
+      if (typeof textHash !== "number" || !Number.isSafeInteger(textHash)) return json({ error: "textHash must be a whole number" }, 400);
+      const rules = rulebookStep(await this.rulebook(), { type: "publish", textHash }, "Operator");
+      await store.put(RULEBOOK_KEY, JSON.stringify(rules));
+      return json({ version: inForce(rules), versions: rules.versions });
+    }
+    if (path === "/index" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const filed = body.value as FiledRecord;
+      await store.put(`${FILED_PREFIX}${filed.id}`, JSON.stringify(filed));
+      return json({ filed });
+    }
+    if (path === "/sync" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const sync = body.value as { id?: string; phase?: string; fee?: number; rulesVersion?: number };
+      if (typeof sync.id !== "string") return json({ error: "no such dispute" }, 400);
+      const raw = await store.get(`${FILED_PREFIX}${sync.id}`);
+      if (raw === undefined) return json({ synced: false });
+      const filed = JSON.parse(raw) as FiledRecord;
+      const updated: FiledRecord = {
+        ...filed,
+        phase: typeof sync.phase === "string" ? sync.phase : filed.phase,
+        fee: typeof sync.fee === "number" ? sync.fee : filed.fee,
+        rulesVersion: typeof sync.rulesVersion === "number" ? sync.rulesVersion : filed.rulesVersion,
+      };
+      await store.put(`${FILED_PREFIX}${sync.id}`, JSON.stringify(updated));
+      return json({ synced: true });
+    }
+    if (path === "/mine" && request.method === "GET") {
+      const userId = url.searchParams.get("userId") ?? "";
+      const disputes: FiledRecord[] = [];
+      for (const key of await store.keysWithPrefix(FILED_PREFIX)) {
+        const raw = await store.get(key);
+        if (raw === undefined) continue;
+        const filed = JSON.parse(raw) as FiledRecord;
+        if (filed.claimantUserId === userId && userId !== "") disputes.push(filed);
+      }
+      disputes.sort((a, b) => a.createdAtMs - b.createdAtMs);
+      return json({ disputes });
+    }
+    if (path.endsWith("/auth/signup") && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = (body.value ?? {}) as { email?: unknown; password?: unknown };
+      const result = await signUp(store, input.email, input.password, Date.now());
+      return result.ok ? json({ user: result.user }, 201) : json({ error: result.message }, 400);
+    }
+    if (path.endsWith("/auth/verify") && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const result = await verifyEmailToken(store, (body.value as { token?: unknown } | null)?.token, Date.now());
+      return result.ok ? json({ user: result.user }) : json({ error: result.message }, 400);
+    }
+    if (path.endsWith("/auth/login") && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = (body.value ?? {}) as { email?: unknown; password?: unknown };
+      const result = await logIn(store, input.email, input.password, Date.now());
+      if (!result.ok) return json({ error: result.message }, 401);
+      return new Response(JSON.stringify({ user: result.user }), {
+        status: 200,
+        headers: { ...headers, "set-cookie": sessionCookie(result.token, url.protocol === "https:") },
+      });
+    }
+    if (path.endsWith("/auth/logout") && request.method === "POST") {
+      await logOut(store, parseSessionCookie(request.headers.get("cookie")));
+      return new Response(JSON.stringify({ signedOut: true }), {
+        status: 200,
+        headers: { ...headers, "set-cookie": clearCookie(url.protocol === "https:") },
+      });
+    }
+    return json({ error: "not found" }, 404);
+  }
+}
+
+const registryOf = (env: AppEnv): DurableObjectStub => env.REGISTRY.get(env.REGISTRY.idFromName("registry"));
+
+const sessionUserFor = async (request: Request, env: AppEnv): Promise<SessionUser | undefined> => {
+  const answer = await registryOf(env).fetch(
+    new Request("http://registry/session", { headers: { cookie: request.headers.get("cookie") ?? "" } }),
+  );
+  if (!answer.ok) return undefined;
+  return ((await answer.json()) as { user?: SessionUser }).user;
+};
+
 /** One dispute: its state machine, kept in this object's storage, changed only by an event the rules allow. */
 export class DisputeObject extends DurableObject<AppEnv> {
   private readonly runtime = ManagedRuntime.make(
@@ -113,6 +290,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   private async demoUpload(request: Request): Promise<Response> {
     const store = this.documentStore();
+    if (await store.hasRealContract()) {
+      return json({ error: "this dispute holds a real filing's contract; the demo upload store is for demo disputes only" }, 403);
+    }
     if (request.method === "GET") {
       await store.sweep(Date.now());
       return this.uploadsAnswer(await store.listDocuments(), await store.amount(), await store.deletionLog());
@@ -335,7 +515,56 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
   }
 
+  private async contractUpload(request: Request): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Claimant") return json({ error: "the contract is uploaded by the claimant filing under it" }, 403);
+    const raw = await request.text();
+    if (raw.length > MAX_UPLOAD_BYTES) return json({ error: "too large" }, 413);
+    let input: unknown;
+    try {
+      input = JSON.parse(raw);
+    } catch {
+      return json({ error: "not JSON" }, 400);
+    }
+    const body = (input ?? {}) as Record<string, unknown>;
+    const title = typeof body.title === "string" && body.title !== "" ? body.title : "Contract";
+    const bytes =
+      typeof body.text === "string"
+        ? textBytes(body.text)
+        : typeof body.contentBase64 === "string"
+          ? (() => {
+              try {
+                return base64ToBytes(body.contentBase64 as string);
+              } catch {
+                return undefined;
+              }
+            })()
+          : undefined;
+    if (bytes === undefined) return json({ error: "the contract needs text or base64 content" }, 400);
+    const extraction = await extractText(bytes, title);
+    const amount = typeof body.amount === "number" && Number.isSafeInteger(body.amount) && body.amount >= 0 ? body.amount : 0;
+    const documents = await this.documentStore().addContractDocuments(
+      [
+        {
+          title,
+          owner: "Claimant",
+          tier: "Shared",
+          language: "en",
+          bytes,
+          extractedText: extraction.text,
+          extraction: extraction.extracted ? "extracted" : "unavailable",
+        },
+      ],
+      amount,
+    );
+    return json({ documents });
+  }
+
   override async fetch(request: Request): Promise<Response> {
+    const contract = /^\/api\/disputes\/[^/]+\/contract-upload$/.exec(new URL(request.url).pathname);
+    if (contract !== null) return this.contractUpload(request);
     const upload = /^\/api\/disputes\/[^/]+\/demo-upload$/.exec(new URL(request.url).pathname);
     if (upload !== null) return this.demoUpload(request);
     const demo = /^\/api\/disputes\/[^/]+\/demo-run(?:\/(start|step))?$/.exec(new URL(request.url).pathname);
@@ -372,6 +601,137 @@ export default {
       const answer = await env.DISPUTES.get(id).fetch(new Request(url, { method: "GET" }));
       const { state } = (await answer.json()) as { state: unknown };
       return json({ id: id.toString(), state }, 201);
+    }
+    const localOnly = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    if (
+      url.pathname === "/api/auth/signup" ||
+      url.pathname === "/api/auth/login" ||
+      url.pathname === "/api/auth/verify" ||
+      url.pathname === "/api/auth/logout" ||
+      url.pathname === "/api/auth/me"
+    ) {
+      return registryOf(env).fetch(request);
+    }
+    if (url.pathname === "/api/dev-inbox") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      if (!localOnly) return json({ error: "the dev inbox is local only, on this machine; no email is sent anywhere" }, 403);
+      return registryOf(env).fetch(request);
+    }
+    if (url.pathname === "/api/rules") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      return registryOf(env).fetch(new Request("http://registry/rules"));
+    }
+    if (url.pathname === "/api/rules/publish") {
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      if (!localOnly) return json({ error: "publishing Rules is a local operator step in this emulator" }, 403);
+      return registryOf(env).fetch(request);
+    }
+    if (url.pathname === "/api/dashboard") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user === undefined) return json({ error: "sign in required" }, 401);
+      const mine = new URL("http://registry/mine");
+      mine.searchParams.set("userId", user.id);
+      const answer = await registryOf(env).fetch(mine);
+      const body = (await answer.json()) as { disputes?: FiledRecord[] };
+      const disputes = (body.disputes ?? []).map(({ claimantUserId: _claimantId, claimantEmail: _claimantEmail, ...entry }) => entry);
+      return json({ user, disputes });
+    }
+    if (url.pathname === "/api/filings") {
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user === undefined) return json({ error: "sign in required" }, 401);
+      const by = claimantSender(user);
+      if (by === undefined) {
+        return json({ error: "Verify your email before filing: use the verification link in the local dev inbox, then sign in again. Nothing was filed." }, 403);
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_UPLOAD_BYTES + MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      let input: unknown;
+      try {
+        input = JSON.parse(raw);
+      } catch {
+        return json({ error: "not JSON" }, 400);
+      }
+      const rulesAnswer = await registryOf(env).fetch(new Request("http://registry/rules"));
+      const rulesVersion = ((await rulesAnswer.json()) as { version?: number }).version ?? 0;
+      const verdict = parseFiling(input, { emailVerified: user.emailVerified, rulesVersion });
+      if (!verdict.ok) return json({ error: verdict.message }, user.emailVerified ? 400 : 403);
+      const accepted = verdict.accepted;
+      const idObject = env.DISPUTES.newUniqueId();
+      const id = idObject.toString();
+      const stub = env.DISPUTES.get(idObject);
+      const internal = (suffix: string, bodyValue: unknown) =>
+        stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}${suffix}`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: by as string },
+            body: JSON.stringify(bodyValue),
+          }),
+        );
+      if (accepted.contract !== undefined) {
+        const stored = await internal("/contract-upload", {
+          title: accepted.contract.title,
+          text: accepted.contract.text,
+          contentBase64: accepted.contract.contentBase64,
+          amount: accepted.filing.amount,
+        });
+        if (!stored.ok) {
+          const failed = (await stored.json()) as { error?: string };
+          return json({ error: failed.error ?? "the contract could not be stored" }, stored.status);
+        }
+      }
+      const filed = await internal("/events", { type: "file", filing: accepted.filing });
+      const filedBody = (await filed.json()) as { state?: Dispute; error?: string };
+      if (!filed.ok || filedBody.state === undefined) {
+        return json({ error: "the rules do not allow this filing now" }, filed.status === 200 ? 409 : filed.status);
+      }
+      const state = filedBody.state;
+      const record: FiledRecord = {
+        id,
+        claimantUserId: user.id,
+        claimantEmail: user.email,
+        respondentName: accepted.respondentName,
+        respondentEmail: accepted.respondentEmail,
+        kind: accepted.filing.kind,
+        amount: accepted.filing.amount,
+        fee: state.fee,
+        rulesVersion: state.rulesVersion,
+        phase: state.phase,
+        underClause: accepted.filing.underClause,
+        clauseReference: accepted.clauseReference,
+        contractTitle: accepted.contract?.title,
+        createdAtMs: Date.now(),
+      };
+      const indexed = await registryOf(env).fetch(
+        new Request("http://registry/index", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(record),
+        }),
+      );
+      if (!indexed.ok) {
+        return json(
+          { error: `the dispute was filed (id ${id}) but could not be added to your dashboard; keep this id`, id, state },
+          502,
+        );
+      }
+      return json(
+        {
+          id,
+          state,
+          fee: state.fee,
+          tier: accepted.tier,
+          rulesVersion: state.rulesVersion,
+          phase: state.phase,
+          kind: accepted.filing.kind,
+          amount: accepted.filing.amount,
+          underClause: accepted.filing.underClause,
+          clauseReference: accepted.clauseReference ?? null,
+          contractTitle: accepted.contract?.title ?? null,
+        },
+        201,
+      );
     }
     if (url.pathname === "/api/uploads/status") {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
@@ -418,7 +778,24 @@ export default {
       } catch {
         return json({ error: "no such dispute" }, 404);
       }
-      return stub.fetch(request);
+      const answer = await stub.fetch(request);
+      if (suffix === "/events" && request.method === "POST" && answer.ok) {
+        try {
+          const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+          if (state !== undefined) {
+            await registryOf(env).fetch(
+              new Request("http://registry/sync", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ id, phase: state.phase, fee: state.fee, rulesVersion: state.rulesVersion }),
+              }),
+            );
+          }
+        } catch {
+          // The dashboard index sync is best-effort beside the dispute's own answer.
+        }
+      }
+      return answer;
     }
     return json({ error: "not found" }, 404);
   },

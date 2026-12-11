@@ -299,3 +299,155 @@ test("uploads stay off until the operator switches them on, then an uploaded dem
   const kept = yield* callUp(`${base}/api/disputes/${id}/demo-upload`);
   expect(kept.body.documents?.map((doc) => doc.title)).toEqual(["demo contract.txt", "contrato demo.txt"]);
 }));
+
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/fees.md, "The fee tier is set by the amount in dispute"
+test("a verified claimant files a real dispute that appears only on their dashboard, with its fee tier and Rules version pinned", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type FilingBody = {
+    id?: string;
+    error?: string;
+    state?: Dispute;
+    fee?: number;
+    tier?: string;
+    rulesVersion?: number;
+    phase?: string;
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+    version?: number;
+    disputes?: {
+      id?: string;
+      respondentName?: string;
+      kind?: string;
+      amount?: number;
+      fee?: number;
+      rulesVersion?: number;
+      phase?: string;
+      underClause?: boolean;
+    }[];
+  };
+  const callFiling = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as FilingBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callFiling(`${base}${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(cookie !== undefined ? { cookie } : {}),
+        ...(extra ?? {}),
+      },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const filingBody = {
+    kind: "Saas",
+    respondentName: "Example Respondent Ltd",
+    respondentEmail: "respondent@example.test",
+    claimantInUs: true,
+    respondentInUs: true,
+    amount: 60000,
+    underClause: true,
+    clauseReference: "Section 9",
+    contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first." },
+    noticeAcknowledged: true,
+  };
+
+  expect((yield* post("/api/filings", filingBody)).status).toBe(401);
+
+  const signed = yield* post("/api/auth/signup", { email: "alice@example.test", password });
+  expect(signed.status).toBe(201);
+  expect(signed.body.user).toMatchObject({ email: "alice@example.test", emailVerified: false });
+
+  const inboxAnswer = yield* callFiling(`${base}/api/dev-inbox`);
+  const entry = inboxAnswer.body.inbox?.find((item) => item.email === "alice@example.test");
+  expect(entry?.token).toBeTruthy();
+
+  const unverifiedLogin = yield* post("/api/auth/login", { email: "alice@example.test", password });
+  expect(unverifiedLogin.status).toBe(200);
+  expect(cookieOf(unverifiedLogin.headers)).toContain("HttpOnly");
+  const unverifiedCookie = cookieOf(unverifiedLogin.headers).split(";")[0] ?? "";
+  const refusedUnverified = yield* post("/api/filings", filingBody, unverifiedCookie);
+  expect(refusedUnverified.status).toBe(403);
+  expect(refusedUnverified.body.error).toContain("Verify your email");
+
+  expect((yield* post("/api/auth/verify", { token: entry?.token })).body.user).toMatchObject({ emailVerified: true });
+  const login = yield* post("/api/auth/login", { email: "alice@example.test", password });
+  const cookie = cookieOf(login.headers).split(";")[0] ?? "";
+  expect(login.body.user).toMatchObject({ emailVerified: true });
+  expect((yield* callFiling(`${base}/api/dashboard`, { headers: { cookie: "judicalink-session=bogus" } })).status).toBe(401);
+
+  expect((yield* post("/api/filings", { ...filingBody, kind: "Consumer" }, cookie)).body.error).toContain("v1 covers only");
+  expect((yield* post("/api/filings", { ...filingBody, kind: "SomethingElse" }, cookie)).status).toBe(400);
+  const nonUs = yield* post("/api/filings", { ...filingBody, respondentInUs: false }, cookie);
+  expect(nonUs.status).toBe(400);
+  expect(nonUs.body.error).toContain("England and Wales");
+  expect(nonUs.body.error).toContain("Singapore");
+  expect(nonUs.body.error).toContain("DIFC");
+  const noNotice = yield* post("/api/filings", { ...filingBody, noticeAcknowledged: false }, cookie);
+  expect(noNotice.status).toBe(400);
+  expect(noNotice.body.error).toContain("does not represent you");
+  expect((yield* post("/api/filings", { ...filingBody, contract: undefined }, cookie)).status).toBe(400);
+
+  const filed = yield* post("/api/filings", filingBody, cookie, { "x-acting-as": "Respondent" });
+  expect(filed.status).toBe(201);
+  expect(filed.body.state?.phase).toBe("Filed");
+  expect(filed.body.state?.kind).toBe("Saas");
+  expect(filed.body.fee).toBe(500);
+  expect(filed.body.tier).toBe("From50k");
+  expect(filed.body.rulesVersion).toBe(1);
+  expect(filed.body.state?.log).toContainEqual({ tag: "FiledEntry", rulesVersion: 1, fee: 500 });
+  const filedId = filed.body.id ?? "";
+  expect((yield* post(`/api/disputes/${filedId}/demo-upload`, { noticeAcknowledged: true, privilegeWarningSeen: true, documents: [{ title: "demo.txt", text: "demo" }] }, undefined, { "x-acting-as": "Claimant" })).status).toBe(403);
+  expect((yield* callFiling(`${base}/api/disputes/${filedId}/demo-upload`)).status).toBe(403);
+
+  const invited = yield* post("/api/filings", { ...filingBody, underClause: false, contract: undefined, clauseReference: undefined }, cookie);
+  expect(invited.status).toBe(201);
+  expect(invited.body.phase).toBe("Invited");
+  expect(invited.body.state?.phase).toBe("Invited");
+  const payInvited = yield* send(base, invited.body.id ?? "", "Claimant", { type: "pay" });
+  expect(payInvited.status).toBe(409);
+  expect(payInvited.body.state?.phase).toBe("Invited");
+
+  const dashboard = yield* callFiling(`${base}/api/dashboard`, { headers: { cookie } });
+  expect(dashboard.body.disputes?.map((item) => item.id)).toEqual(expect.arrayContaining([filedId, invited.body.id]));
+  expect(dashboard.body.disputes?.find((item) => item.id === filedId)).toMatchObject({
+    respondentName: "Example Respondent Ltd",
+    amount: 60000,
+    fee: 500,
+    rulesVersion: 1,
+    phase: "Filed",
+    underClause: true,
+  });
+  expect(dashboard.body.disputes?.find((item) => item.id === invited.body.id)).toMatchObject({ phase: "Invited", underClause: false });
+
+  yield* post("/api/auth/signup", { email: "bob@example.test", password });
+  const bobInbox = yield* callFiling(`${base}/api/dev-inbox`);
+  const bobEntry = bobInbox.body.inbox?.find((item) => item.email === "bob@example.test");
+  yield* post("/api/auth/verify", { token: bobEntry?.token });
+  const bobLogin = yield* post("/api/auth/login", { email: "bob@example.test", password });
+  const bobCookie = cookieOf(bobLogin.headers).split(";")[0] ?? "";
+  const bobDashboard = yield* callFiling(`${base}/api/dashboard`, { headers: { cookie: bobCookie } });
+  expect(bobDashboard.body.disputes).toEqual([]);
+
+  const published = yield* post("/api/rules/publish", { textHash: 42 });
+  expect(published.status).toBe(200);
+  expect(published.body.version).toBeGreaterThan(1);
+  const keptState = yield* call(`${base}/api/disputes/${filedId}`);
+  expect(keptState.body.state?.rulesVersion).toBe(1);
+  const secondFiling = yield* post("/api/filings", filingBody, cookie);
+  expect(secondFiling.body.rulesVersion).toBe(published.body.version);
+  expect(secondFiling.body.state?.rulesVersion).toBe(published.body.version);
+
+  const closed = yield* send(base, filedId, "Claimant", { type: "giveFailureNotice" });
+  expect(closed.body.state?.phase).toBe("Released");
+  const afterClose = yield* callFiling(`${base}/api/dashboard`, { headers: { cookie } });
+  expect(afterClose.body.disputes?.find((item) => item.id === filedId)).toMatchObject({ phase: "Released", rulesVersion: 1 });
+
+  yield* post("/api/auth/logout", {}, bobCookie);
+  expect((yield* callFiling(`${base}/api/dashboard`, { headers: { cookie: bobCookie } })).status).toBe(401);
+}));

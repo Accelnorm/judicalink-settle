@@ -5,7 +5,10 @@ import type { CheckResult } from "../gen/citations.ts";
 import type { Dispute, Event } from "../gen/dispute.ts";
 import { parseState } from "../gen/dispute.ts";
 import type { Actor } from "../gen/submissions.ts";
+import type { SessionUser } from "./acting.auth.ts";
 import type { CitationCheck, CitationSource } from "./citations.ts";
+
+export type { SessionUser };
 import type { DemoId } from "./demo.ts";
 import type { AdvocateOutput, ModelConfig, NeutralOutput } from "./model.ts";
 
@@ -21,7 +24,7 @@ const stateOf = (body: unknown): Dispute => {
 };
 
 async function call(path: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(path, init);
+  const response = await fetch(path, { credentials: "same-origin", ...init });
   const body: unknown = await response.json();
   if (!response.ok) throw new Error((body as { error?: string } | null)?.error ?? `HTTP ${response.status}`);
   return body;
@@ -321,6 +324,158 @@ export async function startUploadDemo(id: string): Promise<DemoProgress> {
       body: JSON.stringify({ upload: true }),
     }),
   );
+}
+
+/** One verified-account answer from the local-first emulator. */
+export interface AccountAnswer {
+  readonly user: SessionUser;
+}
+
+const accountOf = (body: unknown): AccountAnswer => {
+  const user = isRecord(body) && isRecord(body.user) ? body.user : undefined;
+  if (user === undefined || typeof user.id !== "string" || typeof user.email !== "string" || typeof user.emailVerified !== "boolean") {
+    throw new Error("The server answered something that is not an account");
+  }
+  return { user: { id: user.id, email: user.email, emailVerified: user.emailVerified } };
+};
+
+/** Creates an unverified account; its verification link waits in the local dev inbox. */
+export async function signUp(email: string, password: string): Promise<AccountAnswer> {
+  return accountOf(await call("/api/auth/signup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) }));
+}
+
+/** Signs in: the server sets the HttpOnly session cookie this page then carries. */
+export async function logIn(email: string, password: string): Promise<AccountAnswer> {
+  return accountOf(await call("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) }));
+}
+
+/** Spends a dev-inbox verification token: the account's email is verified from then on. */
+export async function verifyEmail(token: string): Promise<AccountAnswer> {
+  return accountOf(await call("/api/auth/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) }));
+}
+
+/** Ends this page's session. */
+export async function logOut(): Promise<void> {
+  await call("/api/auth/logout", { method: "POST" });
+}
+
+/** The signed-in user this page's cookie names, or undefined where nobody is signed in. */
+export async function loadMe(): Promise<SessionUser | undefined> {
+  const response = await fetch("/api/auth/me", { credentials: "same-origin" });
+  if (response.status === 401) return undefined;
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return accountOf(await response.json()).user;
+}
+
+/** One local dev-inbox entry: the verification link a real provider would email, displayed on localhost only. */
+export interface DevInboxEntry {
+  readonly email: string;
+  readonly token: string;
+  readonly expiresAtMs: number;
+}
+
+/** The local dev inbox (localhost only): no email is sent anywhere. */
+export async function loadDevInbox(): Promise<readonly DevInboxEntry[]> {
+  const body = await call("/api/dev-inbox");
+  const inbox = isRecord(body) && Array.isArray(body.inbox) ? body.inbox : undefined;
+  if (inbox === undefined) throw new Error("The server answered something that is not a dev inbox");
+  const entries: DevInboxEntry[] = [];
+  for (const raw of inbox) {
+    if (!isRecord(raw) || typeof raw.email !== "string" || typeof raw.token !== "string" || typeof raw.expiresAtMs !== "number") {
+      throw new Error("The server answered something that is not a dev inbox");
+    }
+    entries.push({ email: raw.email, token: raw.token, expiresAtMs: raw.expiresAtMs });
+  }
+  return entries;
+}
+
+/** The Platform Rules version in force now, which a filing pins. */
+export async function loadRulesVersion(): Promise<number> {
+  const body = await call("/api/rules");
+  return isRecord(body) && typeof body.version === "number" ? body.version : 0;
+}
+
+/** One dispute on the signed-in user's dashboard, as the registry index keeps it. */
+export interface DashboardEntry {
+  readonly id: string;
+  readonly respondentName: string;
+  readonly kind: string;
+  readonly amount: number;
+  readonly fee: number;
+  readonly rulesVersion: number;
+  readonly phase: string;
+  readonly underClause: boolean;
+  readonly clauseReference?: string;
+}
+
+/** The signed-in user's filed disputes. */
+export async function loadDashboard(): Promise<readonly DashboardEntry[]> {
+  const body = await call("/api/dashboard");
+  const raw = isRecord(body) && Array.isArray(body.disputes) ? body.disputes : undefined;
+  if (raw === undefined) throw new Error("The server answered something that is not a dashboard");
+  const entries: DashboardEntry[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.id !== "string" || typeof item.respondentName !== "string" || typeof item.kind !== "string") {
+      throw new Error("The server answered something that is not a dashboard");
+    }
+    entries.push({
+      id: item.id,
+      respondentName: item.respondentName,
+      kind: item.kind,
+      amount: typeof item.amount === "number" ? item.amount : 0,
+      fee: typeof item.fee === "number" ? item.fee : 0,
+      rulesVersion: typeof item.rulesVersion === "number" ? item.rulesVersion : 0,
+      phase: typeof item.phase === "string" ? item.phase : "",
+      underClause: item.underClause === true,
+      clauseReference: typeof item.clauseReference === "string" ? item.clauseReference : undefined,
+    });
+  }
+  return entries;
+}
+
+/** What the filing form sends: the other party, their places, the amount, and the basis (the uploaded contract and its clause, or no clause). */
+export interface FilingForm {
+  readonly kind: string;
+  readonly respondentName: string;
+  readonly respondentEmail?: string;
+  readonly claimantInUs: boolean;
+  readonly respondentInUs: boolean;
+  readonly amount: number;
+  readonly underClause: boolean;
+  readonly clauseReference?: string;
+  readonly noticeAcknowledged: boolean;
+  readonly contract?: { readonly title: string; readonly contentBase64: string };
+}
+
+/** A filed real dispute as the filing answered: its state, its fixed fee and tier, and the Rules version it pinned. */
+export interface FiledDispute {
+  readonly id: string;
+  readonly state: Dispute;
+  readonly fee: number;
+  readonly tier: string;
+  readonly rulesVersion: number;
+  readonly phase: string;
+}
+
+/** Files a real dispute as the signed-in claimant; the server refuses with the reason where the Rules or eligibility require it. */
+export async function fileDispute(input: FilingForm): Promise<FiledDispute> {
+  const body = await call("/api/filings", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const item = isRecord(body) ? body : undefined;
+  if (item === undefined || typeof item.id !== "string" || typeof item.tier !== "string") {
+    throw new Error("The server answered something that is not a filing");
+  }
+  return {
+    id: item.id,
+    state: stateOf(body),
+    fee: typeof item.fee === "number" ? item.fee : 0,
+    tier: item.tier,
+    rulesVersion: typeof item.rulesVersion === "number" ? item.rulesVersion : 0,
+    phase: typeof item.phase === "string" ? item.phase : "",
+  };
 }
 
 /** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */

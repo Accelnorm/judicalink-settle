@@ -4,7 +4,7 @@
 import { assert, layer } from "@effect/vitest"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Dispute, Entry } from "../gen/dispute.ts"
-import { actingAs } from "../src/acting.auth.vibe"
+import { actingAs } from "../src/acting.auth.ts"
 import { current, dispute, KEY, received } from "../src/dispute.vibe"
 import { steps } from "../src/lifecycle.ts"
 

@@ -6,16 +6,28 @@ import type { Dispute, Entry } from "../gen/dispute.ts";
 import { enabled, isClosed } from "../gen/dispute.ts";
 import {
   create,
+  fileDispute,
   load,
+  loadDashboard,
   loadDemoRun,
   loadDemoUpload,
+  loadDevInbox,
+  loadMe,
+  loadRulesVersion,
   loadUploadStatus,
+  logIn,
+  logOut,
   send,
+  signUp,
   startDemo,
   startUploadDemo,
   stepDemo,
   uploadDemoDocuments,
+  verifyEmail,
+  type DashboardEntry,
   type DemoRun,
+  type DevInboxEntry,
+  type SessionUser,
   type UploadStatus,
   type UploadedDocument,
 } from "./api.ts";
@@ -94,6 +106,25 @@ export function App() {
   const [uploader, setUploader] = useState<"Claimant" | "Respondent">("Claimant");
   const [noticeSeen, setNoticeSeen] = useState(false);
   const [privilegeSeen, setPrivilegeSeen] = useState(false);
+  const [account, setAccount] = useState<SessionUser>();
+  const [signedIn, setSignedIn] = useState<SessionUser>();
+  const [accountEmail, setAccountEmail] = useState("");
+  const [accountPassword, setAccountPassword] = useState("");
+  const [inbox, setInbox] = useState<readonly DevInboxEntry[]>([]);
+  const [dashboard, setDashboard] = useState<readonly DashboardEntry[]>([]);
+  const [rulesVersion, setRulesVersion] = useState<number>();
+  const [accountMessage, setAccountMessage] = useState<string>();
+  const [filingKind, setFilingKind] = useState("Saas");
+  const [respondentName, setRespondentName] = useState("");
+  const [respondentEmail, setRespondentEmail] = useState("");
+  const [claimantPlace, setClaimantPlace] = useState("US");
+  const [respondentPlace, setRespondentPlace] = useState("US");
+  const [filingAmount, setFilingAmount] = useState("25000");
+  const [filingBasis, setFilingBasis] = useState<"clause" | "invitation">("clause");
+  const [clauseReference, setClauseReference] = useState("");
+  const [contractFile, setContractFile] = useState<File>();
+  const [filingNoticeSeen, setFilingNoticeSeen] = useState(false);
+  const [filingMessage, setFilingMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -103,6 +134,22 @@ export function App() {
     const before = changes.current;
     loadUploadStatus().then(
       (s) => changes.current === before && setUploadStatus(s),
+      () => undefined,
+    );
+    loadMe().then(
+      (me) => {
+        if (changes.current !== before || me === undefined) return;
+        setAccount(me);
+        setSignedIn(me);
+        loadDashboard().then(
+          (entries) => changes.current === before && setDashboard(entries),
+          () => undefined,
+        );
+      },
+      () => undefined,
+    );
+    loadRulesVersion().then(
+      (version) => changes.current === before && setRulesVersion(version),
       () => undefined,
     );
     const first = opened.current;
@@ -163,6 +210,77 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       setDispute(await send(id, step.event, step.by));
+    });
+
+  const refreshDashboard = async () => {
+    setDashboard(await loadDashboard());
+    setRulesVersion(await loadRulesVersion());
+  };
+
+  const doSignUp = () =>
+    run(async () => {
+      const answer = await signUp(accountEmail, accountPassword);
+      setAccount(answer.user);
+      setAccountMessage("Account created, not verified yet. Open the local dev inbox below, follow its verification link, then sign in.");
+    });
+
+  const doLogIn = () =>
+    run(async () => {
+      const answer = await logIn(accountEmail, accountPassword);
+      setAccount(answer.user);
+      setSignedIn(answer.user);
+      setAccountMessage(answer.user.emailVerified ? "Signed in." : "Signed in, but your email is not verified yet: follow the dev-inbox link, then sign in again.");
+      await refreshDashboard();
+    });
+
+  const doLogOut = () =>
+    run(async () => {
+      await logOut();
+      setAccount(undefined);
+      setSignedIn(undefined);
+      setDashboard([]);
+      setAccountMessage("Signed out.");
+    });
+
+  const showInbox = () =>
+    run(async () => {
+      setInbox(await loadDevInbox());
+    });
+
+  const doVerify = (token: string) =>
+    run(async () => {
+      const answer = await verifyEmail(token);
+      setAccount(answer.user);
+      setAccountMessage("Email verified. Sign in to file a dispute.");
+      setInbox(await loadDevInbox().catch(() => [] as readonly DevInboxEntry[]));
+    });
+
+  const doFile = () =>
+    run(async () => {
+      setFilingMessage(undefined);
+      const filed = await fileDispute({
+        kind: filingKind,
+        respondentName,
+        respondentEmail: respondentEmail.trim() === "" ? undefined : respondentEmail.trim(),
+        claimantInUs: claimantPlace === "US",
+        respondentInUs: respondentPlace === "US",
+        amount: Number(filingAmount) || 0,
+        underClause: filingBasis === "clause",
+        clauseReference: filingBasis === "clause" ? clauseReference : undefined,
+        noticeAcknowledged: filingNoticeSeen,
+        contract:
+          filingBasis === "clause" && contractFile !== undefined
+            ? { title: contractFile.name, contentBase64: await fileBase64(contractFile) }
+            : undefined,
+      });
+      setId(filed.id);
+      setDispute(filed.state);
+      setFilingMessage(
+        filingBasis === "clause"
+          ? `Filed under the clause. Fee per party $${filed.fee} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
+          : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party $${filed.fee} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
+      );
+      await refreshDashboard();
     });
 
   // The advocates and the neutral step run as separate requests, one after another, so the page stays free to
@@ -274,6 +392,153 @@ export function App() {
         </button>
       </header>
       {error !== undefined && <p role="alert">{error}</p>}
+      <section aria-label="Account and filing" className="flex flex-col gap-3">
+        <h2 className="text-lg font-semibold">File a real dispute</h2>
+        <p>
+          {rulesVersion !== undefined ? `Platform Rules v${rulesVersion} are in force; a filing pins the version in force and it never changes. ` : ""}
+          v1 covers only term sheet and SAFE disputes and B2B commercial contracts (MSA, SaaS, services), between US parties.
+        </p>
+        {signedIn === undefined ? (
+          <div className="flex flex-wrap items-end gap-3">
+            <label htmlFor="account-email">
+              Email
+              <input id="account-email" type="email" className="ml-2 rounded border px-2 py-1" value={accountEmail} onChange={(e) => setAccountEmail(e.target.value)} />
+            </label>
+            <label htmlFor="account-password">
+              Password
+              <input id="account-password" type="password" className="ml-2 rounded border px-2 py-1" value={accountPassword} onChange={(e) => setAccountPassword(e.target.value)} />
+            </label>
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doSignUp()}>
+              Sign up
+            </button>
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLogIn()}>
+              Sign in
+            </button>
+          </div>
+        ) : (
+          <p>
+            Signed in as {signedIn.email}
+            {signedIn.emailVerified ? " (email verified)" : " (email not verified yet)"}{" "}
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLogOut()}>
+              Sign out
+            </button>
+          </p>
+        )}
+        {account !== undefined && signedIn === undefined && (
+          <p>
+            Account for {account.email}
+            {account.emailVerified ? " (email verified — sign in to file)" : " (email not verified yet — follow the dev-inbox link above, then sign in)"}
+          </p>
+        )}
+        {accountMessage !== undefined && <p role="status">{accountMessage}</p>}
+        <div>
+          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void showInbox()}>
+            Show the local dev inbox
+          </button>
+          <p className="text-sm">Local emulator only, on this machine: verification links are shown here and no email is sent anywhere.</p>
+          {inbox.length > 0 && (
+            <ul className="list-disc pl-6" data-testid="dev-inbox">
+              {inbox.map((entry) => (
+                <li key={entry.token}>
+                  Verification for {entry.email}: <code>{entry.token}</code>{" "}
+                  <button type="button" className="rounded border px-2 py-0.5 disabled:opacity-40" disabled={busy} onClick={() => void doVerify(entry.token)}>
+                    Verify this email
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        {signedIn !== undefined && (
+          <>
+            <div className="flex flex-wrap items-end gap-3">
+              <label htmlFor="filing-kind">
+                Dispute type
+                <select id="filing-kind" className="ml-2 rounded border px-2 py-1" value={filingKind} onChange={(e) => setFilingKind(e.target.value)}>
+                  <option value="TermSheet">Term sheet</option>
+                  <option value="Safe">SAFE</option>
+                  <option value="Msa">MSA</option>
+                  <option value="Saas">SaaS agreement</option>
+                  <option value="Services">Services agreement</option>
+                </select>
+              </label>
+              <label htmlFor="respondent-name">
+                Other party
+                <input id="respondent-name" type="text" className="ml-2 rounded border px-2 py-1" value={respondentName} onChange={(e) => setRespondentName(e.target.value)} />
+              </label>
+              <label htmlFor="respondent-email">
+                Other party&apos;s email (optional)
+                <input id="respondent-email" type="email" className="ml-2 rounded border px-2 py-1" value={respondentEmail} onChange={(e) => setRespondentEmail(e.target.value)} />
+              </label>
+              <label htmlFor="claimant-place">
+                You are
+                <select id="claimant-place" className="ml-2 rounded border px-2 py-1" value={claimantPlace} onChange={(e) => setClaimantPlace(e.target.value)}>
+                  <option value="US">In the US</option>
+                  <option value="outside">Outside the US</option>
+                </select>
+              </label>
+              <label htmlFor="respondent-place">
+                The other party is
+                <select id="respondent-place" className="ml-2 rounded border px-2 py-1" value={respondentPlace} onChange={(e) => setRespondentPlace(e.target.value)}>
+                  <option value="US">In the US</option>
+                  <option value="outside">Outside the US</option>
+                </select>
+              </label>
+              <label htmlFor="filing-amount">
+                Amount in dispute ($)
+                <input id="filing-amount" type="number" min="0" className="ml-2 rounded border px-2 py-1" value={filingAmount} onChange={(e) => setFilingAmount(e.target.value)} />
+              </label>
+              <label htmlFor="filing-basis">
+                Basis
+                <select id="filing-basis" className="ml-2 rounded border px-2 py-1" value={filingBasis} onChange={(e) => setFilingBasis(e.target.value === "invitation" ? "invitation" : "clause")}>
+                  <option value="clause">The contract contains the clause</option>
+                  <option value="invitation">No clause: invite the other party to agree</option>
+                </select>
+              </label>
+            </div>
+            {filingBasis === "clause" && (
+              <div className="flex flex-wrap items-end gap-3">
+                <label htmlFor="contract-file">
+                  Contract (upload)
+                  <input id="contract-file" type="file" accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.docx" className="ml-2" onChange={(e) => setContractFile(e.target.files?.[0])} />
+                </label>
+                <label htmlFor="clause-reference">
+                  Identify the clause (number or words)
+                  <input id="clause-reference" type="text" className="ml-2 rounded border px-2 py-1" value={clauseReference} onChange={(e) => setClauseReference(e.target.value)} />
+                </label>
+              </div>
+            )}
+            <p data-testid="filing-notice">{NOTICE_TEXT}</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" aria-pressed={filingNoticeSeen} className="rounded border px-3 py-1 disabled:opacity-40" onClick={() => setFilingNoticeSeen(!filingNoticeSeen)}>
+                I acknowledge the notice above
+              </button>
+              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || !filingNoticeSeen} onClick={() => void doFile()}>
+                File the dispute
+              </button>
+            </div>
+            {filingMessage !== undefined && <p role="status" data-testid="filing-result">{filingMessage}</p>}
+          </>
+        )}
+        {signedIn !== undefined && (
+          <div>
+            <h3 className="font-semibold">Your dashboard</h3>
+            {dashboard.length === 0 ? (
+              <p>No disputes filed yet.</p>
+            ) : (
+              <ul className="list-disc pl-6" data-testid="dashboard">
+                {dashboard.map((entry) => (
+                  <li key={entry.id}>
+                    {entry.kind} v. {entry.respondentName} — ${entry.amount.toLocaleString("en-US")}, fee per party ${entry.fee}, Platform Rules v
+                    {entry.rulesVersion}, phase {entry.phase}
+                    {entry.underClause ? `, filed under the clause${entry.clauseReference !== undefined ? ` (${entry.clauseReference})` : ""}` : ", invitation awaiting the respondent's agreement"}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
       {(dispute === undefined || dispute.phase === "Draft") && demoRun === undefined && (
         <section aria-label="Demo disputes">
           <h2 className="text-lg font-semibold">Try a demo dispute — no sign-up</h2>
