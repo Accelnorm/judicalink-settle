@@ -1,8 +1,11 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"
+// Citations are shown per the spec's rules: a citation is presented as established law only when the checker
+// verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
 import { enabled, isClosed } from "../gen/dispute.ts";
 import { create, load, loadDemoRun, send, startDemo, stepDemo, type DemoRun } from "./api.ts";
+import { citationLabel, failedChecks, presentsAsEstablished, type CitationCheck } from "./citations.ts";
 import { DEMO_CASES, demoCase, type DemoCase } from "./demo.ts";
 import { steps, type Step } from "./lifecycle.ts";
 
@@ -29,8 +32,22 @@ const money = (n: number): string => `$${n.toLocaleString("en-US")}`;
 function runLabel(run: DemoRun): string {
   if (run.stage === "claimant") return "Building the claimant's case\u2026";
   if (run.stage === "respondent") return "Building the respondent's case\u2026";
-  if (run.stage === "neutral") return "Running the neutral step\u2026";
+  if (run.stage === "neutral") return "Running the neutral step and checking its citations\u2026";
   return "Demo complete \u2014 demo, not a proposal";
+}
+
+/** One step's legal citations, each with the checker's answer beside it: checked only when verified. */
+function citationList(checks: readonly CitationCheck[]) {
+  if (checks.length === 0) return null;
+  return (
+    <ul className="list-disc pl-6" data-testid="legal-citation-list">
+      {checks.map((check) => (
+        <li key={`${check.source}:${check.citation}`}>
+          {check.citation} — <strong>{citationLabel(check)}</strong>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /**
@@ -140,6 +157,10 @@ export function App() {
 
   const shownDemo = demoRun === undefined ? undefined : demoCase(demoRun.demoId);
   const shownSteps = dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps;
+  const claimantChecks = demoRun?.citationLog.filter((check) => check.source === "claimant") ?? [];
+  const respondentChecks = demoRun?.citationLog.filter((check) => check.source === "respondent") ?? [];
+  const neutralChecks = demoRun?.citationLog.filter((check) => check.source === "neutral") ?? [];
+  const failures = demoRun === undefined ? [] : failedChecks(demoRun.citationLog);
 
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 p-6">
@@ -208,7 +229,8 @@ export function App() {
               <p>
                 Model: {demoRun.config.provider} ({demoRun.config.model}), US-only processing requested (inference_geo: "us"); data terms
                 confirmed: {demoRun.config.termsConfirmed ? "yes" : "no"}. The demo answers are recorded responses; the demo dispute
-                holds no customer data.
+                holds no customer data. Legal citations are checked before a step is shown, and unverified ones are flagged, never
+                presented as established law.
               </p>
               {demoRun.stage !== "done" && (
                 <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void resumeDemo()}>
@@ -230,6 +252,12 @@ export function App() {
                   <h3 className="font-semibold">The claimant's case ({shownDemo.claimant})</h3>
                   <p>{demoRun.claimantCase.text}</p>
                   <p>Cites evidence: {demoRun.claimantCase.evidence.join(", ")}</p>
+                  {claimantChecks.length > 0 && (
+                    <>
+                      <p>Legal citations, checked before this case was shown:</p>
+                      {citationList(claimantChecks)}
+                    </>
+                  )}
                 </article>
               )}
               {demoRun.respondentCase !== undefined && (
@@ -237,6 +265,12 @@ export function App() {
                   <h3 className="font-semibold">The respondent's case ({shownDemo.respondent})</h3>
                   <p>{demoRun.respondentCase.text}</p>
                   <p>Cites evidence: {demoRun.respondentCase.evidence.join(", ")}</p>
+                  {respondentChecks.length > 0 && (
+                    <>
+                      <p>Legal citations, checked before this case was shown:</p>
+                      {citationList(respondentChecks)}
+                    </>
+                  )}
                 </article>
               )}
               {demoRun.neutral !== undefined && (
@@ -251,7 +285,7 @@ export function App() {
                     ))}
                   </div>
                   <p data-testid="demo-citations">
-                    Citations recorded in the audit log:{" "}
+                    Evidence citations recorded in the audit log:{" "}
                     {demoRun.neutral.evidence
                       .map((evidenceId) => {
                         const item = shownDemo.evidence.find((doc) => doc.id === evidenceId);
@@ -259,7 +293,30 @@ export function App() {
                       })
                       .join(", ")}
                   </p>
+                  <div data-testid="legal-citations">
+                    <p className="font-semibold">Legal citations in this proposal, checked before it was shown:</p>
+                    {neutralChecks.length === 0 ? (
+                      <p>No legal citations were cited.</p>
+                    ) : (
+                      citationList(neutralChecks)
+                    )}
+                    {neutralChecks.length > 0 &&
+                      (presentsAsEstablished(neutralChecks) ? (
+                        <p>Every legal citation above was verified, so this proposal presents them as established law.</p>
+                      ) : (
+                        <p>
+                          Not every legal citation was verified. Unverified citations are flagged above and are not presented as
+                          established law.
+                        </p>
+                      ))}
+                  </div>
                 </article>
+              )}
+              {failures.length > 0 && (
+                <p data-testid="citation-failures">
+                  Checker failures (logged) are unverified, not a pass:{" "}
+                  {failures.map((check) => check.citation).join("; ")}
+                </p>
               )}
             </section>
           )}
