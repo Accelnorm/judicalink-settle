@@ -1,8 +1,11 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"
 // The page's client of the Worker in deploy/worker.ts. What comes back is read through the generated parseState.
+import { shownAs } from "../gen/citations.ts";
+import type { CheckResult } from "../gen/citations.ts";
 import type { Dispute, Event } from "../gen/dispute.ts";
 import { parseState } from "../gen/dispute.ts";
 import type { Actor } from "../gen/submissions.ts";
+import type { CitationCheck, CitationSource } from "./citations.ts";
 import type { DemoId } from "./demo.ts";
 import type { AdvocateOutput, ModelConfig, NeutralOutput } from "./model.ts";
 
@@ -46,13 +49,14 @@ export async function send(id: string, event: Event, by: Actor): Promise<Dispute
   );
 }
 
-/** One step of a demo run, as the Worker keeps it between requests: which step runs next, and what has come back so far. */
+/** One step of a demo run, as the Worker keeps it between requests: which step runs next, what has come back so far, and the logged citation checks. */
 export interface DemoRun {
   readonly demoId: DemoId;
   readonly stage: "claimant" | "respondent" | "neutral" | "done";
   readonly claimantCase?: AdvocateOutput;
   readonly respondentCase?: AdvocateOutput;
   readonly neutral?: NeutralOutput;
+  readonly citationLog: readonly CitationCheck[];
   readonly config: ModelConfig;
 }
 
@@ -67,19 +71,24 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const numbers = (value: unknown): number[] | undefined =>
   Array.isArray(value) && value.every((item) => typeof item === "number") ? (value as number[]) : undefined;
 
+const strings = (value: unknown): string[] | undefined =>
+  value === undefined ? [] : Array.isArray(value) && value.every((item) => typeof item === "string") ? (value as string[]) : undefined;
+
 const advocateOf = (value: unknown): AdvocateOutput | undefined => {
   if (!isRecord(value)) return undefined;
   const evidence = numbers(value.evidence);
-  if (typeof value.text !== "string" || evidence === undefined) return undefined;
+  const citations = strings(value.citations);
+  if (typeof value.text !== "string" || evidence === undefined || citations === undefined) return undefined;
   if (value.side !== "Claimant" && value.side !== "Respondent") return undefined;
-  return { side: value.side, text: value.text, evidence };
+  return { side: value.side, text: value.text, evidence, citations };
 };
 
 const neutralOf = (value: unknown): NeutralOutput | undefined => {
   if (!isRecord(value)) return undefined;
   const evidence = numbers(value.evidence);
+  const citations = strings(value.citations);
   const fields = ["merits", "chancePercent", "damages", "claimantCosts", "respondentCosts", "timeAdjustment"] as const;
-  if (evidence === undefined || typeof value.reasoning !== "string") return undefined;
+  if (evidence === undefined || citations === undefined || typeof value.reasoning !== "string") return undefined;
   if (!fields.every((field) => typeof value[field] === "number")) return undefined;
   const pick = (field: (typeof fields)[number]) => value[field] as number;
   return {
@@ -91,7 +100,27 @@ const neutralOf = (value: unknown): NeutralOutput | undefined => {
     timeAdjustment: pick("timeAdjustment"),
     reasoning: value.reasoning,
     evidence,
+    citations,
   };
+};
+
+const checkResultOf = (value: unknown): CheckResult | undefined =>
+  value === "Verified" || value === "NotFound" || value === "CheckFailed" ? value : undefined;
+
+const citationCheckOf = (value: unknown): CitationCheck | undefined => {
+  if (!isRecord(value) || typeof value.citation !== "string") return undefined;
+  const result = checkResultOf(value.result);
+  const source: CitationSource | undefined =
+    value.source === "claimant" || value.source === "respondent" || value.source === "neutral" ? value.source : undefined;
+  if (result === undefined || source === undefined) return undefined;
+  return { citation: value.citation, source, result, shown: shownAs(result) };
+};
+
+const citationLogOf = (value: unknown): CitationCheck[] | undefined => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const checks = value.map(citationCheckOf);
+  return checks.every((check) => check !== undefined) ? (checks as CitationCheck[]) : undefined;
 };
 
 const runOf = (body: unknown): DemoRun => {
@@ -114,10 +143,12 @@ const runOf = (body: unknown): DemoRun => {
   const claimantCase = raw.claimantCase === undefined ? undefined : advocateOf(raw.claimantCase);
   const respondentCase = raw.respondentCase === undefined ? undefined : advocateOf(raw.respondentCase);
   const neutral = raw.neutral === undefined ? undefined : neutralOf(raw.neutral);
+  const citationLog = citationLogOf(raw.citationLog);
   if (
     (raw.claimantCase !== undefined && claimantCase === undefined) ||
     (raw.respondentCase !== undefined && respondentCase === undefined) ||
-    (raw.neutral !== undefined && neutral === undefined)
+    (raw.neutral !== undefined && neutral === undefined) ||
+    citationLog === undefined
   ) {
     throw new Error("The server answered something that is not a demo run");
   }
@@ -127,6 +158,7 @@ const runOf = (body: unknown): DemoRun => {
     claimantCase,
     respondentCase,
     neutral,
+    citationLog,
     config: {
       provider: config.provider,
       model: config.model,

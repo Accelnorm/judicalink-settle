@@ -1,4 +1,4 @@
-// spec/models.md, "Story: Both sides get the same advocate"; spec/models.md, "Story: One model per dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/providers.md, "Story: Switch a provider on for customer data"
+// spec/models.md, "Story: Both sides get the same advocate"; spec/models.md, "Story: One model per dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/citations.md, "Story: Check every citation before a proposal is shown"
 // The one model interface every advocate and neutral run of a dispute goes through, and the prompt builders that
 // feed it. A live provider plugs in behind this interface; the recorded implementation below answers the demo
 // disputes from their canned cases, so no request leaves the machine and no key is spent.
@@ -40,11 +40,12 @@ export interface AdvocateRequest {
   readonly prompt: string;
 }
 
-/** What one advocate run returned: the case text and the evidence it cites. */
+/** What one advocate run returned: the case text, the evidence it cites, and the legal authorities it cites. */
 export interface AdvocateOutput {
   readonly side: Actor;
   readonly text: string;
   readonly evidence: readonly number[];
+  readonly citations: readonly string[];
 }
 
 /** The neutral step's run: the merits input (tier 1 records and both advocates' inputs), both cases, and its prompt. */
@@ -65,6 +66,7 @@ export interface NeutralOutput {
   readonly timeAdjustment: number;
   readonly reasoning: string;
   readonly evidence: readonly number[];
+  readonly citations: readonly string[];
 }
 
 /** The single model interface: one advocate method and one neutral method, so another provider can be added behind it. */
@@ -140,7 +142,7 @@ export function recordedModel(): ModelClient {
     advocate: async ({ input, prompt }) => {
       const demo = caseForPrompt(prompt);
       const recorded = input.side === "Respondent" ? demo.respondentCase : demo.claimantCase;
-      return { side: input.side, text: recorded.text, evidence: [...recorded.evidence] };
+      return { side: input.side, text: recorded.text, evidence: [...recorded.evidence], citations: [...recorded.citations] };
     },
     neutral: async ({ prompt }) => {
       const demo = caseForPrompt(prompt);
@@ -173,6 +175,7 @@ export function recordedModel(): ModelClient {
         timeAdjustment: m.timeAdjustment,
         reasoning,
         evidence: [...m.evidence],
+        citations: [...m.citations],
       };
     },
   };
