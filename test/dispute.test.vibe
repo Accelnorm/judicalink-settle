@@ -40,6 +40,22 @@ effect function reopened() {
   provide Layer.fresh(dispute) { return try current() }
 }
 
+/** A demo dispute run through the shell to its delivered proposal, and a signing attempted on it. */
+effect function demoDelivered() {
+  provide Layer.fresh(dispute) {
+    const platform = actingAs("Platform")
+    const claimant = actingAs("Claimant")
+    if (platform === undefined) throw new Missing({ name: "Platform" })
+    if (claimant === undefined) throw new Missing({ name: "Claimant" })
+    try received({ type: "openDemo", amount: 90000 }, platform)
+    try received({ type: "startRun" }, platform)
+    try received({ type: "draft", merits: 52500, evidence: [1, 2, 4], second: 52500 }, platform)
+    const delivered = try received({ type: "deliver" }, platform)
+    const sign = received({ type: "sign", authority: true }, claimant) catch (error) => error._tag
+    return { state: delivered.state, sign }
+  }
+}
+
 /** Whether `after` is `before` with at most one entry added at its end, the earlier entries unchanged. */
 function appendedAtMostOne(before: readonly Entry[], after: readonly Entry[]): boolean {
   if (after.length !== before.length && after.length !== before.length + 1) return false
@@ -116,6 +132,22 @@ layer(KeyValueStore.layerMemory)((it) => {
       assert.strictEqual(refused, "Rejected")
       assert.deepStrictEqual(again, closed)
       assert.strictEqual(again.phase, "Released")
+    })
+  })
+
+  // spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "A demo dispute never reaches a signing or binding state"; spec/dispute.md, "Every proposal cites the evidence it relies on, all of it on the shared record"
+  it.effect("A demo dispute is stamped demo, its citations are in the log, and it cannot be signed", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    const result = try demoDelivered()
+    try Effect.try(() => {
+      const state = result.state
+      assert.isTrue(state.demo)
+      assert.strictEqual(state.phase, "Delivered")
+      assert.isTrue(state.current.demoStamp)
+      assert.deepStrictEqual(state.current.evidence, [1, 2, 4])
+      assert.isTrue(state.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 4], respondentAbsent: false })))
+      assert.strictEqual(result.sign, "Rejected")
+      assert.deepStrictEqual(state.signatures, [])
     })
   })
 
