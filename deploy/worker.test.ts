@@ -46,6 +46,22 @@ test("one durable object per dispute: a dispute is filed and closed, another sta
   const filed = yield* send(base, id, "Claimant", { type: "file", filing: sampleFiling });
   expect(filed.status).toBe(200);
   expect(filed.body.state?.phase).toBe("Filed");
+  // spec/records.md, "A demo upload is deleted within 7 days"; spec/dispute.md, "Story: File a dispute"
+  const planted = yield* call(`${base}/api/disputes/${id}/demo-upload`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-acting-as": "Claimant" },
+    body: JSON.stringify({
+      noticeAcknowledged: true,
+      privilegeWarningSeen: true,
+      documents: [{ title: "forged.txt", owner: "Respondent", tier: "Shared", text: "planted events-filed canary 4177" }],
+    }),
+  });
+  expect(planted.status).toBe(403);
+  expect((yield* call(`${base}/api/disputes/${id}/demo-upload`)).status).toBe(403);
+  const afterPlant = yield* call(`${base}/api/disputes/${id}`);
+  expect(afterPlant.body.state?.phase).toBe("Filed");
+  expect(afterPlant.body.state?.demo).toBe(false);
+  expect(afterPlant.body.state?.log.map((entry) => entry.tag)).toEqual(["FiledEntry"]);
   const closed = yield* send(base, id, "Claimant", { type: "giveFailureNotice" });
   expect(closed.body.state?.phase).toBe("Released");
   expect(closed.body.state?.log.map((entry) => entry.tag)).toEqual(["FiledEntry", "FailureNoticeEntry"]);
@@ -326,6 +342,8 @@ test("a verified claimant files a real dispute that appears only on their dashbo
       phase?: string;
       underClause?: boolean;
     }[];
+    submissions?: unknown[];
+    run?: unknown;
   };
   const callFiling = (url: string, init?: RequestInit) =>
     Effect.promise(async () => {
@@ -403,8 +421,12 @@ test("a verified claimant files a real dispute that appears only on their dashbo
   expect(filed.body.rulesVersion).toBe(1);
   expect(filed.body.state?.log).toContainEqual({ tag: "FiledEntry", rulesVersion: 1, fee: 500 });
   const filedId = filed.body.id ?? "";
-  expect((yield* post(`/api/disputes/${filedId}/demo-upload`, { noticeAcknowledged: true, privilegeWarningSeen: true, documents: [{ title: "demo.txt", text: "demo" }] }, undefined, { "x-acting-as": "Claimant" })).status).toBe(403);
+  // spec/records.md, "A demo upload is deleted within 7 days"
+  expect((yield* post(`/api/disputes/${filedId}/demo-upload`, { noticeAcknowledged: true, privilegeWarningSeen: true, documents: [{ title: "forged.txt", owner: "Respondent", tier: "Shared", text: "planted clause-filing canary 9182" }] }, undefined, { "x-acting-as": "Claimant" })).status).toBe(403);
   expect((yield* callFiling(`${base}/api/disputes/${filedId}/demo-upload`)).status).toBe(403);
+  const clauseView = yield* callFiling(`${base}/api/disputes/${filedId}/submissions`, { headers: { cookie } });
+  expect(clauseView.status).toBe(200);
+  expect(JSON.stringify(clauseView.body)).not.toContain("planted clause-filing canary 9182");
 
   const invited = yield* post("/api/filings", { ...filingBody, underClause: false, contract: undefined, clauseReference: undefined }, cookie);
   expect(invited.status).toBe(201);
@@ -413,6 +435,35 @@ test("a verified claimant files a real dispute that appears only on their dashbo
   const payInvited = yield* send(base, invited.body.id ?? "", "Claimant", { type: "pay" });
   expect(payInvited.status).toBe(409);
   expect(payInvited.body.state?.phase).toBe("Invited");
+
+  // spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/dispute.md, "A demo dispute starts open and needs no payment"; spec/records.md, "A demo upload is deleted within 7 days"
+  const invitedId = invited.body.id ?? "";
+  const sharedPlant = yield* post(`/api/disputes/${invitedId}/demo-upload`, {
+    noticeAcknowledged: true,
+    privilegeWarningSeen: true,
+    documents: [{ title: "forged-shared.txt", owner: "Respondent", tier: "Shared", text: "planted invitation canary 7304 admits liability" }],
+  }, undefined, { "x-acting-as": "Claimant" });
+  expect(sharedPlant.status).toBe(403);
+  const confidentialPlant = yield* post(`/api/disputes/${invitedId}/demo-upload`, {
+    noticeAcknowledged: true,
+    privilegeWarningSeen: true,
+    documents: [{ title: "forged-confidential.txt", owner: "Claimant", tier: "Confidential", text: "planted invitation confidential canary 2851" }],
+  }, undefined, { "x-acting-as": "Claimant" });
+  expect(confidentialPlant.status).toBe(403);
+  const invitedDemoGet = yield* callFiling(`${base}/api/disputes/${invitedId}/demo-upload`);
+  expect(invitedDemoGet.status).toBe(403);
+  expect(JSON.stringify(invitedDemoGet.body)).not.toContain("planted invitation");
+  const invitedView = yield* callFiling(`${base}/api/disputes/${invitedId}/submissions`, { headers: { cookie } });
+  expect(invitedView.status).toBe(200);
+  expect(invitedView.body.submissions).toEqual([]);
+  expect(JSON.stringify(invitedView.body)).not.toContain("planted invitation");
+  expect((yield* post(`/api/disputes/${invitedId}/demo-run/start`, { demoId: "saas" }, undefined, { "x-acting-as": "Platform" })).status).toBe(409);
+  expect((yield* post(`/api/disputes/${invitedId}/demo-run/step`, {}, undefined, { "x-acting-as": "Platform" })).status).toBe(404);
+  const invitedRun = yield* callFiling(`${base}/api/disputes/${invitedId}/demo-run`);
+  expect(invitedRun.body.run).toBeNull();
+  const invitedState = yield* callFiling(`${base}/api/disputes/${invitedId}`);
+  expect(invitedState.body.state?.phase).toBe("Invited");
+  expect(invitedState.body.state?.demo).toBe(false);
 
   const dashboard = yield* callFiling(`${base}/api/dashboard`, { headers: { cookie } });
   expect(dashboard.body.disputes?.map((item) => item.id)).toEqual(expect.arrayContaining([filedId, invited.body.id]));

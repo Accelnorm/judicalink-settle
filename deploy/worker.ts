@@ -592,6 +592,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (await store.hasRealMaterial()) {
       return json({ error: "this dispute holds real material; the demo upload store is for demo disputes only" }, 403);
     }
+    const state = await this.stateNow();
+    const isDemo = state.demo === true;
+    if (!isDemo && state.phase !== "Draft") {
+      return json({ error: "the demo upload store is for demo disputes only; this dispute is not a demo dispute" }, 403);
+    }
     if (request.method === "GET") {
       await store.sweep(Date.now());
       return this.uploadsAnswer(await store.listDocuments(), await store.amount(), await store.deletionLog());
@@ -637,6 +642,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         bytes,
       });
     }
+    const platform = actingAs("Platform");
     const outcome = await submitDemoUpload(
       store,
       uploadGate,
@@ -649,9 +655,18 @@ export class DisputeObject extends DurableObject<AppEnv> {
         documents,
       },
       Date.now(),
+      async () => {
+        if (isDemo) return undefined;
+        if (platform === undefined) return "the demo upload needs the platform to open this demo dispute first; nothing was stored";
+        const opened = await this.apply(
+          { type: "openDemo", amount: Math.max(0, Math.floor(typeof body.amount === "number" ? body.amount : 0)) },
+          platform,
+        );
+        return "error" in opened ? "this dispute could not be opened as a demo dispute; nothing was stored" : undefined;
+      },
     );
     if (!outcome.ok) {
-      const status = outcome.reason === "uploads-off" || outcome.reason === "already-deleted" ? 409 : 400;
+      const status = outcome.reason === "uploads-off" || outcome.reason === "already-deleted" || outcome.reason === "not-a-demo" ? 409 : 400;
       return json({ error: outcome.message, uploads: uploadGate.status(), notice: NOTICE_TEXT, privilegeWarning: PRIVILEGE_WARNING_TEXT }, status);
     }
     const expires = await store.expiresAtMs();
@@ -864,6 +879,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (upload && uploadedDocs.length === 0) return json({ error: "no uploaded documents for this dispute" }, 400);
       const existing = this.readRun();
       if (existing !== undefined) return this.runAnswer(await this.stateNow(), existing, 409);
+      const current = await this.stateNow();
+      if (upload && current.demo) {
+        const run: StoredRun = { demoId: "upload", stage: "claimant" };
+        this.saveRun(run);
+        return this.runAnswer(current, run);
+      }
+      if (current.phase !== "Draft") return this.runAnswer(current, undefined, 409);
       const opened = await this.apply({ type: "openDemo", amount: upload ? (await store.amount()) ?? 0 : demo?.amount ?? 0 }, by);
       if ("error" in opened) return this.runAnswer(opened.state, undefined, opened.status);
       const run: StoredRun = { demoId: upload ? "upload" : demo?.id ?? "upload", stage: "claimant" };
@@ -874,7 +896,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (action !== "step") return json({ error: "method not allowed" }, 405);
     const run = this.readRun();
     if (run === undefined) return json({ error: "no demo run was started for this dispute" }, 404);
-    if (run.stage === "done") return this.runAnswer(await this.stateNow(), run);
+    const current = await this.stateNow();
+    if (!current.demo) return this.runAnswer(current, run, 409);
+    if (run.stage === "done") return this.runAnswer(current, run);
     const store = this.documentStore();
     await store.sweep(Date.now());
     const demo = run.demoId === "upload" ? undefined : demoCase(run.demoId);
@@ -2260,6 +2284,9 @@ export default {
       }
       if (suffix === "/demo-upload" && request.method !== "GET" && request.method !== "POST") {
         return json({ error: "method not allowed" }, 405);
+      }
+      if (suffix === "/demo-upload" && (await registryLookup(env, id)) !== undefined) {
+        return json({ error: "a filed dispute is never a demo dispute; the demo upload store is for demo disputes only" }, 403);
       }
       let stub: DurableObjectStub;
       try {
