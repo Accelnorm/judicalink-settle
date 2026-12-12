@@ -1,14 +1,15 @@
-// spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/submissions.md, "Every piece of evidence the merits number cites is on the shared record"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "A proposal presents its citations as established only when every one was verified"
+// spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/submissions.md, "Every piece of evidence the merits number cites is on the shared record"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "A proposal presents its citations as established only when every one was verified"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"
 // The live Mode B proposal at the outside-world boundary: the start gate for a real run, the leak check that runs
 // before delivery, the deal-terms resolution that regenerates tier-2-free or holds for a human reviewer, and the
 // one canonical proposal bytes both parties receive. The leak check is a test, not a proof: it compares normalised
 // token passages and cannot catch every paraphrase or partial short phrase (spec/submissions.md).
 import { canStartRun, feesPaid, type Dispute } from "../gen/dispute.ts";
+import { crossCheckApplies, gapEscalates, modelVersion, otherProvider, type Provider } from "../gen/models.ts";
 import { citesOnlySharedRecord, type Signal } from "../gen/submissions.ts";
 import type { CitationCheck } from "./citations.ts";
 import type { DocumentView } from "./documents.ts";
 import { buildDealTermsPrompt, type AdvocateOutput, type ModelClient, type NeutralOutput } from "./model.ts";
-import { docsOf, type Party } from "./submissions.ts";
+import { advocateRequest, docsOf, meritsRequest, type Party } from "./submissions.ts";
 
 /** The start gate's answer for a real (non-demo) run: allowed, or the reason it is refused with nothing started. */
 export type LiveRunGate =
@@ -47,6 +48,8 @@ export function liveRunStartGate(
   }
   const providerGate = providerRunGate(state, options?.geminiRealAllowed === true);
   if (!providerGate.ok) return providerGate;
+  const crossCheckGate = crossCheckRunGate(state, options?.geminiRealAllowed === true);
+  if (!crossCheckGate.ok) return crossCheckGate;
   if (!documents.some((doc) => doc.tier === "Shared")) {
     return { ok: false, reason: "no-shared-record", message: "A live run needs at least one tier 1 document on the shared record for the merits number to cite. Nothing was started." };
   }
@@ -78,6 +81,91 @@ export function providerRunGate(state: Dispute, geminiRealAllowed: boolean): Liv
     };
   }
   return { ok: true };
+}
+
+/** Whether the cross-check applies to this dispute, by the generated definition: above $1M, not a demo, and the clause or a party turned it on. */
+export function crossCheckAppliesTo(state: Dispute): boolean {
+  return !state.demo && crossCheckApplies(state.amount, state.terms.crossCheck || state.crossCheckAsked);
+}
+
+/**
+ * The cross-check's provider gate, at start and before the second run: the second model is the other provider, and
+ * where that provider is Gemini switched off for real disputes nothing runs until the operator switches it on, or a
+ * party withdraws the cross-check ask before the first run. Claude as the second provider is not gated here, for the
+ * same reason the first model is not (its live switch is ticket 28's).
+ */
+export function crossCheckRunGate(state: Dispute, geminiRealAllowed: boolean): LiveRunGate {
+  if (!crossCheckAppliesTo(state)) return { ok: true };
+  const second = otherProvider(state.model);
+  if (second === "Gemini" && !geminiRealAllowed) {
+    return {
+      ok: false,
+      reason: "cross-check-provider-off",
+      message:
+        "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. A party may withdraw the cross-check ask before the first run so this dispute can run on its first model alone.",
+    };
+  }
+  return { ok: true };
+}
+
+/** One completed cross-check run, for the reviewer only: the second provider, its version, both cases and its neutral answer. */
+export interface CrossCheckRun {
+  readonly provider: Provider;
+  readonly model: string;
+  readonly merits: number;
+  readonly escalated: boolean;
+  readonly neutral: NeutralOutput;
+  readonly claimantCase: AdvocateOutput;
+  readonly respondentCase: AdvocateOutput;
+}
+
+/** The cross-check run's answer: the run, or the reason nothing was drafted. */
+export type CrossCheckOutcome = { readonly ok: true; readonly run: CrossCheckRun } | { readonly ok: false; readonly message: string };
+
+/**
+ * Runs the second model's full merits run, symmetric within that model: both advocates through the one builder with
+ * the parties swapped, then the neutral step, all over tier 1 alone, exactly as the first model's run is built. The
+ * client must be the second provider's; a neutral answer citing evidence off the shared record, or none, refuses the
+ * run and nothing is drafted. The gap against the first merits number escalates by the generated definition.
+ */
+export async function runCrossCheck(args: {
+  readonly documents: readonly DocumentView[];
+  readonly model: ModelClient;
+  readonly provider: Provider;
+  readonly firstMerits: number;
+  readonly amount: number;
+}): Promise<CrossCheckOutcome> {
+  if (args.model.config.provider !== args.provider) {
+    return { ok: false, message: "the cross-check client is not the second provider's client, so nothing was drafted" };
+  }
+  const claimantBuilt = advocateRequest(args.documents, "Claimant", "Merits");
+  const respondentBuilt = advocateRequest(args.documents, "Respondent", "Merits");
+  const claimantCase = await args.model.advocate({ input: claimantBuilt.input, prompt: claimantBuilt.prompt, evidence: claimantBuilt.evidence });
+  const respondentCase = await args.model.advocate({ input: respondentBuilt.input, prompt: respondentBuilt.prompt, evidence: respondentBuilt.evidence });
+  const built = meritsRequest(args.documents, claimantCase, respondentCase);
+  const neutral = await args.model.neutral({
+    input: built.input,
+    claimantCase,
+    respondentCase,
+    prompt: `${built.prompt}\nAmount in dispute: $${args.amount.toLocaleString("en-US")}`,
+    amountInDispute: args.amount,
+    realSubmission: true,
+  });
+  if (neutral.evidence.length === 0 || !meritsEvidenceOnSharedRecord(args.documents, neutral.evidence)) {
+    return { ok: false, message: "the cross-check neutral step cited evidence outside the shared record, so nothing was drafted" };
+  }
+  return {
+    ok: true,
+    run: {
+      provider: args.provider,
+      model: modelVersion(args.provider),
+      merits: neutral.merits,
+      escalated: gapEscalates(args.firstMerits, neutral.merits),
+      neutral,
+      claimantCase,
+      respondentCase,
+    },
+  };
 }
 
 /** Whether every evidence id the merits number cites is on the shared record, by the generated definition. */
