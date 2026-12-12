@@ -383,7 +383,11 @@ to the default model alone, before the first run, even when the other
 party does not ask again — so a joint choice of a provider that is off
 (whoever is absent, and whenever the operator switches it off) never
 strands a dispute. A repeated ask for the model already in place adds no
-second log entry.
+second log entry. While a model other than the clause's model is in
+place, both parties' asks remain for that model in place and the audit
+log holds its `ModelChosen` entry with its version: an earlier entry
+alone, without both parties presently asking for the model in place,
+never keeps a non-clause model in place.
 
 ```quint
 pure val providerValues = Set(Claude, Gemini)
@@ -401,7 +405,7 @@ pure def chooseModel(d: Dispute, by: Actor, provider: Provider): Dispute =
      log: if (appends) d.log.append(entry) else d.log }
 pure def alwaysModelIsDefaultClauseOrJoint(d: Dispute): bool =
   d.phase != Draft implies
-    ((d.model == providerOf(d.terms.model) or d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) })))
+    ((d.model == providerOf(d.terms.model) or (bothParties(d.modelAsks) and d.askedModel == d.model and d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) }))))
       and ((d.terms.model == DefaultModel and bothParties(d.modelAsks) and d.askedModel == d.model)
         implies d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) }))))
 pure def sometimesGeminiChosenJointly(d: Dispute): bool = d.model == Gemini and d.terms.model == DefaultModel
