@@ -314,12 +314,15 @@ pure def sometimesJoined(d: Dispute): bool = d.joined
 ### Going ahead without the respondent needs a clause and proof of service on record
 
 Only after the joining deadline has passed. A dispute by invitation has
-no clause, so this path never applies to it.
+no clause, so this path never applies to it. The guard itself checks the
+record: the proof-of-service entry for this dispute's service is in the
+audit log, not merely that the phase says Served.
 
 ```quint
 pure def canGoAheadWithout(d: Dispute, by: Actor): bool =
   by == Platform and d.phase == Served and d.underClause and not(d.joined) and d.joinBy >= 0 and d.today > d.joinBy
     and d.paid.contains(Claimant)
+    and d.log.includes(ServiceProofEntry({ day: d.joinBy - JOIN_DAYS, method: d.serviceMethod, recipient: d.serviceRecipient, servedAtMs: d.serviceServedAtMs, evidence: d.serviceEvidence }))
 pure def goAheadWithout(d: Dispute, by: Actor): Dispute =
   { ...d, phase: Open, respondentAbsent: true, log: d.log.append(WentAheadWithoutRespondent) }
 pure def alwaysAbsenceNeedsClauseAndService(d: Dispute): bool =
@@ -332,9 +335,18 @@ pure val eval_witness_sometimesWentAheadWithout = (("file", Claimant, sampleFili
 
 ### A non-participation proposal carries its label and binds nobody in Mode B
 
+The label is the proposal's `respondentAbsent` field, shown to the parties
+as "respondent did not participate"; it is written to the audit log twice:
+the going-ahead entry, and the `ProposalEntry` of every version drafted
+while the respondent is absent.
+
 ```quint
 pure def alwaysAbsentProposalIsLabelled(d: Dispute): bool =
-  d.current.version > 0 implies d.current.respondentAbsent == d.respondentAbsent
+  d.current.version > 0 implies
+    (d.current.respondentAbsent == d.respondentAbsent
+      and d.log.includes(ProposalEntry({ version: d.current.version, evidence: d.current.evidence, respondentAbsent: d.current.respondentAbsent })))
+pure def alwaysWentAheadWithoutIsLogged(d: Dispute): bool =
+  d.respondentAbsent implies d.log.includes(WentAheadWithoutRespondent)
 pure def alwaysAbsentRespondentBindsNobodyInModeB(d: Dispute): bool =
   (d.respondentAbsent and modeOf(d) == ModeB) implies (d.phase != Settled and d.signatures.size() == 0)
 ```
@@ -343,11 +355,15 @@ pure def alwaysAbsentRespondentBindsNobodyInModeB(d: Dispute): bool =
 
 Once the dispute goes ahead without them, the respondent is never asked to
 pay. Their share stays unpaid; ticket 26 defines when a clause supports
-recovering it.
+recovering it. The going-ahead step itself collects nothing: the paid set
+is unchanged by it, so a share the respondent had not paid by then stays
+unpaid, and no later step issues a payment request to them.
 
 ```quint
 pure def stepNoPaymentRequestToAnAbsentRespondent(before: Dispute, after: Dispute, out: List[Effect]): bool =
   after.respondentAbsent implies not(out.includes(RequestPayment({ party: Respondent })))
+pure def stepGoingAheadCollectsNoPayment(before: Dispute, after: Dispute): bool =
+  (not(before.respondentAbsent) and after.respondentAbsent) implies (after.paid.subseteq(before.paid) and before.paid.subseteq(after.paid))
 ```
 
 ## Story: Choose the model
