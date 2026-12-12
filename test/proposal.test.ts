@@ -478,7 +478,7 @@ describe("live Mode B proposal", () => {
     expect(bothAsk.model).toBe("Gemini");
     expect(bothAsk.log).toContainEqual({ tag: "ModelChosen", provider: "Gemini", modelVersion: "gemini-2.5-pro" });
     const backOne = chooseModel(bothAsk, "Claimant", "Claude");
-    expect(backOne.model).toBe("Gemini");
+    expect(backOne.model).toBe("Claude");
     expect(backOne.modelAsks).toEqual(["Claimant"]);
     const backBoth = chooseModel(backOne, "Respondent", "Claude");
     expect(backBoth.model).toBe("Claude");

@@ -2744,7 +2744,7 @@ test("the model choice: one party's Gemini ask changes nothing, both parties' as
   expect(refusedStepState.body.state?.round).toBe(0);
   const backOne = yield* post(`/api/disputes/${id}/model`, { provider: "Claude" }, claimantCookie);
   expect(backOne.status).toBe(200);
-  expect(backOne.body.state?.model).toBe("Gemini");
+  expect(backOne.body.state?.model).toBe("Claude");
   const backBoth = yield* post(`/api/disputes/${id}/model`, { provider: "Claude" }, respondentCookie);
   expect(backBoth.status).toBe(200);
   expect(backBoth.body.state?.model).toBe("Claude");

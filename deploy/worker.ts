@@ -1533,7 +1533,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         409,
       );
     }
-    const model = recordedModel(runState.model);
+    const model = recordedModel(runState.model, uploadGate.providerStatus(runState.model).termsConfirmed);
     const checker = recordedCitationChecker();
     const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
       ...(await checkCitations(checker, source, citations)).checks,

@@ -1606,7 +1606,7 @@ export function App() {
                   <button
                     type="button"
                     className="rounded border px-3 py-1 disabled:opacity-40"
-                    disabled={busy || dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
+                    disabled={busy || (dispute.askedModel === "Gemini" && dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant"))}
                     onClick={() => void doChooseModel("Gemini")}
                   >
                     Choose Gemini (needs both parties)
@@ -1626,7 +1626,7 @@ export function App() {
                     </button>
                   </div>
                 )}
-              {dispute.modelAsks.length > 0 && dispute.model !== "Gemini" && (
+              {dispute.modelAsks.length > 0 && (dispute.askedModel !== dispute.model || dispute.modelAsks.length < 2) && (
                 <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. It takes both parties or the clause; neither party can choose alone.</p>
               )}
               {liveRun?.stage === "held-for-reviewer" && (

@@ -217,9 +217,9 @@ function uploadMeritsFigures(prompt: string): DemoMeritsInputs {
 }
 
 /** The recorded-response model for one provider behind the one interface: deterministic canned answers for the demo disputes and for an uploaded demo dispute, at the model boundary only. No request leaves the machine for either provider in this build. */
-export function recordedModel(provider: Provider = MODEL_PROVIDER): ModelClient {
+export function recordedModel(provider: Provider = MODEL_PROVIDER, termsConfirmed?: boolean): ModelClient {
   return {
-    config: modelConfigFor(provider),
+    config: termsConfirmed === undefined ? modelConfigFor(provider) : { ...modelConfigFor(provider), termsConfirmed },
     advocate: async ({ input, prompt, evidence }) => {
       const demo = caseForPrompt(prompt);
       if (demo !== undefined) {

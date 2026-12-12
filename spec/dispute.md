@@ -376,10 +376,14 @@ pure def stepGoingAheadCollectsNoPayment(before: Dispute, after: Dispute): bool 
 Before the first run. A choice the parties make together is recorded in
 the audit log with the provider and its model version, as the log records
 the model of every run below. Either party may change their ask before
-the first run; a changed ask takes effect only when both parties have
-asked for the same provider, so returning to the default after choosing
-another provider takes both parties too, and is logged the same way. No
-joint choice can strand a dispute on a provider that is off.
+the first run. Asking for any provider other than the default takes
+effect only when both parties have asked for the same provider. Asking
+for the default takes effect at once: either party can return a dispute
+to the default model alone, before the first run, even when the other
+party does not ask again — so a joint choice of a provider that is off
+(whoever is absent, and whenever the operator switches it off) never
+strands a dispute. A repeated ask for the model already in place adds no
+second log entry.
 
 ```quint
 pure val providerValues = Set(Claude, Gemini)
@@ -389,9 +393,12 @@ pure def canChooseModel(d: Dispute, by: Actor, provider: Provider): bool =
 pure def chooseModel(d: Dispute, by: Actor, provider: Provider): Dispute =
   val asks = if (d.modelAsks.size() == 0 or d.askedModel == provider) d.modelAsks.union(Set(by)) else Set(by)
   val agreed = bothParties(asks)
+  val entry = ModelChosen({ provider: provider, modelVersion: modelVersion(provider) })
+  val takesEffect = agreed or provider == providerOf(d.terms.model)
+  val appends = (takesEffect and d.model != provider) or (agreed and not(d.log.includes(entry)))
   { ...d, modelAsks: asks, askedModel: provider,
-     model: if (agreed) provider else d.model,
-     log: if (agreed) d.log.append(ModelChosen({ provider: provider, modelVersion: modelVersion(provider) })) else d.log }
+     model: if (takesEffect) provider else d.model,
+     log: if (appends) d.log.append(entry) else d.log }
 pure def alwaysModelIsDefaultClauseOrJoint(d: Dispute): bool =
   d.phase != Draft implies
     ((d.model == providerOf(d.terms.model) or d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) })))
