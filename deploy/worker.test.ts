@@ -966,6 +966,11 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(expiryServed.body.state?.phase).toBe("Served");
   expect(expiryServed.body.state?.joinBy).toBe(14);
   expect(expiryServed.body.notice?.joinDeadlineDay).toBe(14);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  const preAbsenceView = yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryClaimant);
+  expect(preAbsenceView.status).toBe(200);
+  expect(preAbsenceView.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
   expect((yield* send(base, expiryId, "Platform", { type: "goAheadWithout" })).status).toBe(409);
   // spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
   const spoofedClock = yield* send(base, expiryId, "Platform", { type: "clock", today: 15 });
@@ -994,6 +999,9 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     evidence: expiryServed.body.notice?.deliveryEvidence,
   });
   expect(absent.body.state?.log).toContainEqual({ tag: "WentAheadWithoutRespondent" });
+  const absentStateNow = yield* callI(`${base}/api/disputes/${expiryId}`, { headers: { cookie: expiryClaimant } });
+  expect(absentStateNow.body.state?.log).toContainEqual({ tag: "DisclosuresShownEntry", neutral: 1 });
+  expect(absentStateNow.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(1);
   const lateCheckout = yield* post(`/api/disputes/${expiryId}/payments/checkout`, {}, expiryRespondent);
   expect(lateCheckout.status).toBe(409);
   expect(lateCheckout.body.error).toContain("do not allow");
@@ -1047,6 +1055,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     expect(absentSign.status).toBe(409);
     expect(absentSign.body.state?.signatures).toEqual([]);
     expect(absentSign.body.state?.phase).toBe("Delivered");
+    expect(absentSign.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(1);
   }
 
   const manualFiled = yield* post(

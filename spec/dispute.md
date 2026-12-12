@@ -606,7 +606,8 @@ selection; `disclosuresSufficient` judges them from this dispute's state:
 both parties must have viewed, except that where the respondent is absent
 on the record the claimant's view suffices, since an absent respondent's
 view cannot be waited for and a review-required proposal would otherwise
-never be delivered.
+never be delivered. The machine cannot see the views themselves; the shell
+applies this judgement before recording, and the journey tests it there.
 
 ```quint
 pure val neutralValues = Set(1, 2)
