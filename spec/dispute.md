@@ -58,6 +58,9 @@ type Entry =
   | CompanyVerifiedEntry({ party: Actor, passed: bool })
   | VerificationDecidedEntry
   | DisclosureEntry
+  | ConflictCheckedEntry({ neutral: int, passed: bool })
+  | DisclosuresShownEntry({ neutral: int })
+  | NeutralAssignedEntry({ neutral: int, how: str })
   | ClosedEntry({ phase: Phase, day: int })
 type Effect = SendNotice | RequestPayment({ party: Actor })
 type Dispute = {
@@ -541,8 +544,11 @@ pure def deliver(d: Dispute, by: Actor): Dispute =
 pure def stepDeliveredOnlyIfReviewedWhenRequired(before: Dispute, after: Dispute): bool =
   (before.phase == Proposed and after.phase == Delivered) implies (before.approved or not(reviewRequired(before)))
 pure def sometimesDeliveredAfterReview(d: Dispute): bool = d.phase == Delivered and d.approved
-pure val eval_witness_sometimesDeliveredAfterReview = (("file", Claimant, sampleFiling(Msa, true, defaultTerms, 60000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("assignNeutral", Platform, 1), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("approve", Neutral, false), ("deliver", Platform))
+pure val eval_witness_sometimesDeliveredAfterReview = (("file", Claimant, sampleFiling(Msa, true, defaultTerms, 60000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("approve", Neutral, false), ("deliver", Platform))
+pure val eval_witness_canApprove = (("file", Claimant, sampleFiling(Msa, true, defaultTerms, 60000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("approve", Neutral, false))
+pure val eval_witness_canSendBack = (("file", Claimant, sampleFiling(Msa, true, defaultTerms, 60000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("sendBack", Neutral))
 pure def sometimesDeliveredWithoutReview(d: Dispute): bool = d.phase == Delivered and not(d.approved) and not(d.demo)
+pure val eval_witness_sometimesDeliveredWithoutReview = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform))
 ```
 
 ### Turning review off takes both parties or the clause
@@ -573,13 +579,45 @@ pure def alwaysDeliveredSaysWhetherReviewed(d: Dispute): bool =
 ### A neutral from the roster is assigned to the dispute
 
 The selection itself is [the roster](./roster.md); the dispute records the
-neutral it ended with.
+neutral it ended with. Each happened roster step is in the dispute's audit
+log: the conflict check's result, the disclosures being shown to both
+parties, and the assignment with how the neutral was chosen (joint choice,
+after strikes, or by the platform). A neutral is assigned only through
+that selection, never by a direct step that skips it: the passed conflict
+check and the disclosures shown for that neutral are in the log before the
+assignment.
 
 ```quint
 pure val neutralValues = Set(1, 2)
-pure def canAssignNeutral(d: Dispute, by: Actor, neutral: int): bool =
+pure val howValues = Set("Jointly", "AfterStrikes", "ByPlatform")
+pure def canRecordConflictCheck(d: Dispute, by: Actor, neutral: int): bool =
   by == Platform and neutral > 0 and d.neutral < 0 and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
-pure def assignNeutral(d: Dispute, by: Actor, neutral: int): Dispute = { ...d, neutral: neutral }
+pure def recordConflictCheck(d: Dispute, by: Actor, neutral: int, passed: bool): Dispute =
+  { ...d, log: d.log.append(ConflictCheckedEntry({ neutral: neutral, passed: passed })) }
+pure def canRecordDisclosuresShown(d: Dispute, by: Actor, neutral: int): bool =
+  by == Platform and neutral > 0 and d.neutral < 0 and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
+    and d.log.includes(ConflictCheckedEntry({ neutral: neutral, passed: true }))
+pure def recordDisclosuresShown(d: Dispute, by: Actor, neutral: int): Dispute =
+  { ...d, log: d.log.append(DisclosuresShownEntry({ neutral: neutral })) }
+pure def canAssignNeutral(d: Dispute, by: Actor, neutral: int, how: str): bool =
+  by == Platform and neutral > 0 and d.neutral < 0 and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
+    and (how == "Jointly" or how == "AfterStrikes" or how == "ByPlatform")
+    and d.log.includes(ConflictCheckedEntry({ neutral: neutral, passed: true }))
+    and d.log.includes(DisclosuresShownEntry({ neutral: neutral }))
+pure def assignNeutral(d: Dispute, by: Actor, neutral: int, how: str): Dispute =
+  { ...d, neutral: neutral, log: d.log.append(NeutralAssignedEntry({ neutral: neutral, how: how })) }
+pure def stepAssignmentIsLogged(before: Dispute, after: Dispute): bool =
+  (before.neutral < 0 and after.neutral >= 0) implies
+    (after.log.includes(NeutralAssignedEntry({ neutral: after.neutral, how: "Jointly" }))
+      or after.log.includes(NeutralAssignedEntry({ neutral: after.neutral, how: "AfterStrikes" }))
+      or after.log.includes(NeutralAssignedEntry({ neutral: after.neutral, how: "ByPlatform" })))
+pure def alwaysAssignedNeutralWasClearedAndDisclosed(d: Dispute): bool =
+  d.neutral >= 0 implies
+    (d.log.includes(ConflictCheckedEntry({ neutral: d.neutral, passed: true }))
+      and d.log.includes(DisclosuresShownEntry({ neutral: d.neutral })))
+pure val eval_witness_canRecordConflictCheck = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("recordConflictCheck", Platform, 1, true))
+pure val eval_witness_canRecordDisclosuresShown = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1))
+pure val eval_witness_canAssignNeutral = (("file", Claimant, sampleFiling(Msa, true, defaultTerms, 60000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"))
 ```
 
 ## Story: Rounds, deadlines and release
@@ -742,7 +780,8 @@ pure def adopt(d: Dispute, by: Actor): Dispute =
 pure def alwaysAwardAdoptedByANamedArbitrator(d: Dispute): bool =
   d.phase == Awarded implies (modeOf(d) == ModeD and d.neutral >= 0 and d.approved)
 pure def sometimesAwarded(d: Dispute): bool = d.phase == Awarded
-pure val eval_witness_sometimesAwarded = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("assignNeutral", Platform, 1), ("verifyCompany", Platform, Claimant, true), ("verifyCompany", Platform, Respondent, true), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("adopt", Neutral))
+pure val eval_witness_sometimesAwarded = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("verifyCompany", Platform, Claimant, true), ("verifyCompany", Platform, Respondent, true), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("adopt", Neutral))
+pure val eval_witness_canAdopt = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("verifyCompany", Platform, Claimant, true), ("verifyCompany", Platform, Respondent, true), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("adopt", Neutral))
 ```
 
 ### Non-participation leads to an award on the evidence, never a default award
@@ -750,7 +789,7 @@ pure val eval_witness_sometimesAwarded = (("file", Claimant, sampleFiling(Msa, t
 ```quint
 pure def alwaysAwardRestsOnEvidence(d: Dispute): bool = d.phase == Awarded implies d.current.evidence.length() > 0
 pure def sometimesAwardWithoutRespondent(d: Dispute): bool = d.phase == Awarded and d.respondentAbsent
-pure val eval_witness_sometimesAwardWithoutRespondent = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("clock", Platform, 15), ("goAheadWithout", Platform), ("assignNeutral", Platform, 1), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("decideVerification", Neutral), ("adopt", Neutral))
+pure val eval_witness_sometimesAwardWithoutRespondent = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("clock", Platform, 15), ("goAheadWithout", Platform), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("decideVerification", Neutral), ("adopt", Neutral))
 ```
 
 ### AI-generated material from outside the record is disclosed before the arbitrator relies on it
@@ -758,6 +797,7 @@ pure val eval_witness_sometimesAwardWithoutRespondent = (("file", Claimant, samp
 ```quint
 pure def canDiscloseOutsideMaterial(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and d.phase == Proposed
 pure def discloseOutsideMaterial(d: Dispute, by: Actor): Dispute = { ...d, outsideMaterialDisclosed: true, log: d.log.append(DisclosureEntry) }
+pure val eval_witness_canDiscloseOutsideMaterial = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral))
 ```
 
 ### A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused
@@ -769,6 +809,7 @@ safeguards; the award then also needs the arbitrator's own confirmation.
 ```quint
 pure def canConfirmPersonalDecision(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and d.california and modeOf(d) == ModeD
 pure def confirmPersonalDecision(d: Dispute, by: Actor): Dispute = { ...d, personalDecisionConfirmed: true }
+pure val eval_witness_canConfirmPersonalDecision = (("file", Claimant, sampleFiling(Safe, true, modeDTerms, 20000, true)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("confirmPersonalDecision", Neutral))
 pure def alwaysCaliforniaAwardConfirmed(d: Dispute): bool =
   (d.phase == Awarded and d.california) implies d.personalDecisionConfirmed
 ```
@@ -781,6 +822,7 @@ a respondent who took no part; an unresolved check goes to the arbitrator.
 ```quint
 pure def canDecideVerification(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and not(isClosed(d.phase)) and d.phase != Draft
 pure def decideVerification(d: Dispute, by: Actor): Dispute = { ...d, verificationDecided: true, log: d.log.append(VerificationDecidedEntry) }
+pure val eval_witness_canDecideVerification = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("decideVerification", Neutral))
 pure def alwaysAwardWaitedForVerification(d: Dispute): bool =
   d.phase == Awarded implies (bothParties(d.verified) or d.verificationDecided)
 ```

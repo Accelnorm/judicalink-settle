@@ -447,6 +447,10 @@ export interface FilingForm {
   readonly kind: string;
   readonly respondentName: string;
   readonly respondentEmail?: string;
+  readonly claimantName?: string;
+  readonly claimantCompany?: string;
+  readonly respondentCompany?: string;
+  readonly relatedEntities?: string[];
   readonly claimantInUs: boolean;
   readonly respondentInUs: boolean;
   readonly amount: number;
@@ -912,6 +916,9 @@ export interface ReviewQueueEntryView {
   readonly reason: string;
   readonly heldForReviewer: boolean;
   readonly neutral: number;
+  readonly neutralName: string | null;
+  readonly neutralEmail: string | null;
+  readonly assignedVia: string | null;
   readonly sampleDrawn: boolean;
   readonly sampled: boolean;
   readonly flagged: boolean;
@@ -927,6 +934,9 @@ const queueEntryOf = (value: unknown): ReviewQueueEntryView | undefined => {
     reason: typeof value.reason === "string" ? value.reason : "",
     heldForReviewer: value.heldForReviewer === true,
     neutral: typeof value.neutral === "number" ? value.neutral : -1,
+    neutralName: typeof value.neutralName === "string" ? value.neutralName : null,
+    neutralEmail: typeof value.neutralEmail === "string" ? value.neutralEmail : null,
+    assignedVia: typeof value.assignedVia === "string" ? value.assignedVia : null,
     sampleDrawn: value.sampleDrawn === true,
     sampled: value.sampled === true,
     flagged: value.flagged === true,
@@ -953,6 +963,8 @@ export interface ReviewDetailView {
   readonly sampleDrawn: boolean;
   readonly sampled: boolean;
   readonly assignedReviewerEmail: string | null;
+  readonly assignedNeutralName: string | null;
+  readonly assignedVia: string | null;
 }
 
 export interface ReviewActionResult {
@@ -986,12 +998,9 @@ export async function loadReviewDetail(id: string): Promise<ReviewDetailView> {
     sampleDrawn: body.sampleDrawn === true,
     sampled: body.sampled === true,
     assignedReviewerEmail: typeof body.assignedReviewerEmail === "string" ? body.assignedReviewerEmail : null,
+    assignedNeutralName: typeof body.assignedNeutralName === "string" ? body.assignedNeutralName : null,
+    assignedVia: typeof body.assignedVia === "string" ? body.assignedVia : null,
   };
-}
-
-/** Assigns the local dev neutral to this dispute (the seam ticket 11 replaces), as the signed-in dev reviewer. */
-export async function assignReviewNeutral(id: string): Promise<ReviewActionResult> {
-  return reviewActionOf(await call(`/api/disputes/${id}/review/assign`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
 }
 
 /** Approves this queued proposal, with the reviewer's edits when given, as the signed-in dev reviewer. */
@@ -1014,6 +1023,161 @@ export async function flagForReview(id: string): Promise<ReviewActionResult> {
 /** Asks to turn review off, as the signed-in party; it takes effect only when both parties have asked (or the clause did). */
 export async function askReviewOff(id: string): Promise<ReviewActionResult> {
   return reviewActionOf(await call(`/api/disputes/${id}/review/ask-off`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** One neutral as a party sees them on the roster: pass/fail and disclosures only, never affiliations. */
+export interface RosterNeutralView {
+  readonly id: number;
+  readonly name: string;
+  readonly kind: string;
+  readonly licence: string;
+  readonly jurisdiction: string;
+  readonly conflict: string;
+  readonly eligible: boolean;
+  readonly struck: boolean;
+  readonly disclosuresShownToYou: boolean;
+  readonly disclosuresShownToBoth: boolean;
+  readonly disclosureText: string | null;
+}
+
+/** One dispute's roster selection as a party sees it. */
+export interface RosterView {
+  readonly neutrals: readonly RosterNeutralView[];
+  readonly chosen: number;
+  readonly how: string;
+  readonly claimantChoice: number;
+  readonly respondentChoice: number;
+  readonly struck: readonly number[];
+  readonly strikesDone: readonly string[];
+  readonly assigned: { readonly id: number; readonly name: string; readonly kind: string; readonly how: string } | null;
+}
+
+const rosterNeutralOf = (value: unknown): RosterNeutralView | undefined => {
+  if (!isRecord(value) || typeof value.id !== "number" || typeof value.name !== "string") return undefined;
+  return {
+    id: value.id,
+    name: value.name,
+    kind: typeof value.kind === "string" ? value.kind : "",
+    licence: typeof value.licence === "string" ? value.licence : "",
+    jurisdiction: typeof value.jurisdiction === "string" ? value.jurisdiction : "",
+    conflict: typeof value.conflict === "string" ? value.conflict : "not-checked",
+    eligible: value.eligible === true,
+    struck: value.struck === true,
+    disclosuresShownToYou: value.disclosuresShownToYou === true,
+    disclosuresShownToBoth: value.disclosuresShownToBoth === true,
+    disclosureText: typeof value.disclosureText === "string" ? value.disclosureText : null,
+  };
+};
+
+/** Reads one roster action answer into the party view and the dispute state it carries. */
+export interface RosterActionResult {
+  readonly roster: RosterView | undefined;
+  readonly state: Dispute | undefined;
+}
+
+const rosterActionOf = (body: unknown): RosterActionResult => {
+  const rosterRaw = isRecord(body) && isRecord(body.roster) ? body.roster : undefined;
+  const selection = rosterRaw !== undefined && isRecord(rosterRaw.selection) ? rosterRaw.selection : isRecord(body) && isRecord(body.selection) ? body.selection : undefined;
+  const neutralsRaw = rosterRaw !== undefined && Array.isArray(rosterRaw.neutrals) ? rosterRaw.neutrals.map(rosterNeutralOf) : undefined;
+  const fromRoster = rosterRaw !== undefined && selection !== undefined && neutralsRaw !== undefined && !neutralsRaw.some((item) => item === undefined);
+  let roster: RosterView | undefined;
+  if (fromRoster) {
+    const assignedRaw = isRecord(rosterRaw.assigned) ? rosterRaw.assigned : undefined;
+    roster = {
+      neutrals: neutralsRaw as RosterNeutralView[],
+      chosen: typeof selection.chosen === "number" ? selection.chosen : -1,
+      how: typeof selection.how === "string" ? selection.how : "NotYet",
+      claimantChoice: typeof selection.claimantChoice === "number" ? selection.claimantChoice : -1,
+      respondentChoice: typeof selection.respondentChoice === "number" ? selection.respondentChoice : -1,
+      struck: Array.isArray(selection.struck) ? (selection.struck.filter((item) => typeof item === "number") as number[]) : [],
+      strikesDone: Array.isArray(selection.strikesDone) ? (selection.strikesDone.filter((item) => typeof item === "string") as string[]) : [],
+      assigned:
+        assignedRaw !== undefined && typeof assignedRaw.id === "number"
+          ? {
+              id: assignedRaw.id,
+              name: typeof assignedRaw.name === "string" ? assignedRaw.name : "",
+              kind: typeof assignedRaw.kind === "string" ? assignedRaw.kind : "",
+              how: typeof assignedRaw.how === "string" ? assignedRaw.how : "",
+            }
+          : null,
+    };
+  }
+  return { roster, state: isRecord(body) && isRecord(body.state) ? stateOf(body) : undefined };
+};
+
+const rosterPost = async (id: string, suffix: string, bodyValue: unknown): Promise<RosterActionResult> =>
+  rosterActionOf(
+    await call(`/api/disputes/${id}/roster/${suffix}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(bodyValue),
+    }),
+  );
+
+/** This dispute's roster selection, as the signed-in party sees it. */
+export async function loadRoster(id: string): Promise<RosterView | undefined> {
+  const body = await call(`/api/disputes/${id}/roster`);
+  return rosterActionOf(body).roster;
+}
+
+/** Records that this party was shown one neutral's disclosures; the disclosure counts as shown to both only once both parties view it. */
+export async function viewDisclosures(id: string, neutral: number): Promise<RosterActionResult> {
+  return rosterPost(id, "disclose-view", { neutral });
+}
+
+/** Chooses a neutral jointly with the other party: assignment happens only when both parties choose the same eligible neutral. */
+export async function chooseNeutral(id: string, neutral: number): Promise<RosterActionResult> {
+  return rosterPost(id, "choose", { neutral });
+}
+
+/** Strikes a neutral from this dispute; a struck neutral is never assigned. */
+export async function strikeNeutral(id: string, neutral: number): Promise<RosterActionResult> {
+  return rosterPost(id, "strike", { neutral });
+}
+
+/** Finishes this party's strikes; assignment after strikes needs both parties to finish. */
+export async function finishStrikes(id: string): Promise<RosterActionResult> {
+  return rosterPost(id, "finish-strikes", {});
+}
+
+/** The local operator-dev profile check for one neutral (localhost only; production admin authentication is blocked on the owner). */
+export async function checkRosterProfile(id: string, neutral: number): Promise<RosterActionResult> {
+  const body = await call(`/api/disputes/${id}/roster/check-profile`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-acting-as": "Operator" },
+    body: JSON.stringify({ neutral }),
+  });
+  return rosterActionOf(body);
+}
+
+/** Runs the platform's local conflict check for one neutral against both parties' filing names and related entities (localhost dev step). */
+export async function runRosterConflictCheck(id: string, neutral: number): Promise<RosterActionResult> {
+  const body = await call(`/api/disputes/${id}/roster/conflict-check`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-acting-as": "Platform" },
+    body: JSON.stringify({ neutral }),
+  });
+  return rosterActionOf(body);
+}
+
+/** Platform assignment with no strikes begun: the first eligible neutral, or the named one where given (localhost dev step). */
+export async function assignRosterByPlatform(id: string, neutral?: number): Promise<RosterActionResult> {
+  const body = await call(`/api/disputes/${id}/roster/assign-by-platform`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-acting-as": "Platform" },
+    body: JSON.stringify(neutral === undefined ? {} : { neutral }),
+  });
+  return rosterActionOf(body);
+}
+
+/** Platform assignment after both parties finished striking: an eligible neutral neither struck, or the named one where given (localhost dev step). */
+export async function assignRosterAfterStrikes(id: string, neutral?: number): Promise<RosterActionResult> {
+  const body = await call(`/api/disputes/${id}/roster/assign-after-strikes`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-acting-as": "Platform" },
+    body: JSON.stringify(neutral === undefined ? {} : { neutral }),
+  });
+  return rosterActionOf(body);
 }
 
 /** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */

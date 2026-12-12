@@ -17,7 +17,9 @@ with.
 
 ### A neutral is eligible after a profile check, a passed conflict check and disclosures shown to both parties
 
-The conflict check's result is logged either way.
+The conflict check's result is logged either way, in the dispute's audit
+log, together with the disclosures being shown to both parties and the
+assignment itself.
 
 ```quint
 import submissions.* from "./submissions"
