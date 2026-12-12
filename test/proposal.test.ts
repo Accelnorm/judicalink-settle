@@ -4,7 +4,7 @@
 // step cannot move the merits, the leak check flags planted passages and holds, and the canonical bytes are one
 // byte-identical content for both parties. Every canary below is invented for these tests.
 import { describe, expect, it } from "vitest";
-import { agree, canGoAheadWithout, canPay, canSign, clock, deliver, draft, enabled, feesPaid, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, startRun, initial as disputeInitial } from "../gen/dispute.ts";
+import { agree, canDeliver, canGoAheadWithout, canPay, canSign, clock, deliver, disclosuresSufficient, draft, enabled, feesPaid, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, startRun, initial as disputeInitial } from "../gen/dispute.ts";
 import { citesOnlySharedRecord } from "../gen/submissions.ts";
 import { CITATION_JACOB_YOUNGS, CITATION_MADE_UP, checkCitations, citationLabel, presentsAsEstablished, recordedCitationChecker } from "../src/citations.ts";
 import { EncryptedDocumentStore, memoryAdapter, type DocumentView, type StorageAdapter } from "../src/documents.ts";
@@ -462,7 +462,7 @@ describe("live Mode B proposal", () => {
     expect(liveRunStartGate(absent, [docView(1, "Claimant", "Shared")], [])).toEqual({ ok: true });
   });
 
-  // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "A non-participation proposal carries its label and binds nobody in Mode B"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
+  // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "A non-participation proposal carries its label and binds nobody in Mode B"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"
   it("goes ahead only under a clause, on proof of service, after the joining deadline, on the claimant's payment alone; the labelled proposal binds nobody and the respondent's share stays unpaid", () => {
     const served = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     expect(served.log).toContainEqual({ tag: "ServiceProofEntry", day: 0, method: "email", recipient: "respondent@example.test", servedAtMs: 0, evidence: "dev-localhost inbox entry dev-notice_witness (dev only)" });
@@ -478,9 +478,14 @@ describe("live Mode B proposal", () => {
     expect(absent.paid).toEqual(["Claimant"]);
     expect(feesPaid(absent)).toBe(true);
     expect(canPay(absent, "Respondent")).toBe(false);
+    expect(disclosuresSufficient(absent, true, false)).toBe(true);
+    expect(disclosuresSufficient(absent, false, true)).toBe(false);
+    expect(disclosuresSufficient(served, true, false)).toBe(false);
+    expect(disclosuresSufficient(served, true, true)).toBe(true);
     const drafted = draft(startRun(absent, "Platform"), "Platform", 5, [1], 5);
     expect(drafted.current.respondentAbsent).toBe(true);
     expect(drafted.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1], respondentAbsent: true });
+    expect(canDeliver(drafted, "Platform")).toBe(true);
     const delivered = deliver(drafted, "Platform");
     expect(delivered.phase).toBe("Delivered");
     expect(canSign(delivered, "Claimant", true)).toBe(false);

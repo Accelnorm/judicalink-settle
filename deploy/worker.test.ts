@@ -1032,7 +1032,6 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect((yield* post(`/api/disputes/${expiryId}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
   expect((yield* post(`/api/disputes/${expiryId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
   expect((yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryClaimant)).status).toBe(200);
-  expect((yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryRespondent)).status).toBe(200);
   expect((yield* post(`/api/disputes/${expiryId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
   expect((yield* post(`/api/disputes/${expiryId}/review/approve`, {}, absentReviewer)).status).toBe(200);
   const absentDelivered = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
