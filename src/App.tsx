@@ -566,16 +566,16 @@ export function App() {
       await refreshReview();
     });
 
-  const doChooseGemini = () =>
+  const doChooseModel = (provider: "Claude" | "Gemini") =>
     run(async () => {
       if (id === undefined) return;
-      const answer = await chooseModel(id, "Gemini");
+      const answer = await chooseModel(id, provider);
       changes.current += 1;
       setDispute(answer);
       setLiveMessage(
-        answer.model === "Gemini"
-          ? `Both parties have now chosen Gemini, so both advocates and the neutral step will use it (${modelVersion("Gemini")}), recorded in the audit log with its version.`
-          : "Your choice of Gemini is recorded. The default Claude stays in place until both parties have chosen Gemini or the clause named it: neither party can choose alone.",
+        answer.model === provider && answer.modelAsks.length === 2
+          ? `Both parties have now chosen ${provider}, so both advocates and the neutral step will use it (${modelVersion(provider)}), recorded in the audit log with its version.`
+          : `Your choice of ${provider} is recorded. The model in place stays until both parties have asked for the same provider or the clause named it: neither party can choose alone.`,
       );
       setLiveRun(await loadLiveRun(id));
     });
@@ -1607,12 +1607,25 @@ export function App() {
                     type="button"
                     className="rounded border px-3 py-1 disabled:opacity-40"
                     disabled={busy || dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
-                    onClick={() => void doChooseGemini()}
+                    onClick={() => void doChooseModel("Gemini")}
                   >
                     Choose Gemini (needs both parties)
                   </button>
                 </div>
               )}
+              {(dispute.model === "Gemini" || dispute.askedModel === "Gemini") &&
+                canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Claude") && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="rounded border px-3 py-1 disabled:opacity-40"
+                      disabled={busy || (dispute.askedModel === "Claude" && dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant"))}
+                      onClick={() => void doChooseModel("Claude")}
+                    >
+                      Choose Claude, the default (needs both parties)
+                    </button>
+                  </div>
+                )}
               {dispute.modelAsks.length > 0 && dispute.model !== "Gemini" && (
                 <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. It takes both parties or the clause; neither party can choose alone.</p>
               )}

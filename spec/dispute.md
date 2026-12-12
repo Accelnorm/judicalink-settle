@@ -47,7 +47,7 @@ type Entry =
   | ServiceProofEntry({ day: int, method: str, recipient: str, servedAtMs: int, evidence: str })
   | JoinedEntry
   | WentAheadWithoutRespondent
-  | ModelChosen({ provider: Provider, model: str })
+  | ModelChosen({ provider: Provider, modelVersion: str })
   | ProposalEntry({ version: int, provider: Provider, modelVersion: str, evidence: List[int], respondentAbsent: bool })
   | ReviewEntry({ version: int, edited: bool })
   | SentBackEntry({ version: int })
@@ -375,24 +375,28 @@ pure def stepGoingAheadCollectsNoPayment(before: Dispute, after: Dispute): bool 
 
 Before the first run. A choice the parties make together is recorded in
 the audit log with the provider and its model version, as the log records
-the model of every run below.
+the model of every run below. Either party may change their ask before
+the first run; a changed ask takes effect only when both parties have
+asked for the same provider, so returning to the default after choosing
+another provider takes both parties too, and is logged the same way. No
+joint choice can strand a dispute on a provider that is off.
 
 ```quint
 pure val providerValues = Set(Claude, Gemini)
 pure def canChooseModel(d: Dispute, by: Actor, provider: Provider): bool =
-  isParty(by) and d.round == 0 and not(d.demo) and d.terms.model == DefaultModel and not(bothParties(d.modelAsks))
+  isParty(by) and d.round == 0 and not(d.demo) and d.terms.model == DefaultModel
     and (d.phase == Filed or d.phase == Served or d.phase == Open)
 pure def chooseModel(d: Dispute, by: Actor, provider: Provider): Dispute =
   val asks = if (d.modelAsks.size() == 0 or d.askedModel == provider) d.modelAsks.union(Set(by)) else Set(by)
   val agreed = bothParties(asks)
   { ...d, modelAsks: asks, askedModel: provider,
      model: if (agreed) provider else d.model,
-     log: if (agreed) d.log.append(ModelChosen({ provider: provider, model: modelVersion(provider) })) else d.log }
+     log: if (agreed) d.log.append(ModelChosen({ provider: provider, modelVersion: modelVersion(provider) })) else d.log }
 pure def alwaysModelIsDefaultClauseOrJoint(d: Dispute): bool =
   d.phase != Draft implies
-    ((d.model == providerOf(d.terms.model) or (bothParties(d.modelAsks) and d.askedModel == d.model))
+    ((d.model == providerOf(d.terms.model) or d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) })))
       and ((d.terms.model == DefaultModel and bothParties(d.modelAsks) and d.askedModel == d.model)
-        implies d.log.includes(ModelChosen({ provider: d.model, model: modelVersion(d.model) }))))
+        implies d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) }))))
 pure def sometimesGeminiChosenJointly(d: Dispute): bool = d.model == Gemini and d.terms.model == DefaultModel
 pure val eval_witness_sometimesGeminiChosenJointly = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("chooseModel", Claimant, Gemini), ("chooseModel", Respondent, Gemini))
 ```

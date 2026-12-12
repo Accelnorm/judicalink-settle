@@ -1212,9 +1212,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ accepted: true, state: applied.state });
   }
 
+  private configFor(state: Dispute) {
+    return { ...modelConfigFor(state.model), termsConfirmed: uploadGate.providerStatus(state.model).termsConfirmed };
+  }
+
   private runAnswer(state: Dispute, run: StoredRun | undefined, status = 200): Response {
-    const config =
-      run?.demoId === "upload" ? { ...modelConfigFor(state.model), termsConfirmed: uploadGate.status().termsConfirmed } : modelConfigFor(state.model);
+    const config = this.configFor(state);
     return json({ accepted: status === 200, state: this.partyStateView(state), run: run ?? null, config, uploads: uploadGate.status() }, status);
   }
 
@@ -1366,7 +1369,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Response {
-    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: modelConfigFor(state.model), geminiRealAllowed: uploadGate.realAllowed("Gemini") }, status);
+    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: this.configFor(state), geminiRealAllowed: uploadGate.realAllowed("Gemini") }, status);
   }
 
   private async proposalView(request: Request): Promise<Response> {
@@ -1505,7 +1508,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if ((await store.privateLimitOf(owner)) !== undefined) limitOwners.push(owner);
       }
       const gate = liveRunStartGate(state, documents, limitOwners, { geminiRealAllowed: uploadGate.realAllowed("Gemini") });
-      if (!gate.ok) return json({ accepted: false, error: gate.message, state: this.partyStateView(state), run: this.partyRunView(state, existing) ?? null, config: modelConfigFor(state.model) }, 409);
+      if (!gate.ok) return json({ accepted: false, error: gate.message, state: this.partyStateView(state), run: this.partyRunView(state, existing) ?? null, config: this.configFor(state) }, 409);
       const run: StoredLiveRun = { stage: "claimant-merits", citationLog: [] };
       this.saveLiveRun(run);
       return this.liveAnswer(state, run);
@@ -1525,7 +1528,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
           error: providerGate.message,
           state: this.partyStateView(runState),
           run: this.partyRunView(runState, run) ?? null,
-          config: modelConfigFor(runState.model),
+          config: this.configFor(runState),
         },
         409,
       );
@@ -1597,7 +1600,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
               error: "the neutral step cited evidence outside the shared record, so nothing was drafted",
               state: this.partyStateView(errorState),
               run: this.partyRunView(errorState, run) ?? null,
-              config: modelConfigFor(errorState.model),
+              config: this.configFor(errorState),
             },
             409,
           );
@@ -1618,7 +1621,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if (dealState.phase !== "Drafting") return this.liveAnswer(dealState, run, 409);
         if (!meritsEvidenceOnSharedRecord(documents, merits.evidence) || merits.evidence.length === 0) {
           return json(
-            { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: modelConfigFor(dealState.model) },
+            { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: this.configFor(dealState) },
             409,
           );
         }
@@ -1671,7 +1674,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: merits.merits }, by);
         if ("error" in drafted) return this.liveAnswer(drafted.state, run, drafted.status);
         if (drafted.state.current.merits !== merits.merits) {
-          return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: this.partyStateView(drafted.state), run: this.partyRunView(drafted.state, run) ?? null, config: modelConfigFor(drafted.state.model) }, 500);
+          return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: this.partyStateView(drafted.state), run: this.partyRunView(drafted.state, run) ?? null, config: this.configFor(drafted.state) }, 500);
         }
         const limits = await store.privateLimits();
         const limitsSignal = proposalSignalFor(limits.claimant, limits.respondent, merits.merits);
@@ -1741,7 +1744,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     } catch (error) {
       const errorState = await this.stateNow().catch(() => undefined);
       const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...partyRun } = run;
-      return json({ error: error instanceof Error ? error.message : "the live run failed", run: errorState !== undefined && this.proposalDeliveredFor(errorState, run.proposalVersion) ? run : partyRun, config: modelConfigFor(errorState?.model ?? runState.model) }, 500);
+      return json({ error: error instanceof Error ? error.message : "the live run failed", run: errorState !== undefined && this.proposalDeliveredFor(errorState, run.proposalVersion) ? run : partyRun, config: this.configFor(errorState ?? runState) }, 500);
     }
   }
 

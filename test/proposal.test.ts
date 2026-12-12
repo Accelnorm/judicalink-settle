@@ -476,7 +476,14 @@ describe("live Mode B proposal", () => {
     expect(liveRunStartGate(oneAsk, docs, [])).toEqual({ ok: true });
     const bothAsk = chooseModel(oneAsk, "Respondent", "Gemini");
     expect(bothAsk.model).toBe("Gemini");
-    expect(bothAsk.log).toContainEqual({ tag: "ModelChosen", provider: "Gemini", model: "gemini-2.5-pro" });
+    expect(bothAsk.log).toContainEqual({ tag: "ModelChosen", provider: "Gemini", modelVersion: "gemini-2.5-pro" });
+    const backOne = chooseModel(bothAsk, "Claimant", "Claude");
+    expect(backOne.model).toBe("Gemini");
+    expect(backOne.modelAsks).toEqual(["Claimant"]);
+    const backBoth = chooseModel(backOne, "Respondent", "Claude");
+    expect(backBoth.model).toBe("Claude");
+    expect(backBoth.log).toContainEqual({ tag: "ModelChosen", provider: "Claude", modelVersion: "claude-opus-5-5" });
+    expect(liveRunStartGate(backBoth, docs, [])).toEqual({ ok: true });
     expect(liveRunStartGate(bothAsk, docs, [])).toEqual({
       ok: false,
       reason: "provider-off",

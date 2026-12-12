@@ -756,7 +756,6 @@ export interface LiveRun {
   readonly proposalVersion?: number;
   readonly citationLog: readonly CitationCheck[];
   readonly config: ModelConfig;
-  readonly geminiRealAllowed?: boolean;
 }
 
 export interface LiveProgress {
@@ -831,7 +830,6 @@ const liveRunOf = (body: unknown): LiveRun => {
       inferenceGeo: "us",
       termsConfirmed: config.termsConfirmed,
     },
-    geminiRealAllowed: isRecord(body) && body.geminiRealAllowed === true,
   };
 };
 
