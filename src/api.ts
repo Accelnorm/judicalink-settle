@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"
 // The page's client of the Worker in deploy/worker.ts. What comes back is read through the generated parseState.
 import { shownAs } from "../gen/citations.ts";
 import type { CheckResult } from "../gen/citations.ts";
@@ -1085,6 +1085,105 @@ export async function loadReleaseNotices(id: string): Promise<readonly ReleaseNo
   const notices = raw.map(releaseNoticeOf);
   if (notices.some((notice) => notice === undefined)) throw new Error("The server answered something that is not a release notice list");
   return notices as ReleaseNotice[];
+}
+
+/** One party's signature record, as the signing provider keeps it: envelope, document hash and the stored authority statement. */
+export interface SignatureRecordView {
+  readonly id: string;
+  readonly party: string;
+  readonly version: number;
+  readonly documentHash: string;
+  readonly authorityStatement: string;
+  readonly status: string;
+  readonly signedAtMs: number | null;
+}
+
+const signatureRecordOf = (value: unknown): SignatureRecordView | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.id !== "string" ||
+    typeof value.party !== "string" ||
+    typeof value.version !== "number" ||
+    typeof value.documentHash !== "string" ||
+    typeof value.authorityStatement !== "string" ||
+    typeof value.status !== "string" ||
+    (value.signedAtMs !== null && typeof value.signedAtMs !== "number")
+  ) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    party: value.party,
+    version: value.version,
+    documentHash: value.documentHash,
+    authorityStatement: value.authorityStatement,
+    status: value.status,
+    signedAtMs: value.signedAtMs,
+  };
+};
+
+/** The signed settlement agreement either party can download once the dispute settles: same text for both parties. */
+export interface SettlementAgreementView {
+  readonly disputeId: string;
+  readonly version: number;
+  readonly closedOn: number;
+  readonly rulesVersion: number;
+  readonly text: string;
+  readonly hash: string;
+}
+
+const settlementAgreementOf = (value: unknown): SettlementAgreementView | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.disputeId !== "string" ||
+    typeof value.version !== "number" ||
+    typeof value.closedOn !== "number" ||
+    typeof value.rulesVersion !== "number" ||
+    typeof value.text !== "string" ||
+    typeof value.hash !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    disputeId: value.disputeId,
+    version: value.version,
+    closedOn: value.closedOn,
+    rulesVersion: value.rulesVersion,
+    text: value.text,
+    hash: value.hash,
+  };
+};
+
+/** What signing back answers: the state it led to, this party's signature record, and the agreement when this signature settled the dispute. */
+export interface SigningResult {
+  readonly state: Dispute;
+  readonly signature: SignatureRecordView;
+  readonly agreement: SettlementAgreementView | null;
+}
+
+/** Signs the delivered proposal version as the signed-in party, stating their authority; the statement is stored with the signature. */
+export async function signProposal(id: string): Promise<SigningResult> {
+  const body = await call(`/api/disputes/${id}/sign`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ authority: true }),
+  });
+  const signature = signatureRecordOf((body as { signature?: unknown } | null)?.signature);
+  if (signature === undefined) throw new Error("The server answered something that is not a signature record");
+  const rawAgreement = (body as { agreement?: unknown } | null)?.agreement;
+  const agreement = rawAgreement === undefined || rawAgreement === null ? null : settlementAgreementOf(rawAgreement);
+  if (rawAgreement !== undefined && rawAgreement !== null && agreement === undefined) {
+    throw new Error("The server answered something that is not a settlement agreement");
+  }
+  return { state: stateOf(body), signature, agreement: agreement ?? null };
+}
+
+/** The signed settlement agreement for this dispute, as either party downloads it once settled. */
+export async function loadSettlementAgreement(id: string): Promise<SettlementAgreementView> {
+  const body = await call(`/api/disputes/${id}/settlement-agreement`);
+  const agreement = settlementAgreementOf((body as { agreement?: unknown } | null)?.agreement);
+  if (agreement === undefined) throw new Error("The server answered something that is not a settlement agreement");
+  return agreement;
 }
 
 /** One neutral as a party sees them on the roster: pass/fail and disclosures only, never affiliations. */

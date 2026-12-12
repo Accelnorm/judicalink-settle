@@ -158,9 +158,55 @@ layer(KeyValueStore.layerMemory)((it) => {
         assert.strictEqual(half.phase, "Delivered")
         assert.strictEqual(settled.phase, "Settled")
         assert.deepStrictEqual(settled.log.slice(-2), [
-          { tag: "SignedEntry", signer: "Claimant", version: 1 },
-          { tag: "SignedEntry", signer: "Respondent", version: 1 },
+          { tag: "SignedEntry", signer: "Claimant", version: 1, authority: true },
+          { tag: "SignedEntry", signer: "Respondent", version: 1, authority: true },
         ])
+      })
+    }
+  })
+
+  // spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"
+  it.effect("Signing needs the authority statement, and a new version cancels a partial signature on the old one", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      for (const label of toProposal) try take(label)
+      try take("Deliver the proposal")
+      const noStatement = try refusedAs({ type: "sign", authority: false }, "Claimant")
+      const half = try take("Sign as claimant")
+      try sendAs({ type: "respond" }, "Claimant")
+      try sendAs({ type: "startRun" }, "Platform")
+      const second = try sendAs({ type: "draft", merits: 6, evidence: [1], second: 6 }, "Platform")
+      try Effect.try(() => {
+        assert.strictEqual(noStatement, "Rejected")
+        assert.deepStrictEqual(half.signatures, ["Claimant"])
+        assert.strictEqual(second.current.version, 2)
+        assert.deepStrictEqual(second.signatures, [])
+        assert.isTrue(second.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "SignedEntry", signer: "Claimant", version: 1, authority: true })))
+      })
+    }
+  })
+
+  // spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Release and settlement record the close date"
+  it.effect("A fully signed version never changes: no further revision, proposal or signature is accepted once settled", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      for (const label of toProposal) try take(label)
+      try take("Deliver the proposal")
+      try take("Sign as claimant")
+      const settled = try take("Sign as respondent")
+      const respond = try refusedAs({ type: "respond" }, "Claimant")
+      const startRunRefused = try refusedAs({ type: "startRun" }, "Platform")
+      const draftRefused = try refusedAs({ type: "draft", merits: 9, evidence: [1], second: 9 }, "Platform")
+      const signRefused = try refusedAs({ type: "sign", authority: true }, "Claimant")
+      const after = try current()
+      try Effect.try(() => {
+        assert.strictEqual(settled.phase, "Settled")
+        assert.strictEqual(settled.closedOn, settled.today)
+        assert.strictEqual(respond, "Rejected")
+        assert.strictEqual(startRunRefused, "Rejected")
+        assert.strictEqual(draftRefused, "Rejected")
+        assert.strictEqual(signRefused, "Rejected")
+        assert.deepStrictEqual(after, settled)
       })
     }
   })
@@ -244,7 +290,7 @@ layer(KeyValueStore.layerMemory)((it) => {
         assert.strictEqual(half.deadline, 30)
         assert.strictEqual(released.phase, "Released")
         assert.strictEqual(released.closedOn, 31)
-        assert.isTrue(released.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "SignedEntry", signer: "Claimant", version: 1 })))
+        assert.isTrue(released.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "SignedEntry", signer: "Claimant", version: 1, authority: true })))
         assert.isTrue(released.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "ClosedEntry", phase: "Released", day: 31 })))
         assert.isTrue(alwaysReleasedIsRecorded(released))
       })
