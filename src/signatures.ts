@@ -77,6 +77,8 @@ const asRecord = (raw: string, input: { readonly disputeId: string; readonly par
       parsed.documentHash === input.documentHash &&
       typeof parsed.id === "string" &&
       parsed.authorityStatement === AUTHORITY_STATEMENT &&
+      typeof parsed.createdAtMs === "number" &&
+      (parsed.signedAtMs === null || typeof parsed.signedAtMs === "number") &&
       Array.isArray(parsed.audit)
       ? parsed
       : undefined;
@@ -218,8 +220,8 @@ export async function buildSettlementAgreement(input: {
     `Limits signal: ${proposal.limitsSignal === "WithinBothLimits" ? "within both private limits" : "not within both private limits"}.`,
     "",
     "Signatures:",
-    `Claimant signed at ${claimant.signedAtMs} ms (envelope ${claimant.id}, provider ${claimant.provider}, dev only: no real signature was made in this local build), stating: "${claimant.authorityStatement}"`,
-    `Respondent signed at ${respondent.signedAtMs} ms (envelope ${respondent.id}, provider ${respondent.provider}, dev only: no real signature was made in this local build), stating: "${respondent.authorityStatement}"`,
+    `Claimant signed at ${new Date(claimant.signedAtMs ?? 0).toISOString()} (envelope ${claimant.id}, provider ${claimant.provider}, dev only: no real signature was made in this local build), stating: "${claimant.authorityStatement}"`,
+    `Respondent signed at ${new Date(respondent.signedAtMs ?? 0).toISOString()} (envelope ${respondent.id}, provider ${respondent.provider}, dev only: no real signature was made in this local build), stating: "${respondent.authorityStatement}"`,
     "",
     "Each signer's statement of authority is stored in the dispute's audit log with their signature on this version.",
   ];

@@ -17,6 +17,7 @@ import {
   respond,
   sign,
   startRun,
+  verifyCompany,
   type Dispute,
 } from "../gen/dispute.ts";
 import { memoryAdapter } from "../src/documents.ts";
@@ -62,6 +63,30 @@ const proposalFor = (version: number) =>
   });
 
 describe("accept and sign", () => {
+  // spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"
+  it("above the verification threshold, a party cannot sign until their company check has passed", () => {
+    let state = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 300000 });
+    state = pay(state, "Claimant");
+    state = recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)");
+    state = acknowledge(state, "Respondent");
+    state = pay(state, "Respondent");
+    state = join(state, "Respondent");
+    state = startRun(state, "Platform");
+    state = draft(state, "Platform", 500, [1], 500);
+    state = deliver(state, "Platform");
+    expect(canSign(state, "Claimant", true)).toBe(false);
+    expect(canSign(state, "Respondent", true)).toBe(false);
+    state = verifyCompany(state, "Platform", "Claimant", true);
+    expect(canSign(state, "Claimant", true)).toBe(true);
+    expect(canSign(state, "Respondent", true)).toBe(false);
+    state = verifyCompany(state, "Platform", "Respondent", false);
+    expect(canSign(state, "Respondent", true)).toBe(false);
+    state = verifyCompany(state, "Platform", "Respondent", true);
+    const settled = sign(sign(state, "Claimant", true), "Respondent", true);
+    expect(settled.phase).toBe("Settled");
+    expect(settled.verified).toEqual(expect.arrayContaining(["Claimant", "Respondent"]));
+  });
+
   // spec/dispute.md, "A Mode B result binds only when every party signed the same version"
   it("signing needs the authority statement, and the settled log stores it for each signer", () => {
     const state = delivered();
@@ -142,8 +167,8 @@ describe("accept and sign", () => {
     expect(agreement?.text).toContain(`Proposal version 1 (SHA-256 ${hash})`);
     expect(agreement?.text).toContain("Merits number: $500");
     expect(agreement?.text).toContain("Payable in three monthly instalments after signing.");
-    expect(agreement?.text).toContain(`Claimant signed at 10 ms (envelope ${claimantRecord.id}`);
-    expect(agreement?.text).toContain(`Respondent signed at 20 ms (envelope ${respondentRecord.id}`);
+    expect(agreement?.text).toContain(`Claimant signed at 1970-01-01T00:00:00.010Z (envelope ${claimantRecord.id}`);
+    expect(agreement?.text).toContain(`Respondent signed at 1970-01-01T00:00:00.020Z (envelope ${respondentRecord.id}`);
     expect(agreement?.text.split(AUTHORITY_STATEMENT).length).toBe(3);
     expect(agreement?.text).not.toContain("12345");
     expect(agreement?.hash).toBe(await proposalHash(agreement?.text ?? ""));
