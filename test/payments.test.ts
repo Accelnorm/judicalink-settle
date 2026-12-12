@@ -11,8 +11,10 @@ import {
   canPay,
   canSetQuote,
   canStartRun,
+  clock,
   draft,
   feesPaid,
+  goAheadWithout,
   file,
   initial as disputeInitial,
   join,
@@ -379,5 +381,25 @@ describe("a quoted fee and an unpaid dispute", () => {
     expect(canPay(demo, "Claimant")).toBe(false);
     const demoCheckout = await createCheckoutFor(memoryAdapter(), DISPUTE_ID, demo, "Claimant");
     expect(demoCheckout.ok).toBe(false);
+  });
+
+  // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"
+  it("starts no checkout for the absent respondent's share, which stays unpaid and is never pursued, while the claimant's paid share lets the run go ahead", async () => {
+    const served = recordService(pay(filedAt(60000), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const absent = goAheadWithout(clock(served, "Platform", 15), "Platform");
+    expect(absent.respondentAbsent).toBe(true);
+    expect(absent.paid).toEqual(["Claimant"]);
+    expect(feesPaid(absent)).toBe(true);
+    expect(canStartRun(absent, "Platform")).toBe(true);
+    expect(canPay(absent, "Respondent")).toBe(false);
+    const store = memoryAdapter();
+    const respondentCheckout = await createCheckoutFor(store, DISPUTE_ID, absent, "Respondent");
+    expect(respondentCheckout.ok).toBe(false);
+    if (!respondentCheckout.ok) {
+      expect(respondentCheckout.status).toBe(409);
+      expect(respondentCheckout.message).toContain("do not allow this party to pay now");
+      expect(respondentCheckout.message).toContain("nothing was charged");
+    }
+    expect(await store.keysWithPrefix("paymentIntent:")).toEqual([]);
   });
 });

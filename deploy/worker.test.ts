@@ -859,6 +859,8 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     notices?: { id?: string }[];
     notice?: { joinDeadlineDay?: number; servedAtMs?: number; method?: string; recipient?: string; manualCompletion?: boolean; deliveryEvidence?: string; body?: string };
     payment?: { intentId?: string; amountCents?: number; party?: string };
+    proposal?: unknown;
+    run?: { stage?: string; claimantCase?: { side?: string; text?: string; evidence?: number[] }; respondentCase?: { side?: string; text?: string; evidence?: number[] } };
     user?: { email?: string; emailVerified?: boolean };
     inbox?: { email?: string; token?: string }[];
     disputes?: { id?: string; role?: string; phase?: string }[];
@@ -995,6 +997,38 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(lateCheckout.status).toBe(409);
   expect(lateCheckout.body.error).toContain("do not allow");
   expect((yield* post(`/api/disputes/${expiryId}/respondent/join`, {}, expiryRespondent)).status).toBe(409);
+
+  // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "A non-participation proposal carries its label and binds nobody in Mode B"; spec/dispute.md, "The respondent's unpaid share is never a debt"
+  const absentStart = yield* post(`/api/disputes/${expiryId}/live-run/start`, {}, expiryClaimant);
+  expect(absentStart.status).toBe(200);
+  expect(absentStart.body.run?.stage).toBe("claimant-merits");
+  const absentClaimantStep = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentClaimantStep.body.run?.stage).toBe("respondent-merits");
+  expect(absentClaimantStep.body.run?.claimantCase?.text).toContain("relies on evidence 1");
+  const absentRespondentStep = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentRespondentStep.body.run?.stage).toBe("neutral-merits");
+  expect(absentRespondentStep.body.run?.respondentCase?.side).toBe("Respondent");
+  expect(absentRespondentStep.body.run?.respondentCase?.text).toContain("relies on evidence 1 from the shared record");
+  expect(absentRespondentStep.body.run?.respondentCase?.evidence).toEqual([1]);
+  const absentNeutralStep = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentNeutralStep.body.run?.stage).toBe("deal-terms");
+  const absentDraftStep = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentDraftStep.body.run?.stage).toBe("delivery");
+  expect(absentDraftStep.body.state?.phase).toBe("Proposed");
+  expect(absentDraftStep.body.state?.respondentAbsent).toBe(true);
+  expect(absentDraftStep.body.state?.current.respondentAbsent).toBe(true);
+  expect(absentDraftStep.body.state?.paid).toEqual(["Claimant"]);
+  expect(absentDraftStep.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1], respondentAbsent: true });
+  const absentProposal = yield* callI(`${base}/api/disputes/${expiryId}/proposal`, { headers: { cookie: expiryClaimant } });
+  expect(absentProposal.body.proposal).toBeNull();
+  const absentDeliveryStep = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentDeliveryStep.body.run?.stage).toBe("awaiting-review");
+  expect(absentDeliveryStep.body.state?.phase).toBe("Proposed");
+  expect(absentDeliveryStep.body.state?.log.some((entry) => entry.tag === "DeliveredEntry")).toBe(false);
+  const absentSign = yield* send(base, expiryId, "Claimant", { type: "sign", authority: true });
+  expect(absentSign.status).toBe(409);
+  expect(absentSign.body.state?.signatures).toEqual([]);
+  expect(absentSign.body.state?.phase).not.toBe("Settled");
 
   const manualFiled = yield* post(
     "/api/filings",
