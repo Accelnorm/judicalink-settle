@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
@@ -25,7 +25,9 @@ import {
   loadLiveRun,
   loadProposal,
   loadReleaseNotices,
+  loadSettlementAgreement,
   respondToProposal,
+  signProposal,
   loadSubmissions,
   approveReview,
   askReviewOff,
@@ -65,6 +67,7 @@ import {
   type PaymentCheckout,
   type ReleaseNotice,
   type RespondentNotice,
+  type SettlementAgreementView,
   type DevInboxEntry,
   type SessionUser,
   type SubmissionKindName,
@@ -214,6 +217,9 @@ export function App() {
   const [extensionUntil, setExtensionUntil] = useState("");
   const [roundsMessage, setRoundsMessage] = useState<string>();
   const [releaseNotices, setReleaseNotices] = useState<readonly ReleaseNotice[]>([]);
+  const [authorityConfirmed, setAuthorityConfirmed] = useState(false);
+  const [signMessage, setSignMessage] = useState<string>();
+  const [settlementAgreement, setSettlementAgreement] = useState<SettlementAgreementView>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -585,6 +591,42 @@ export function App() {
       setRoundsMessage("Your written notice that the step has failed is recorded and releases the dispute: each party is free to go to arbitration or court.");
       setReleaseNotices(await loadReleaseNotices(id));
     });
+
+  const doSignProposal = () =>
+    run(async () => {
+      if (id === undefined) return;
+      if (!authorityConfirmed) throw new Error("Tick the authority statement first; nothing was signed.");
+      const answer = await signProposal(id);
+      changes.current += 1;
+      setDispute(answer.state);
+      setAuthorityConfirmed(false);
+      if (answer.state.phase === "Settled") {
+        setSettlementAgreement(answer.agreement ?? (await loadSettlementAgreement(id)));
+        setSignMessage(
+          `You signed version ${answer.signature.version}, stating your authority. Both parties have now signed the same version, so the dispute settled on day ${answer.state.closedOn} and the signed agreement is below for either party to download.`,
+        );
+      } else {
+        setSignMessage(
+          `Your signature on version ${answer.signature.version} is recorded, with your authority statement stored. It binds only when the other party signs the same version; a new version cancels it.`,
+        );
+      }
+    });
+
+  const doLoadAgreement = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setSettlementAgreement(await loadSettlementAgreement(id));
+    });
+
+  const downloadAgreement = () => {
+    if (settlementAgreement === undefined || id === undefined) return;
+    const url = URL.createObjectURL(new Blob([settlementAgreement.text], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `settlement-agreement-${id}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const doLoadReview = () =>
     run(async () => {
@@ -1709,6 +1751,74 @@ export function App() {
                   )}
                 </div>
               )}
+            </section>
+          )}
+          {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
+            <section aria-label="Accept and sign" className="flex flex-col gap-3">
+              <h2 className="text-lg font-semibold">Accept and sign the same version</h2>
+              <p data-testid="signing-status">
+                {dispute.phase === "Settled"
+                  ? `Settled on day ${dispute.closedOn}: both parties signed version ${dispute.current.version}, each stating their authority to bind their company. That version never changes now, and the signed agreement below is the same for either party to download.`
+                  : dispute.phase === "Delivered"
+                    ? `Proposal version ${dispute.current.version} is delivered. Signatures recorded on it: ${dispute.signatures.join(", ") || "none"}. A signature counts only for this version: a new version cancels partial signatures, and this proposal binds only when every party has signed the same version.`
+                    : "Signing opens once a proposal is delivered. This proposal will bind only when every party has signed the same version, each stating their authority to bind their company."}
+              </p>
+              {dispute.respondentAbsent && dispute.phase !== "Settled" && (
+                <p>Respondent did not participate: this proposal is labelled accordingly, binds nobody in Mode B, and cannot be signed into a settlement.</p>
+              )}
+              {dispute.phase === "Delivered" && !dispute.respondentAbsent && !dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && (
+                <div className="flex flex-col gap-2">
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      data-testid="authority-statement"
+                      className="mt-1"
+                      checked={authorityConfirmed}
+                      onChange={(e) => setAuthorityConfirmed(e.target.checked)}
+                    />
+                    <span>I have authority to bind my company, and I sign this version on its behalf.</span>
+                  </label>
+                  <div>
+                    <button type="button" data-testid="sign-proposal" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || !authorityConfirmed} onClick={() => void doSignProposal()}>
+                      Sign this version
+                    </button>
+                  </div>
+                  <p>
+                    Signing completes at the local fake e-signature provider in this dev build: an envelope bound to these exact proposal bytes, with
+                    your statement stored in the audit log. No real signature is made and nothing is sent anywhere; the real provider account is an owner
+                    step.
+                  </p>
+                </div>
+              )}
+              {dispute.phase === "Delivered" && dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && (
+                <p data-testid="signed-waiting">You have signed version {dispute.current.version}, stating your authority. It binds only when the other party signs the same version.</p>
+              )}
+              {signMessage !== undefined && (
+                <p role="status" data-testid="signing-result">
+                  {signMessage}
+                </p>
+              )}
+              {dispute.phase === "Settled" &&
+                (settlementAgreement === undefined ? (
+                  <button type="button" data-testid="load-agreement" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadAgreement()}>
+                    Show the signed settlement agreement
+                  </button>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <p>
+                      Signed settlement agreement (SHA-256 <code data-testid="agreement-hash">{settlementAgreement.hash}</code>), the same for either
+                      party:
+                    </p>
+                    <div>
+                      <button type="button" data-testid="download-agreement" className="rounded border px-3 py-1 disabled:opacity-40" onClick={downloadAgreement}>
+                        Download the signed agreement
+                      </button>
+                    </div>
+                    <pre data-testid="settlement-agreement" style={{ whiteSpace: "pre-wrap" }}>
+                      {settlementAgreement.text}
+                    </pre>
+                  </div>
+                ))}
             </section>
           )}
           {!dispute.demo && isFiledReal && (

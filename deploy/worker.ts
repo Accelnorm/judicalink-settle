@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -40,6 +40,10 @@
 //                                           step delivers only when the machine's deliver guard allows it
 //   GET  /api/disputes/:id/live-run         the live run so far, for a page that comes back to it
 //   GET  /api/disputes/:id/proposal         the one stored canonical proposal bytes, identical for both parties, once delivered
+//   POST /api/disputes/:id/sign             a party signs the delivered version, stating their authority, session-gated;
+//                                           the local fake e-signature provider (src/signatures.ts) completes an envelope
+//                                           for the exact delivered bytes before the machine's sign event is applied
+//   GET  /api/disputes/:id/settlement-agreement  the signed settlement agreement either party can download, once settled
 //   GET  /api/roster                        the dev roster's public profiles (licence and jurisdiction, no affiliations)
 //   GET|POST /api/disputes/:id/roster[...]  roster selection (src/roster.ts): operator profile checks and platform
 //                                          conflict/assignment steps are localhost dev steps; parties view disclosures
@@ -57,6 +61,7 @@ import {
   canSample,
   canSendBack,
   canSetQuote,
+  canSign,
   isClosed,
   type Dispute,
 } from "../gen/dispute.ts";
@@ -89,6 +94,7 @@ import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } fro
 import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
 import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
+import { AUTHORITY_STATEMENT, LocalFakeESignProvider, buildSettlementAgreement, type SettlementAgreement } from "../src/signatures.ts";
 import {
   advocateRequest,
   meritsRequest,
@@ -1346,6 +1352,98 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ proposal: JSON.parse(stored.bytes) as ProposalContent, proposalBytes: stored.bytes, hash: stored.hash, version: stored.version });
   }
 
+  private async agreementFor(state: Dispute): Promise<SettlementAgreement | undefined> {
+    const stored = this.readLiveProposal();
+    if (stored === undefined || stored.version !== state.current.version || !this.proposalDeliveredFor(state, stored.version)) return undefined;
+    const disputeId = this.ctx.id.toString();
+    const provider = new LocalFakeESignProvider(kvAdapter(this.ctx.storage.kv));
+    const records = (
+      await Promise.all(
+        (["Claimant", "Respondent"] as const).map((party) => provider.recordFor({ disputeId, party, version: stored.version, documentHash: stored.hash })),
+      )
+    ).filter((record) => record !== undefined);
+    return buildSettlementAgreement({
+      disputeId,
+      state,
+      proposal: JSON.parse(stored.bytes) as ProposalContent,
+      documentHash: stored.hash,
+      records,
+    });
+  }
+
+  private async signing(request: Request): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "only a party signs this dispute's proposal" }, 403);
+    const party = by as unknown as Party;
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+    let authority: unknown;
+    try {
+      authority = (JSON.parse(raw) as { authority?: unknown }).authority;
+    } catch {
+      authority = undefined;
+    }
+    const before = await this.stateNow();
+    if (authority !== true) {
+      return json(
+        { accepted: false, error: `Signing needs your statement: "${AUTHORITY_STATEMENT}" Nothing was signed.`, state: this.partyStateView(before) },
+        400,
+      );
+    }
+    if (!canSign(before, party, true)) {
+      return json(
+        { accepted: false, error: "The rules do not allow you to sign this version now: the proposal must be delivered, you must not have signed it already, and any company verification for this amount must have passed. Nothing was signed.", state: this.partyStateView(before) },
+        409,
+      );
+    }
+    const stored = this.readLiveProposal();
+    if (stored === undefined || stored.version !== before.current.version || !this.proposalDeliveredFor(before, stored.version)) {
+      return json(
+        { accepted: false, error: "There is no delivered proposal version here for you to sign. Nothing was signed.", state: this.partyStateView(before) },
+        409,
+      );
+    }
+    const signature = await new LocalFakeESignProvider(kvAdapter(this.ctx.storage.kv)).signEnvelope({
+      disputeId: this.ctx.id.toString(),
+      party,
+      version: stored.version,
+      documentHash: stored.hash,
+      nowMs: Date.now(),
+    });
+    const applied = await this.apply({ type: "sign", authority: true }, by);
+    if ("error" in applied) {
+      return json(
+        {
+          accepted: false,
+          error: "Your signature was recorded by the signing provider for this version, but the dispute rules refused to record it; signing again retries the same envelope. Nothing beyond that signature was changed.",
+          state: this.partyStateView(applied.state),
+          signature,
+        },
+        applied.status,
+      );
+    }
+    const agreement = applied.state.phase === "Settled" ? await this.agreementFor(applied.state) : undefined;
+    return json({ accepted: true, state: this.partyStateView(applied.state), signature, ...(agreement === undefined ? {} : { agreement }) });
+  }
+
+  private async settlementAgreement(request: Request): Promise<Response> {
+    if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "the settlement agreement is for a party of this dispute" }, 403);
+    const state = await this.stateNow();
+    if (state.phase !== "Settled") {
+      return json({ error: "This dispute has not settled, so there is no signed agreement to download yet.", agreement: null, state: this.partyStateView(state) }, 409);
+    }
+    const agreement = await this.agreementFor(state);
+    if (agreement === undefined) {
+      return json({ error: "This dispute settled, but no signed agreement can be built from its record here; nothing was revealed beyond the settled state.", agreement: null, state: this.partyStateView(state) }, 409);
+    }
+    return json({ agreement });
+  }
+
   private async liveRun(request: Request, action: string | undefined): Promise<Response> {
     if (request.method === "GET" && action === undefined) {
       return this.liveAnswer(await this.stateNow(), this.readLiveRun());
@@ -1994,6 +2092,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (reviewActionRoute !== null) return this.reviewAction(request, reviewActionRoute[1] ?? "");
     const liveProposal = /^\/api\/disputes\/[^/]+\/proposal$/.exec(new URL(request.url).pathname);
     if (liveProposal !== null) return request.method === "GET" ? this.proposalView(request) : json({ error: "method not allowed" }, 405);
+    const signingRoute = /^\/api\/disputes\/[^/]+\/sign$/.exec(new URL(request.url).pathname);
+    if (signingRoute !== null) return this.signing(request);
+    const agreementRoute = /^\/api\/disputes\/[^/]+\/settlement-agreement$/.exec(new URL(request.url).pathname);
+    if (agreementRoute !== null) return this.settlementAgreement(request);
     const releaseNotices = /^\/api\/disputes\/[^/]+\/release-notices$/.exec(new URL(request.url).pathname);
     if (releaseNotices !== null) {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
@@ -2789,6 +2891,53 @@ export default {
       }
       return stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/proposal`, {
+          method: "GET",
+          headers: { [ACTING_AS]: gate.party },
+        }),
+      );
+    }
+    const signingMatch = /^\/api\/disputes\/([^/]+)\/(sign|settlement-agreement)$/.exec(url.pathname);
+    if (signingMatch) {
+      const id = signingMatch[1] ?? "";
+      const action = signingMatch[2] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; signing and the settlement agreement are for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      if (action === "sign") {
+        if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+        const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+        if (!parsed.ok) return parsed.response;
+        if ((parsed.value as { authority?: unknown } | null)?.authority !== true) {
+          return json({ error: `Signing needs your statement: "${AUTHORITY_STATEMENT}" Nothing was signed.` }, 400);
+        }
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/sign`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+            body: JSON.stringify({ authority: true }),
+          }),
+        );
+        if (answer.ok) {
+          try {
+            const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+            if (state !== undefined) await syncRegistryState(env, id, state);
+          } catch {
+            // The dashboard index sync is best-effort beside the dispute's own answer.
+          }
+        }
+        return answer;
+      }
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      return stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/settlement-agreement`, {
           method: "GET",
           headers: { [ACTING_AS]: gate.party },
         }),

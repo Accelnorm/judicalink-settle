@@ -2382,3 +2382,194 @@ test("rounds, extension, re-review of a revised proposal, and release noticed to
     expect(own.body.notices?.[0]?.body).toContain("The step required by the clause has been completed");
   }
 }));
+
+// spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Release and settlement record the close date"
+test("each party signs the same delivered version stating their authority, and either can download the one signed agreement", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type SignBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    run?: { stage?: string } | null;
+    signature?: { id?: string; party?: string; version?: number; documentHash?: string; authorityStatement?: string; status?: string; signedAtMs?: number | null } | null;
+    agreement?: { disputeId?: string; version?: number; closedOn?: number; rulesVersion?: number; text?: string; hash?: string } | null;
+    payment?: { intentId?: string };
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+  };
+  const callS = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      try {
+        return { status: response.status, raw, body: JSON.parse(raw) as SignBody };
+      } catch {
+        throw new Error(`${url} answered ${response.status} with: ${raw.slice(0, 300)}`);
+      }
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callS(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const get = (path: string, cookie?: string) => callS(`${base}${path}`, { headers: { ...(cookie !== undefined ? { cookie } : {}) } });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* get("/api/dev-inbox");
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const session = yield* Effect.promise(async () => {
+        const response = await fetch(`${base}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        return cookieOf(response.headers).split(";")[0] ?? "";
+      });
+      return session;
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const fileAndJoin = (prefix: string, amount: number) =>
+    Effect.gen(function* () {
+      const claimantCookie = yield* signInVerified(`${prefix}-claimant@example.test`);
+      const respondentCookie = yield* signInVerified(`${prefix}-respondent@example.test`);
+      const filed = yield* post(
+        "/api/filings",
+        {
+          kind: "Saas",
+          respondentName: "Example Respondent Ltd",
+          respondentEmail: `${prefix}-respondent@example.test`,
+          claimantInUs: true,
+          respondentInUs: true,
+          amount,
+          underClause: true,
+          clauseReference: "Section 9",
+          contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+          noticeAcknowledged: true,
+        },
+        claimantCookie,
+      );
+      expect(filed.status).toBe(201);
+      const id = filed.body.id ?? "";
+      yield* payShare(id, claimantCookie);
+      expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+      yield* payShare(id, respondentCookie);
+      const joined = yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie);
+      expect(joined.status).toBe(200);
+      expect(joined.body.state?.phase).toBe("Open");
+      return { id, claimantCookie, respondentCookie };
+    });
+  const submitShared = (id: string, cookie: string, text: string) =>
+    Effect.gen(function* () {
+      const answer = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text, privilegeWarningSeen: true }, cookie);
+      expect(answer.status).toBe(201);
+      return answer;
+    });
+  const runToDelivery = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${id}/live-run/start`, {}, cookie)).status).toBe(200);
+      let answer = yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
+      for (let step = 0; step < 4; step++) answer = yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
+      expect(answer.body.state?.phase).toBe("Delivered");
+      return answer;
+    });
+
+  const main = yield* fileAndJoin("t13a", 1000);
+  yield* submitShared(main.id, main.claimantCookie, "Shared t13 claimant note 1300: the invoice was due.");
+  yield* submitShared(main.id, main.respondentCookie, "Shared t13 respondent note 1301: the work was delivered.");
+  const delivered = yield* runToDelivery(main.id, main.claimantCookie);
+  expect(delivered.body.state?.current.version).toBe(1);
+  const proposal = yield* get(`/api/disputes/${main.id}/proposal`, main.claimantCookie);
+  expect(proposal.status).toBe(200);
+
+  // No agreement exists before both parties have signed, and a direct sign event on a filed dispute records nothing.
+  expect((yield* get(`/api/disputes/${main.id}/settlement-agreement`, main.claimantCookie)).status).toBe(409);
+  const directSign = yield* send(base, main.id, "Claimant", { type: "sign", authority: true });
+  expect(directSign.status).toBe(409);
+  expect(directSign.body.state?.signatures).toEqual([]);
+
+  // Signing needs the signed-in party and their authority statement; a stranger signs for nobody.
+  const strangerCookie = yield* signInVerified("t13-stranger@example.test");
+  expect((yield* post(`/api/disputes/${main.id}/sign`, { authority: true }, strangerCookie)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${main.id}/sign`, { authority: true })).status).toBe(401);
+  expect((yield* post(`/api/disputes/${main.id}/sign`, { authority: false }, main.claimantCookie)).status).toBe(400);
+  expect((yield* post(`/api/disputes/${main.id}/sign`, {}, main.claimantCookie)).status).toBe(400);
+
+  const claimantSigned = yield* post(`/api/disputes/${main.id}/sign`, { authority: true }, main.claimantCookie);
+  expect(claimantSigned.status).toBe(200);
+  expect(claimantSigned.body.accepted).toBe(true);
+  expect(claimantSigned.body.state?.phase).toBe("Delivered");
+  expect(claimantSigned.body.state?.signatures).toEqual(["Claimant"]);
+  expect(claimantSigned.body.state?.log).toContainEqual({ tag: "SignedEntry", signer: "Claimant", version: 1, authority: true });
+  expect(claimantSigned.body.signature?.party).toBe("Claimant");
+  expect(claimantSigned.body.signature?.version).toBe(1);
+  expect(claimantSigned.body.signature?.status).toBe("completed");
+  expect(claimantSigned.body.signature?.authorityStatement).toContain("authority to bind my company");
+  expect(claimantSigned.body.signature?.documentHash).toBe((proposal.body as { hash?: string }).hash);
+  // Signing again, or reading the agreement before settlement, is refused.
+  expect((yield* post(`/api/disputes/${main.id}/sign`, { authority: true }, main.claimantCookie)).status).toBe(409);
+  expect((yield* get(`/api/disputes/${main.id}/settlement-agreement`, main.respondentCookie)).status).toBe(409);
+
+  const respondentSigned = yield* post(`/api/disputes/${main.id}/sign`, { authority: true }, main.respondentCookie);
+  expect(respondentSigned.status).toBe(200);
+  expect(respondentSigned.body.state?.phase).toBe("Settled");
+  expect(respondentSigned.body.state?.closedOn).toBe(respondentSigned.body.state?.today);
+  expect(respondentSigned.body.state?.log).toContainEqual({ tag: "SignedEntry", signer: "Respondent", version: 1, authority: true });
+  expect(respondentSigned.body.agreement?.version).toBe(1);
+  expect(respondentSigned.body.agreement?.hash).toBe(createHash("sha256").update(respondentSigned.body.agreement?.text ?? "").digest("hex"));
+
+  // The one signed agreement: identical whichever party downloads it, both envelopes and statements inside.
+  const claimantAgreement = yield* get(`/api/disputes/${main.id}/settlement-agreement`, main.claimantCookie);
+  const respondentAgreement = yield* get(`/api/disputes/${main.id}/settlement-agreement`, main.respondentCookie);
+  expect(claimantAgreement.status).toBe(200);
+  expect(respondentAgreement.status).toBe(200);
+  expect(respondentAgreement.body.agreement?.text).toBe(claimantAgreement.body.agreement?.text);
+  expect(respondentAgreement.body.agreement?.hash).toBe(claimantAgreement.body.agreement?.hash);
+  expect(claimantAgreement.body.agreement?.text).toContain(claimantSigned.body.signature?.id ?? "missing-envelope");
+  expect(claimantAgreement.body.agreement?.text).toContain(respondentSigned.body.signature?.id ?? "missing-envelope");
+  expect(claimantAgreement.body.agreement?.text?.split("I have authority to bind my company").length).toBe(3);
+  expect(claimantAgreement.body.agreement?.text).toContain("three monthly instalments");
+  expect(claimantAgreement.body.agreement?.text).not.toContain("Tier2Confidential");
+  expect((yield* get(`/api/disputes/${main.id}/settlement-agreement`, strangerCookie)).status).toBe(403);
+  expect((yield* get(`/api/disputes/${main.id}/settlement-agreement`)).status).toBe(401);
+
+  // A fully signed version never changes: no further round or signature is accepted.
+  expect((yield* post(`/api/disputes/${main.id}/rounds/respond`, {}, main.claimantCookie)).status).toBe(409);
+  expect((yield* post(`/api/disputes/${main.id}/sign`, { authority: true }, main.claimantCookie)).status).toBe(409);
+
+  // While unsettled, a new version cancels a partial signature: only signatures on the new version settle it.
+  const second = yield* fileAndJoin("t13b", 1000);
+  yield* submitShared(second.id, second.claimantCookie, "Shared t13b claimant note 1302: the sum is due.");
+  yield* submitShared(second.id, second.respondentCookie, "Shared t13b respondent note 1303: the sum is not due.");
+  yield* runToDelivery(second.id, second.claimantCookie);
+  const firstVersionSignature = yield* post(`/api/disputes/${second.id}/sign`, { authority: true }, second.claimantCookie);
+  expect(firstVersionSignature.body.state?.signatures).toEqual(["Claimant"]);
+  expect((yield* post(`/api/disputes/${second.id}/rounds/respond`, {}, second.claimantCookie)).status).toBe(200);
+  yield* submitShared(second.id, second.claimantCookie, "Shared t13b claimant round two note 1304: a receipt after the first proposal.");
+  const redelivered = yield* runToDelivery(second.id, second.claimantCookie);
+  expect(redelivered.body.state?.current.version).toBe(2);
+  expect(redelivered.body.state?.signatures).toEqual([]);
+  const respondentSecond = yield* post(`/api/disputes/${second.id}/sign`, { authority: true }, second.respondentCookie);
+  expect(respondentSecond.body.state?.phase).toBe("Delivered");
+  const claimantSecond = yield* post(`/api/disputes/${second.id}/sign`, { authority: true }, second.claimantCookie);
+  expect(claimantSecond.body.state?.phase).toBe("Settled");
+  expect(claimantSecond.body.agreement?.version).toBe(2);
+  expect(claimantSecond.body.agreement?.text).not.toContain(firstVersionSignature.body.signature?.id ?? "missing-envelope");
+  expect(claimantSecond.body.state?.log).toContainEqual({ tag: "SignedEntry", signer: "Claimant", version: 2, authority: true });
+  expect(claimantSecond.body.state?.log).toContainEqual({ tag: "SignedEntry", signer: "Respondent", version: 2, authority: true });
+}));
