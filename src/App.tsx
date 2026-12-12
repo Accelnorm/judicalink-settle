@@ -713,7 +713,7 @@ export function App() {
       if (id === undefined) return;
       applyRosterAnswer(
         await viewDisclosures(id, neutral),
-        "Disclosures shown to you and recorded. A neutral can be assigned only once both parties have been shown their disclosures.",
+        "Disclosures shown to you and recorded. A neutral can be assigned only once both parties have each viewed their disclosures.",
       );
     });
 
@@ -1329,6 +1329,8 @@ export function App() {
                     ) : (
                       <p>Sign in as the party who owes this share (the claimant who filed, or the respondent named in the filing) to pay it.</p>
                     )
+                  ) : dispute.respondentAbsent && myRole === "respondent" ? (
+                    <p>Payment of your share does not open on this dispute; see the unpaid-share notice above.</p>
                   ) : (
                     <p>Payment of your share opens when this dispute is filed{dispute.phase === "Invited" ? ", after the respondent agrees to the process" : ""}.</p>
                   )}

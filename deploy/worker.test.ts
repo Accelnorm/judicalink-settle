@@ -861,6 +861,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     payment?: { intentId?: string; amountCents?: number; party?: string };
     proposal?: unknown;
     proposalBytes?: string;
+    selection?: { disclosed?: number[]; chosen?: number };
     run?: { stage?: string; claimantCase?: { side?: string; text?: string; evidence?: number[] }; respondentCase?: { side?: string; text?: string; evidence?: number[] } };
     user?: { email?: string; emailVerified?: boolean };
     inbox?: { email?: string; token?: string }[];
@@ -970,6 +971,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect((yield* post(`/api/disputes/${expiryId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
   const preAbsenceView = yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryClaimant);
   expect(preAbsenceView.status).toBe(200);
+  expect(preAbsenceView.body.selection?.disclosed).toEqual([]);
   expect(preAbsenceView.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
   expect((yield* send(base, expiryId, "Platform", { type: "goAheadWithout" })).status).toBe(409);
   // spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
@@ -1000,8 +1002,10 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   });
   expect(absent.body.state?.log).toContainEqual({ tag: "WentAheadWithoutRespondent" });
   const absentStateNow = yield* callI(`${base}/api/disputes/${expiryId}`, { headers: { cookie: expiryClaimant } });
-  expect(absentStateNow.body.state?.log).toContainEqual({ tag: "DisclosuresShownEntry", neutral: 1 });
-  expect(absentStateNow.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(1);
+  expect(absent.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
+  expect(absentStateNow.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
+  expect(absentStateNow.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(0);
+  expect(absentStateNow.body.state?.neutral).toBe(-1);
   const lateCheckout = yield* post(`/api/disputes/${expiryId}/payments/checkout`, {}, expiryRespondent);
   expect(lateCheckout.status).toBe(409);
   expect(lateCheckout.body.error).toContain("do not allow");
@@ -1039,7 +1043,33 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect((yield* callI(`${base}/api/disputes/${expiryId}/review`, { headers: { cookie: absentReviewer } })).status).toBe(200);
   expect((yield* post(`/api/disputes/${expiryId}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
   expect((yield* post(`/api/disputes/${expiryId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
-  expect((yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryClaimant)).status).toBe(200);
+  const absentClaimantView = yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryClaimant);
+  expect(absentClaimantView.status).toBe(200);
+  expect(absentClaimantView.body.selection?.disclosed).toEqual([]);
+  expect(absentClaimantView.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
+  const absentAssign = yield* post(`/api/disputes/${expiryId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" });
+  expect(absentAssign.status).toBe(409);
+  expect(absentAssign.body.selection?.chosen).toBe(-1);
+  expect(absentAssign.body.selection?.disclosed).toEqual([]);
+  expect(absentAssign.body.state?.neutral).toBe(-1);
+  expect(absentAssign.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
+  expect(absentAssign.body.state?.log.some((entry) => entry.tag === "NeutralAssignedEntry")).toBe(false);
+  const absentApprove = yield* post(`/api/disputes/${expiryId}/review/approve`, {}, absentReviewer);
+  expect(absentApprove.status).toBe(409);
+  expect(absentApprove.body.state?.approved).toBe(false);
+  expect(absentApprove.body.state?.neutral).toBe(-1);
+  const absentUndelivered = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentUndelivered.body.run?.stage).toBe("awaiting-review");
+  expect(absentUndelivered.body.state?.phase).toBe("Proposed");
+  expect(absentUndelivered.body.state?.log.some((entry) => entry.tag === "DeliveredEntry")).toBe(false);
+  expect(absentUndelivered.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
+  const absentProposalAfter = yield* callI(`${base}/api/disputes/${expiryId}/proposal`, { headers: { cookie: expiryClaimant } });
+  expect(absentProposalAfter.body.proposal).toBeNull();
+  const absentRespondentView = yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryRespondent);
+  expect(absentRespondentView.status).toBe(200);
+  expect(absentRespondentView.body.selection?.disclosed).toEqual([1]);
+  expect(absentRespondentView.body.state?.log).toContainEqual({ tag: "DisclosuresShownEntry", neutral: 1 });
+  expect(absentRespondentView.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(1);
   expect((yield* post(`/api/disputes/${expiryId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
   expect((yield* post(`/api/disputes/${expiryId}/review/approve`, {}, absentReviewer)).status).toBe(200);
   const absentDelivered = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
@@ -1055,6 +1085,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     expect(absentSign.status).toBe(409);
     expect(absentSign.body.state?.signatures).toEqual([]);
     expect(absentSign.body.state?.phase).toBe("Delivered");
+    expect(absentSign.body.state?.neutral).toBe(1);
     expect(absentSign.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(1);
   }
 
