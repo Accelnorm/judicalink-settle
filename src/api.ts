@@ -1025,6 +1025,68 @@ export async function askReviewOff(id: string): Promise<ReviewActionResult> {
   return reviewActionOf(await call(`/api/disputes/${id}/review/ask-off`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
 }
 
+/** Responds to the delivered proposal as the signed-in party, opening the next round within the rounds limit. */
+export async function respondToProposal(id: string): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/rounds/respond`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** Asks to extend the deadline to `until` as the signed-in party; the extension takes effect only when both parties ask for the same day. */
+export async function askExtension(id: string, until: number): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/rounds/extension`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ until }) }));
+}
+
+/** Gives written notice that the step has failed, as the signed-in party; the notice is recorded and releases the dispute. */
+export async function giveFailureNotice(id: string): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/release/failure-notice`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** The release notice issued to the signed-in party of this dispute, when it was released. */
+export interface ReleaseNotice {
+  readonly id: string;
+  readonly party: string;
+  readonly recipient: string;
+  readonly closedOn: number;
+  readonly reason: string;
+  readonly devOnly: boolean;
+  readonly subject: string;
+  readonly body: string;
+}
+
+const releaseNoticeOf = (value: unknown): ReleaseNotice | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.id !== "string" ||
+    typeof value.party !== "string" ||
+    typeof value.recipient !== "string" ||
+    typeof value.closedOn !== "number" ||
+    typeof value.reason !== "string" ||
+    typeof value.subject !== "string" ||
+    typeof value.body !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    party: value.party,
+    recipient: value.recipient,
+    closedOn: value.closedOn,
+    reason: value.reason,
+    devOnly: value.devOnly === true,
+    subject: value.subject,
+    body: value.body,
+  };
+};
+
+/** This signed-in party's own release notice for this dispute, or none where it was not released to them. */
+export async function loadReleaseNotices(id: string): Promise<readonly ReleaseNotice[]> {
+  const body = await call(`/api/disputes/${id}/release/notices`);
+  const raw = isRecord(body) && Array.isArray(body.notices) ? body.notices : undefined;
+  if (raw === undefined) throw new Error("The server answered something that is not a release notice list");
+  const notices = raw.map(releaseNoticeOf);
+  if (notices.some((notice) => notice === undefined)) throw new Error("The server answered something that is not a release notice list");
+  return notices as ReleaseNotice[];
+}
+
 /** One neutral as a party sees them on the roster: pass/fail and disclosures only, never affiliations. */
 export interface RosterNeutralView {
   readonly id: number;

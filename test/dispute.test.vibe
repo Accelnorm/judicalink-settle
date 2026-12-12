@@ -3,10 +3,10 @@
 // read again from its store.
 import { assert, layer } from "@effect/vitest"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import type { Dispute, Entry } from "../gen/dispute.ts"
+import { alwaysReleasedIsRecorded, type Dispute, type Entry } from "../gen/dispute.ts"
 import { actingAs } from "../src/acting.auth.ts"
 import { current, dispute, KEY, received } from "../src/dispute.vibe"
-import { steps } from "../src/lifecycle.ts"
+import { sampleFiling, steps } from "../src/lifecycle.ts"
 
 /** A step or a party the test names that the page does not have. */
 error Missing { name: string }
@@ -53,6 +53,49 @@ effect function demoDelivered() {
     const delivered = try received({ type: "deliver" }, platform)
     const sign = received({ type: "sign", authority: true }, claimant) catch (error) => error._tag
     return { state: delivered.state, sign }
+  }
+}
+
+/** Sends one raw event as its named party; the state it led to. */
+effect function sendAs(event: unknown, byName: string) {
+  const by = actingAs(byName)
+  if (by === undefined) throw new Missing({ name: byName })
+  return (try received(event, by)).state
+}
+
+/** Sends one raw event as its named party, keeping only whether the rules refused it. */
+effect function refusedAs(event: unknown, byName: string) {
+  const by = actingAs(byName)
+  if (by === undefined) throw new Missing({ name: byName })
+  return received(event, by) catch (error) => error._tag
+}
+
+/** A $60,000 dispute (human review required) taken through two approved deliveries, each refused before its approval. */
+effect function reviewedTwice() {
+  provide Layer.fresh(dispute) {
+    const platform = actingAs("Platform")
+    if (platform === undefined) throw new Missing({ name: "Platform" })
+    try sendAs({ type: "file", filing: { ...sampleFiling, amount: 60000 } }, "Claimant")
+    try take("Pay the claimant's share")
+    try take("Record proof of service")
+    try take("Acknowledge the notice")
+    try take("Pay the respondent's share")
+    try take("Join the dispute")
+    try sendAs({ type: "recordConflictCheck", neutral: 1, passed: true }, "Platform")
+    try sendAs({ type: "recordDisclosuresShown", neutral: 1 }, "Platform")
+    try sendAs({ type: "assignNeutral", neutral: 1, how: "ByPlatform" }, "Platform")
+    try sendAs({ type: "startRun" }, "Platform")
+    try sendAs({ type: "draft", merits: 5, evidence: [1], second: 5 }, "Platform")
+    const refusedFirst = received({ type: "deliver" }, platform) catch (error) => error._tag
+    try sendAs({ type: "approve", edited: false }, "Neutral")
+    const deliveredFirst = try sendAs({ type: "deliver" }, "Platform")
+    try sendAs({ type: "respond" }, "Claimant")
+    try sendAs({ type: "startRun" }, "Platform")
+    const draftedSecond = try sendAs({ type: "draft", merits: 6, evidence: [1], second: 6 }, "Platform")
+    const refusedSecond = received({ type: "deliver" }, platform) catch (error) => error._tag
+    try sendAs({ type: "approve", edited: false }, "Neutral")
+    const deliveredSecond = try sendAs({ type: "deliver" }, "Platform")
+    return { refusedFirst, deliveredFirst, draftedSecond, refusedSecond, deliveredSecond }
   }
 }
 
@@ -157,6 +200,110 @@ layer(KeyValueStore.layerMemory)((it) => {
       assert.isUndefined(actingAs(null))
       assert.isUndefined(actingAs("Someone"))
       assert.strictEqual(actingAs("Claimant"), "Claimant")
+    })
+  })
+
+  // spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"
+  it.effect("At most 3 rounds: a party may respond to a delivered proposal twice more, and a fourth round is refused", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      for (const label of toProposal) try take(label)
+      try take("Deliver the proposal")
+      try sendAs({ type: "respond" }, "Claimant")
+      try sendAs({ type: "startRun" }, "Platform")
+      try sendAs({ type: "draft", merits: 6, evidence: [1], second: 6 }, "Platform")
+      const second = try sendAs({ type: "deliver" }, "Platform")
+      try sendAs({ type: "respond" }, "Respondent")
+      try sendAs({ type: "startRun" }, "Platform")
+      try sendAs({ type: "draft", merits: 7, evidence: [1], second: 7 }, "Platform")
+      const third = try sendAs({ type: "deliver" }, "Platform")
+      const refusedRespond = try refusedAs({ type: "respond" }, "Claimant")
+      const refusedRun = try refusedAs({ type: "startRun" }, "Platform")
+      try Effect.try(() => {
+        assert.strictEqual(second.round, 2)
+        assert.strictEqual(second.current.version, 2)
+        assert.strictEqual(third.round, 3)
+        assert.strictEqual(third.phase, "Delivered")
+        assert.strictEqual(third.current.version, 3)
+        assert.strictEqual(refusedRespond, "Rejected")
+        assert.strictEqual(refusedRun, "Rejected")
+      })
+    }
+  })
+
+  // spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "A release is recorded in the log and noticed to both parties"
+  it.effect("At the deadline: one party's signature does not hold off release, and the close is recorded with its date", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      for (const label of toProposal) try take(label)
+      try take("Deliver the proposal")
+      const half = try take("Sign as claimant")
+      const released = try sendAs({ type: "clock", today: 31 }, "Platform")
+      try Effect.try(() => {
+        assert.strictEqual(half.phase, "Delivered")
+        assert.strictEqual(half.deadline, 30)
+        assert.strictEqual(released.phase, "Released")
+        assert.strictEqual(released.closedOn, 31)
+        assert.isTrue(released.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "SignedEntry", signer: "Claimant", version: 1 })))
+        assert.isTrue(released.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "ClosedEntry", phase: "Released", day: 31 })))
+        assert.isTrue(alwaysReleasedIsRecorded(released))
+      })
+    }
+  })
+
+  // spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"
+  it.effect("An extension takes both parties: one ask, or asks for different days, moves nothing; both asking for the same day extends and is logged", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      for (const label of toProposal) try take(label)
+      const deliveredState = try take("Deliver the proposal")
+      const oneAsk = try sendAs({ type: "askExtension", until: 45 }, "Claimant")
+      const otherDay = try sendAs({ type: "askExtension", until: 50 }, "Respondent")
+      const bothAsk = try sendAs({ type: "askExtension", until: 45 }, "Respondent")
+      const extended = try sendAs({ type: "askExtension", until: 45 }, "Claimant")
+      const released = try sendAs({ type: "clock", today: 45 }, "Platform")
+      try Effect.try(() => {
+        assert.strictEqual(deliveredState.deadline, 30)
+        assert.strictEqual(oneAsk.deadline, 30)
+        assert.strictEqual(otherDay.deadline, 30)
+        assert.strictEqual(bothAsk.deadline, 30)
+        assert.strictEqual(extended.deadline, 45)
+        assert.isTrue(extended.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "ExtendedEntry", deadline: 45 })))
+        assert.strictEqual(released.phase, "Released")
+        assert.strictEqual(released.closedOn, 45)
+      })
+    }
+  })
+
+  // spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "Release and settlement record the close date"
+  it.effect("Written notice of failure: either party's recorded notice releases the dispute on that day", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    provide Layer.fresh(dispute) {
+      for (const label of toProposal) try take(label)
+      try sendAs({ type: "clock", today: 12 }, "Platform")
+      const released = try sendAs({ type: "giveFailureNotice" }, "Respondent")
+      try Effect.try(() => {
+        assert.strictEqual(released.phase, "Released")
+        assert.strictEqual(released.closedOn, 12)
+        assert.isTrue(released.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "FailureNoticeEntry", party: "Respondent" })))
+        assert.isTrue(alwaysReleasedIsRecorded(released))
+      })
+    }
+  })
+
+  // spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"; spec/dispute.md, "At most 3 rounds"
+  it.effect("Each revised proposal is reviewed again: a second round's proposal is not delivered until a reviewer approves it anew", () => effect {
+    try (try KeyValueStore.KeyValueStore).remove(KEY)
+    const result = try reviewedTwice()
+    try Effect.try(() => {
+      assert.strictEqual(result.refusedFirst, "Rejected")
+      assert.strictEqual(result.deliveredFirst.phase, "Delivered")
+      assert.strictEqual(result.draftedSecond.approved, false)
+      assert.strictEqual(result.draftedSecond.current.version, 2)
+      assert.strictEqual(result.refusedSecond, "Rejected")
+      assert.strictEqual(result.deliveredSecond.phase, "Delivered")
+      assert.strictEqual(result.deliveredSecond.approved, true)
+      assert.strictEqual(result.deliveredSecond.round, 2)
     })
   })
 })
