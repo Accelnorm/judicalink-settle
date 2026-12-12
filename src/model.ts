@@ -221,18 +221,13 @@ export function recordedModel(): ModelClient {
         return { side: input.side, text: recorded.text, evidence: [...recorded.evidence], citations: [...recorded.citations] };
       }
       if (input.purpose === "DealTerms") {
-        const byId = new Map((evidence ?? []).map((item) => [item.id, item] as const));
         const cited = [...input.record, ...input.confidential].map((doc) => doc.id);
-        const priorities = input.confidential
-          .map((doc) => byId.get(doc.id)?.text)
-          .filter((text): text is string => text !== undefined)
-          .join(" | ");
         return {
           side: input.side,
           text:
-            priorities === ""
+            input.confidential.length === 0
               ? `The ${input.side}'s deal-terms case (recorded response) relies on evidence ${cited.join(", ")}.`
-              : `The ${input.side}'s deal-terms case (recorded response) relies on evidence ${cited.join(", ")} and states this side's confidential priorities: ${priorities}`,
+              : `The ${input.side}'s deal-terms case (recorded response) relies on evidence ${cited.join(", ")} and takes this side's confidential priorities into account without quoting them.`,
           evidence: cited,
           citations: [CITATION_JACOB_YOUNGS],
         };
@@ -250,11 +245,11 @@ export function recordedModel(): ModelClient {
       language: "en",
       sourceLanguage: language,
     }),
-    dealTerms: async ({ merits, claimantCase, respondentCase }) => ({
+    dealTerms: async ({ merits }) => ({
       text: [
         `Deal terms (recorded response): the merits number ${money(merits.merits)} is payable in three monthly instalments after signing, with a mutual release on payment in full.`,
-        `Claimant deal position taken into account: ${claimantCase.text}`,
-        `Respondent deal position taken into account: ${respondentCase.text}`,
+        "Claimant deal position taken into account: the claimant's confidential priorities, taken into account without quoting them.",
+        "Respondent deal position taken into account: the respondent's confidential priorities, taken into account without quoting them.",
       ].join("\n"),
       citations: [],
     }),

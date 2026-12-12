@@ -9,7 +9,7 @@ import { citesOnlySharedRecord } from "../gen/submissions.ts";
 import { CITATION_JACOB_YOUNGS, CITATION_MADE_UP, checkCitations, citationLabel, presentsAsEstablished, recordedCitationChecker } from "../src/citations.ts";
 import { EncryptedDocumentStore, memoryAdapter, type DocumentView, type StorageAdapter } from "../src/documents.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
-import { buildAdvocatePrompt, buildNeutralPrompt, meritsNumber, recordedModel } from "../src/model.ts";
+import { buildAdvocatePrompt, buildNeutralPrompt, meritsNumber, recordedModel, type DealTermsRequest } from "../src/model.ts";
 import {
   LEAK_NEAR_RATIO,
   LEAK_VERBATIM_TOKENS,
@@ -144,11 +144,20 @@ describe("live Mode B proposal", () => {
     expect(respondentDealBuilt.prompt).not.toContain(CLAIMANT_T2_TEXT);
     const claimantDeal = await run.model.advocate({ input: claimantDealBuilt.input, prompt: claimantDealBuilt.prompt, evidence: claimantDealBuilt.evidence });
     const respondentDeal = await run.model.advocate({ input: respondentDealBuilt.input, prompt: respondentDealBuilt.prompt, evidence: respondentDealBuilt.evidence });
+    expect(claimantDeal.text).not.toContain(CLAIMANT_T2_TEXT);
+    expect(respondentDeal.text).not.toContain(RESPONDENT_T2_TEXT);
 
     const confidentialTexts = documents.filter((doc) => doc.tier === "Confidential").flatMap((doc) => [doc.title, doc.extractedText]);
     const sharedRecordTexts = documents.filter((doc) => doc.tier === "Shared").flatMap((doc) => [doc.title, doc.extractedText]);
+    let dealCalls = 0;
+    const echoFirstModel = {
+      dealTerms: async (request: DealTermsRequest) => {
+        dealCalls++;
+        return dealCalls === 1 ? { text: `Deal terms: ${CLAIMANT_T2_TEXT}`, citations: [] } : run.model.dealTerms(request);
+      },
+    };
     const resolution = await resolveDealTerms({
-      model: run.model,
+      model: echoFirstModel,
       merits: run.neutral,
       firstCases: { claimant: claimantDeal, respondent: respondentDeal },
       regeneratedCases: { claimant: run.claimantCase, respondent: run.respondentCase },
@@ -157,6 +166,7 @@ describe("live Mode B proposal", () => {
     });
     expect(resolution.status).toBe("regenerated-passed");
     expect(resolution.regenerated).toBe(true);
+    expect(dealCalls).toBe(2);
     expect(resolution.dealText).not.toBeNull();
     expect(resolution.dealText).not.toContain(CLAIMANT_T2_TEXT);
     expect(resolution.dealText).not.toContain(RESPONDENT_T2_TEXT);
@@ -196,12 +206,28 @@ describe("live Mode B proposal", () => {
     const onRecord = leakCheck([SHARED_TEXT], [SHARED_TEXT], [SHARED_TEXT]);
     expect(onRecord.flagged).toBe(false);
 
+    expect(leakCheck(["The claimant is insolvent today."], ["Insolvent."], [])).toEqual({ flagged: true, verbatim: true, nearVerbatim: false });
+    expect(leakCheck(["Terms are cash tight this quarter."], ["Cash tight."], [])).toEqual({ flagged: true, verbatim: true, nearVerbatim: false });
+    expect(leakCheck(["She will accept 40k now."], ["Will accept 40k now."], []).flagged).toBe(true);
+    expect(leakCheck(["She will accept 40k now."], ["Will accept 40k now."], []).verbatim).toBe(true);
+    expect(leakCheck(["Insolvent."], ["Insolvent."], ["Insolvent."]).flagged).toBe(false);
+    expect(leakCheck(["Cash tight."], ["Cash tight."], ["Cash tight."]).flagged).toBe(false);
+    expect(leakCheck(["Will accept 40k now."], ["Will accept 40k now."], ["Will accept 40k now."]).flagged).toBe(false);
+    expect(leakCheck(["Cash is short."], ["Cash tight."], []).flagged).toBe(false);
+
     const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
     const documents = await store.listDocuments();
     const run = await meritsRun(documents);
     const leakingCase = { side: "Claimant" as const, text: `Position: ${CLAIMANT_T2_TEXT}`, evidence: [1], citations: [] };
+    let echoCalls = 0;
+    const echoAlwaysModel = {
+      dealTerms: async () => {
+        echoCalls++;
+        return { text: `Deal terms: ${CLAIMANT_T2_TEXT}`, citations: [] };
+      },
+    };
     const held = await resolveDealTerms({
-      model: run.model,
+      model: echoAlwaysModel,
       merits: run.neutral,
       firstCases: { claimant: leakingCase, respondent: run.respondentCase },
       regeneratedCases: { claimant: leakingCase, respondent: run.respondentCase },
@@ -212,11 +238,12 @@ describe("live Mode B proposal", () => {
     expect(held.dealText).toBeNull();
     expect(held.citations).toEqual([]);
     expect(held.regenerated).toBe(true);
+    expect(echoCalls).toBe(2);
     expect(held.heldText).toContain(CLAIMANT_T2_TEXT);
   });
 
   // spec/dispute.md, "Deal terms can't change the merits number"; spec/submissions.md, "Story: Submit material in three tiers"
-  it("passes a clean short tier 2 passage on the first deal attempt without regenerating", async () => {
+  it("keeps a short tier 2 passage out of the shared deal terms on the first deal attempt without regenerating", async () => {
     const { store } = await seeded({ claimant: "Cash tight.", respondent: "Terms flexible." });
     const documents = await store.listDocuments();
     const run = await meritsRun(documents);
@@ -224,6 +251,8 @@ describe("live Mode B proposal", () => {
     const respondentDealBuilt = advocateRequest(documents, "Respondent", "DealTerms");
     const claimantDeal = await run.model.advocate({ input: claimantDealBuilt.input, prompt: claimantDealBuilt.prompt, evidence: claimantDealBuilt.evidence });
     const respondentDeal = await run.model.advocate({ input: respondentDealBuilt.input, prompt: respondentDealBuilt.prompt, evidence: respondentDealBuilt.evidence });
+    expect(claimantDeal.text).not.toContain("Cash tight.");
+    expect(respondentDeal.text).not.toContain("Terms flexible.");
     const resolution = await resolveDealTerms({
       model: run.model,
       merits: run.neutral,
@@ -234,7 +263,41 @@ describe("live Mode B proposal", () => {
     });
     expect(resolution.status).toBe("passed");
     expect(resolution.regenerated).toBe(false);
-    expect(resolution.dealText).toContain("Cash tight.");
+    expect(resolution.dealText).not.toBeNull();
+    expect(resolution.dealText).not.toContain("Cash tight.");
+    expect(resolution.dealText).not.toContain("Terms flexible.");
+    expect(resolution.dealText).not.toContain("cash tight");
+    expect(resolution.dealText).not.toContain("terms flexible");
+    expect(resolution.dealText).toContain("$32,100");
+    expect(run.neutral.merits).toBe(32100);
+  });
+
+  // spec/submissions.md, "Story: Submit material in three tiers"; spec/dispute.md, "Deal terms can't change the merits number"
+  it("holds a simulated echoing model for a reviewer when a short tier 2 text is copied verbatim on both attempts", async () => {
+    const { store } = await seeded({ claimant: "Cash tight.", respondent: "Terms flexible." });
+    const documents = await store.listDocuments();
+    const run = await meritsRun(documents);
+    let echoCalls = 0;
+    const echoShortModel = {
+      dealTerms: async () => {
+        echoCalls++;
+        return { text: "Deal terms take this into account: Cash tight.", citations: [] };
+      },
+    };
+    const held = await resolveDealTerms({
+      model: echoShortModel,
+      merits: run.neutral,
+      firstCases: { claimant: run.claimantCase, respondent: run.respondentCase },
+      regeneratedCases: { claimant: run.claimantCase, respondent: run.respondentCase },
+      confidentialTexts: ["Cash tight.", "Terms flexible."],
+      sharedRecordTexts: [SHARED_TEXT],
+    });
+    expect(held.status).toBe("held-for-reviewer");
+    expect(held.dealText).toBeNull();
+    expect(held.citations).toEqual([]);
+    expect(held.regenerated).toBe(true);
+    expect(echoCalls).toBe(2);
+    expect(held.heldText).toContain("Cash tight.");
   });
 
   // spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"
