@@ -848,7 +848,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private runAnswer(state: Dispute, run: StoredRun | undefined, status = 200): Response {
     const config =
       run?.demoId === "upload" ? { ...modelConfig, termsConfirmed: uploadGate.status().termsConfirmed } : modelConfig;
-    return json({ accepted: status === 200, state, run: run ?? null, config, uploads: uploadGate.status() }, status);
+    return json({ accepted: status === 200, state: this.partyStateView(state), run: run ?? null, config, uploads: uploadGate.status() }, status);
   }
 
   private async demoRun(request: Request, action: string | undefined): Promise<Response> {

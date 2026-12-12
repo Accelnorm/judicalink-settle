@@ -1452,6 +1452,13 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
     expect(refusedEvent.body.state?.current.merits).toBe(0);
     const refusedCheckout = yield* post(`/api/disputes/${main.id}/payments/checkout`, {}, cookie);
     expect(refusedCheckout.body.state?.current.merits).toBe(0);
+    const refusedDemoRun = yield* callL(`${base}/api/disputes/${main.id}/demo-run`, { headers: { cookie } });
+    expect(refusedDemoRun.status).toBe(200);
+    expect(refusedDemoRun.body.run).toBeNull();
+    expect(refusedDemoRun.body.state?.current.merits).toBe(0);
+    expect(refusedDemoRun.raw).not.toContain("32100");
+    const refusedDemoStep = yield* post(`/api/disputes/${main.id}/demo-run/step`, {}, cookie);
+    expect(refusedDemoStep.raw).not.toContain("32100");
   }
   const reviewerCookie = yield* signInVerified("t09-reviewer@example.test");
   expect((yield* post("/api/dev-reviewer", { email: "t09-reviewer@example.test" })).status).toBe(200);
