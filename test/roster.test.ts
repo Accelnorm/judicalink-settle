@@ -144,6 +144,13 @@ describe("the roster: conflict checks, disclosures and selection", () => {
     state = choose(state, "Respondent", 1);
     expect(state.chosen).toBe(1);
     expect(state.how).toBe("Jointly");
+    // through the shell's party view (src/roster.ts), both parties see the same one assignment
+    for (const party of ["Claimant", "Respondent"] as const) {
+      const view = partyRosterView(state, emptyRosterRecord, party);
+      expect(view.assigned?.id).toBe(1);
+      expect(view.assigned?.how).toBe("Jointly");
+      expect(view.selection.chosen).toBe(1);
+    }
     // after assignment the choice never changes
     expect(canChoose(state, "Claimant", 2)).toBe(false);
     expect(selectionStep(state, { type: "choose", neutral: 2 }, "Claimant")).toEqual(state);
@@ -170,6 +177,15 @@ describe("the roster: conflict checks, disclosures and selection", () => {
     expect(state.chosen).toBe(1);
     expect(state.how).toBe("AfterStrikes");
     expect(state.struck).not.toContain(state.chosen);
+    // through the shell's party view (src/roster.ts), both parties see the one unstruck assignment
+    for (const party of ["Claimant", "Respondent"] as const) {
+      const view = partyRosterView(state, emptyRosterRecord, party);
+      expect(view.assigned?.id).toBe(1);
+      expect(view.assigned?.how).toBe("AfterStrikes");
+      expect(view.neutrals.find((neutral) => neutral.id === 2)?.struck).toBe(true);
+      expect(view.neutrals.find((neutral) => neutral.id === 3)?.struck).toBe(true);
+      expect(view.neutrals.find((neutral) => neutral.id === 1)?.struck).toBe(false);
+    }
   });
 
   // spec/roster.md, "Joint choice, strikes and platform assignment each end with exactly one assigned neutral"
