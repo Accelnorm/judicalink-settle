@@ -25,7 +25,6 @@ import {
   loadSubmissions,
   approveReview,
   askReviewOff,
-  assignReviewNeutral,
   assignRosterAfterStrikes,
   assignRosterByPlatform,
   checkRosterProfile,
@@ -547,17 +546,6 @@ export function App() {
       }
     });
 
-  const doAssignReviewNeutral = () =>
-    run(async () => {
-      if (id === undefined) return;
-      const answer = await assignReviewNeutral(id);
-      changes.current += 1;
-      setDispute(answer.state);
-      setReviewMessage("The labelled local dev-seed neutral is assigned to this dispute for local testing. Roster selection above is the real assignment path.");
-      setReviewDetail(await loadReviewDetail(id));
-      await refreshReview();
-    });
-
   const doApproveReview = () =>
     run(async () => {
       if (id === undefined) return;
@@ -634,12 +622,22 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       applyRosterAnswer(await checkRosterProfile(id, neutral), "Profile checked by the operator (local dev step) and recorded for this dispute.");
+      try {
+        setRoster(await loadRoster(id));
+      } catch {
+        setRoster(undefined);
+      }
     });
 
   const doRunConflictCheck = (neutral: number) =>
     run(async () => {
       if (id === undefined) return;
       applyRosterAnswer(await runRosterConflictCheck(id, neutral), "Conflict check run against both parties' filing names and related entities; pass or fail is logged for this dispute.");
+      try {
+        setRoster(await loadRoster(id));
+      } catch {
+        setRoster(undefined);
+      }
     });
 
   const doAssignRosterByPlatform = () =>
@@ -1693,8 +1691,7 @@ export function App() {
                 Proposals that need review wait here — $50k and over unless both parties or the clause turned review off, a
                 sampled or flagged case below $50k, an escalated cross-check, or a leak-held candidate — and none is
                 delivered until you approve it. Approve, edit, or send it back. The neutral for a dispute comes from
-                roster selection above; the one-step assignment below is a labelled local dev seed kept only for local
-                tests. Only the assigned neutral&apos;s reviewer account may decide a dispute; parties never see this queue.
+                roster selection, and only the assigned neutral&apos;s reviewer account may decide a dispute; parties never see this queue.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadReview()}>
@@ -1709,7 +1706,7 @@ export function App() {
                     <li key={entry.disputeId}>
                       Dispute <code>{entry.disputeId}</code> — proposal version {entry.version}, ${entry.amount.toLocaleString("en-US")}, {entry.reason}
                       {entry.heldForReviewer ? " (leak-held, no draft yet)" : ""}, phase {entry.phase}
-                      {entry.neutralName !== null ? `, assigned neutral ${entry.neutralName} (${entry.assignedVia})` : entry.assignedVia === "dev-seed" ? ", assigned by the labelled local dev seed" : ""}
+                      {entry.neutralName !== null ? `, assigned neutral ${entry.neutralName} (${entry.assignedVia})` : ""}
                     </li>
                   ))}
                 </ul>
@@ -1751,11 +1748,6 @@ export function App() {
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2">
-                    {dispute.neutral < 0 && (
-                      <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAssignReviewNeutral()}>
-                        Assign the labelled local dev-seed neutral (roster selection above is the real path)
-                      </button>
-                    )}
                     <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
                       Approve{reviewEditDealTerms.trim() !== "" || reviewEditReasoning.trim() !== "" ? " with my edits" : ""}
                     </button>
@@ -1767,9 +1759,6 @@ export function App() {
                     <p>
                       Assigned neutral (roster): {reviewDetail.assignedNeutralName} — {reviewDetail.assignedReviewerEmail}
                     </p>
-                  )}
-                  {reviewDetail.assignedVia === "dev-seed" && reviewDetail.assignedReviewerEmail !== null && (
-                    <p>Assigned reviewer (labelled local dev seed): {reviewDetail.assignedReviewerEmail}</p>
                   )}
                 </article>
               )}

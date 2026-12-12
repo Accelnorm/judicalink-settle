@@ -1003,11 +1003,6 @@ export async function loadReviewDetail(id: string): Promise<ReviewDetailView> {
   };
 }
 
-/** Assigns the labelled local dev-seed neutral to this dispute (kept for local tests; roster selection is the real assignment path), as the signed-in dev reviewer. */
-export async function assignReviewNeutral(id: string): Promise<ReviewActionResult> {
-  return reviewActionOf(await call(`/api/disputes/${id}/review/assign`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
-}
-
 /** Approves this queued proposal, with the reviewer's edits when given, as the signed-in dev reviewer. */
 export async function approveReview(id: string, edit: { readonly editedDealTerms?: string; readonly editedReasoning?: string }): Promise<ReviewActionResult> {
   return reviewActionOf(

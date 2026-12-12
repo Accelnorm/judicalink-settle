@@ -65,7 +65,7 @@ function joined(amount: number, review?: "ReviewAsRequired" | "ReviewAlways" | "
 
 function proposed(amount: number, review?: "ReviewAsRequired" | "ReviewAlways" | "ReviewOff"): Dispute {
   let state = joined(amount, review);
-  state = assignNeutral(state, "Platform", 1);
+  state = assignNeutral(state, "Platform", 1, "ByPlatform");
   state = startRun(state, "Platform");
   state = draft(state, "Platform", 5000, [1], 5000);
   return state;
@@ -257,7 +257,7 @@ describe("human review before delivery", () => {
     expect(reviewQueueEntry({ disputeId: "d1", state: approved, stage: "delivery", sampleDrawn: false })).toBeUndefined();
     expect(reviewQueueEntry({ disputeId: "d1", state: proposed(20000), stage: "delivery", sampleDrawn: true })).toBeUndefined();
 
-    const heldState = startRun(assignNeutral(joined(60000), "Platform", 1), "Platform");
+    const heldState = startRun(assignNeutral(joined(60000), "Platform", 1, "ByPlatform"), "Platform");
     const held = reviewQueueEntry({ disputeId: "d2", state: heldState, stage: "held-for-reviewer", sampleDrawn: false });
     expect(held?.heldForReviewer).toBe(true);
     expect(held?.reason).toBe("leak check held the candidate");
@@ -273,7 +273,7 @@ describe("human review before delivery", () => {
     const unassignedProposed = draft(startRun(joined(60000), "Platform"), "Platform", 5000, [1], 5000);
     expect(reviewQueueEntry({ disputeId: "d-unassigned", state: unassignedProposed, stage: "awaiting-review", sampleDrawn: false })?.neutral).toBe(-1);
     expect(reviewStatusOf(unassignedProposed, "awaiting-review", false)).toBe("awaiting-review");
-    const assigned = assignNeutral(unassignedProposed, "Platform", 2);
+    const assigned = assignNeutral(unassignedProposed, "Platform", 2, "Jointly");
     expect(assigned.phase).toBe("Proposed");
     expect(assigned.neutral).toBe(2);
     expect(reviewQueueEntry({ disputeId: "d-unassigned", state: assigned, stage: "awaiting-review", sampleDrawn: false })?.neutral).toBe(2);

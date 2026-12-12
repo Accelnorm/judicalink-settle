@@ -64,7 +64,7 @@ export interface ReviewQueueEntry {
   readonly flagged: boolean;
 }
 
-/** The queue entry for one dispute, or undefined when nothing waits for a reviewer. The neutral identity is the roster assignment's where one exists; a labelled local dev seed carries no roster identity. */
+/** The queue entry for one dispute, or undefined when nothing waits for a reviewer. The neutral identity is the roster assignment's where one exists. */
 export function reviewQueueEntry(args: {
   readonly disputeId: string;
   readonly state: Dispute;

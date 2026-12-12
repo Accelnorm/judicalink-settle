@@ -1272,10 +1272,10 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
       const raw = await response.text();
       return { status: response.status, raw, body: JSON.parse(raw) as LiveBody };
     });
-  const post = (path: string, bodyValue: unknown, cookie?: string) =>
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
     callL(`${base}${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}) },
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
       body: JSON.stringify(bodyValue),
     });
   const cookieOf = (headers: Headers) =>
@@ -1460,13 +1460,21 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
     const refusedDemoStep = yield* post(`/api/disputes/${main.id}/demo-run/step`, {}, cookie);
     expect(refusedDemoStep.raw).not.toContain("32100");
   }
-  const reviewerCookie = yield* signInVerified("t09-reviewer@example.test");
-  expect((yield* post("/api/dev-reviewer", { email: "t09-reviewer@example.test" })).status).toBe(200);
+  const assignViaRoster = (id: string, claimantCookie: string, respondentCookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${id}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 1 }, claimantCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 1 }, respondentCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+    });
+  const reviewerCookie = yield* signInVerified("mara.ellison@dev-neutral.local");
+  expect((yield* post("/api/dev-reviewer", { email: "mara.ellison@dev-neutral.local" })).status).toBe(200);
   const reviewerDetailBeforeApproval = yield* callL(`${base}/api/disputes/${main.id}/review`, { headers: { cookie: reviewerCookie } });
   expect(reviewerDetailBeforeApproval.status).toBe(200);
   expect(typeof reviewerDetailBeforeApproval.body.originalBytes).toBe("string");
   expect(reviewerDetailBeforeApproval.body.originalBytes).toContain("payable in three monthly instalments");
-  expect((yield* post(`/api/disputes/${main.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  yield* assignViaRoster(main.id, main.claimantCookie, main.respondentCookie);
   expect((yield* post(`/api/disputes/${main.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
   for (const cookie of [main.claimantCookie, main.respondentCookie]) {
     const approvedNotDelivered = yield* proposalFor(cookie);
@@ -1499,7 +1507,7 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   expect(claimantDeliveredProposal.body.proposalBytes).not.toContain("98765");
   expect(claimantDeliveredProposal.body.proposal?.citations?.every((check) => check.result === "Verified" && check.shown === "Established")).toBe(true);
   const deliveredBytes = claimantDeliveredProposal.body.proposalBytes;
-  expect(deliveredBytes).toContain(`"reviewLabel":"Reviewed by t09-reviewer@example.test"`);
+  expect(deliveredBytes).toContain(`"reviewLabel":"Reviewed by mara.ellison@dev-neutral.local"`);
   const respondentRunView = yield* callL(`${base}/api/disputes/${main.id}/live-run`, { headers: { cookie: main.respondentCookie } });
   expect(respondentRunView.body.run?.neutral?.merits).toBe(32100);
   expect(respondentRunView.body.run?.dealTerms).toContain("payable in three monthly instalments");
@@ -1551,13 +1559,13 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
     expect(cleanDelivered.body.state?.phase).toBe("Proposed");
     expect(cleanDelivered.body.state?.sampled).toBe(true);
     expect((yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.claimantCookie } })).body.proposal).toBeNull();
-    expect((yield* post(`/api/disputes/${clean.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+    yield* assignViaRoster(clean.id, clean.claimantCookie, clean.respondentCookie);
     expect((yield* post(`/api/disputes/${clean.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
     const sampledDelivered = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
     expect(sampledDelivered.body.run?.stage).toBe("done");
     expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
     const sampledBytes = (yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.claimantCookie } })).body.proposalBytes;
-    expect(sampledBytes).toContain(`"reviewLabel":"Reviewed by t09-reviewer@example.test"`);
+    expect(sampledBytes).toContain(`"reviewLabel":"Reviewed by mara.ellison@dev-neutral.local"`);
     expect(sampledBytes).not.toContain("Cash tight.");
     expect(sampledBytes).not.toContain("Terms flexible.");
     expect(sampledBytes).not.toContain("cash tight");
@@ -1645,10 +1653,10 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
       const raw = await response.text();
       return { status: response.status, raw, body: JSON.parse(raw) as Body };
     });
-  const post = (path: string, bodyValue: unknown, cookie?: string) =>
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
     callL(`${base}${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}) },
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
       body: JSON.stringify(bodyValue),
     });
   const cookieOf = (headers: Headers) =>
@@ -1724,7 +1732,15 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
     });
   const proposalFor = (id: string, cookie: string) => callL(`${base}/api/disputes/${id}/proposal`, { headers: { cookie } });
 
-  const reviewerEmail = "t10-reviewer@example.test";
+  const assignViaRoster = (id: string, claimantCookie: string, respondentCookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${id}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 1 }, claimantCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 1 }, respondentCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+    });
+  const reviewerEmail = "mara.ellison@dev-neutral.local";
   const reviewerCookie = yield* signInVerified(reviewerEmail);
   expect((yield* post("/api/dev-reviewer", { email: reviewerEmail })).status).toBe(200);
   const strangerCookie = yield* signInVerified("t10-stranger@example.test");
@@ -1758,7 +1774,7 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
   expect(detail.body.original?.dealTerms).toContain("payable in three monthly instalments");
   expect((yield* post(`/api/disputes/${big.id}/review/approve`, {}, reviewerCookie)).status).toBe(409);
   expect((yield* post(`/api/disputes/${big.id}/review/approve`, {}, big.claimantCookie)).status).toBe(403);
-  expect((yield* post(`/api/disputes/${big.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  yield* assignViaRoster(big.id, big.claimantCookie, big.respondentCookie);
   expect((yield* post(`/api/disputes/${big.id}/review/assign`, {}, reviewerCookie)).status).toBe(409);
   const edited = yield* post(`/api/disputes/${big.id}/review/approve`, { editedDealTerms: "Edited by the reviewer: payable in two monthly instalments." }, reviewerCookie);
   expect(edited.status).toBe(200);
@@ -1789,7 +1805,7 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
   const flaggedAwaiting = yield* post(`/api/disputes/${flagged.id}/live-run/step`, {}, flagged.claimantCookie);
   expect(flaggedAwaiting.body.run?.stage).toBe("awaiting-review");
   expect(flaggedAwaiting.body.state?.phase).toBe("Proposed");
-  expect((yield* post(`/api/disputes/${flagged.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  yield* assignViaRoster(flagged.id, flagged.claimantCookie, flagged.respondentCookie);
   const sentBack = yield* post(`/api/disputes/${flagged.id}/review/send-back`, {}, reviewerCookie);
   expect(sentBack.status).toBe(200);
   expect(sentBack.body.state?.phase).toBe("Drafting");
@@ -1815,7 +1831,7 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
   const firstStep = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
   if (sampledDeal.body.state?.sampled === true) {
     expect(firstStep.body.run?.stage).toBe("awaiting-review");
-    expect((yield* post(`/api/disputes/${sampledCase.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+    yield* assignViaRoster(sampledCase.id, sampledCase.claimantCookie, sampledCase.respondentCookie);
     expect((yield* post(`/api/disputes/${sampledCase.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
     const sampledDelivered = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
     expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
@@ -1862,7 +1878,7 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
   const heldDetail = yield* callL(`${base}/api/disputes/${held.id}/review`, { headers: { cookie: reviewerCookie } });
   expect(heldDetail.body.heldCandidateDealTerms).toContain("recorded response");
   expect((yield* post(`/api/disputes/${held.id}/review/approve`, {}, reviewerCookie)).status).toBe(409);
-  expect((yield* post(`/api/disputes/${held.id}/review/assign`, {}, reviewerCookie)).status).toBe(200);
+  yield* assignViaRoster(held.id, held.claimantCookie, held.respondentCookie);
   const heldApproved = yield* post(`/api/disputes/${held.id}/review/approve`, { editedDealTerms: "Edited held deal terms: payable in two monthly instalments." }, reviewerCookie);
   expect(heldApproved.status).toBe(200);
   expect(heldApproved.body.state?.log).toContainEqual({ tag: "ReviewEntry", version: 1, edited: true });
@@ -2024,6 +2040,11 @@ test("the roster: fictional neutrals pass profile, conflict and disclosure gates
   expect(jointly.body.selection?.chosen).toBe(1);
   expect(jointly.body.selection?.how).toBe("Jointly");
   expect(jointly.body.state?.neutral).toBe(1);
+  expect(jointly.body.state?.log).toContainEqual({ tag: "ConflictCheckedEntry", neutral: 1, passed: true });
+  expect(jointly.body.state?.log).toContainEqual({ tag: "DisclosuresShownEntry", neutral: 1 });
+  expect(jointly.body.state?.log).toContainEqual({ tag: "NeutralAssignedEntry", neutral: 1, how: "Jointly" });
+  expect((yield* post(`/api/disputes/${joint.id}/events`, { type: "assignNeutral", neutral: 2, how: "ByPlatform" }, joint.claimantCookie)).status).toBe(409);
+  expect((yield* post(`/api/disputes/${joint.id}/events`, { type: "recordConflictCheck", neutral: 2, passed: true }, joint.claimantCookie)).status).toBe(409);
   expect(jointly.body.roster?.assigned?.id).toBe(1);
   expect((yield* partyRoster(joint.id, "choose", { neutral: 2 }, joint.claimantCookie)).status).toBe(409);
 
@@ -2085,6 +2106,8 @@ test("the roster: fictional neutrals pass profile, conflict and disclosure gates
   expect(afterStrikes.body.selection?.chosen).toBe(1);
   expect(afterStrikes.body.selection?.how).toBe("AfterStrikes");
   expect(afterStrikes.body.state?.neutral).toBe(1);
+  expect(afterStrikes.body.state?.log).toContainEqual({ tag: "ConflictCheckedEntry", neutral: 2, passed: false });
+  expect(afterStrikes.body.state?.log).toContainEqual({ tag: "NeutralAssignedEntry", neutral: 1, how: "AfterStrikes" });
   expect((yield* platformRoster(strikes.id, "assign-after-strikes", { neutral: 1 })).status).toBe(409);
 
   // platform assignment: every gate refuses first, then the first eligible neutral is assigned
@@ -2109,10 +2132,12 @@ test("the roster: fictional neutrals pass profile, conflict and disclosure gates
   expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 3 })).status).toBe(409);
   expect((yield* partyRoster(platform.id, "choose", { neutral: 3 }, platform.claimantCookie)).status).toBe(409);
   expect((yield* operatorRoster(platform.id, "check-profile", { neutral: 2 })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${platform.id}/review/assign`, {}, neutral1Cookie)).status).toBe(409);
   const byPlatform = yield* platformRoster(platform.id, "assign-by-platform", {});
   expect(byPlatform.status).toBe(200);
   expect(byPlatform.body.selection?.chosen).toBe(1);
   expect(byPlatform.body.selection?.how).toBe("ByPlatform");
   expect(byPlatform.body.state?.neutral).toBe(1);
+  expect(byPlatform.body.state?.log).toContainEqual({ tag: "NeutralAssignedEntry", neutral: 1, how: "ByPlatform" });
   expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 2 })).status).toBe(409);
 }));

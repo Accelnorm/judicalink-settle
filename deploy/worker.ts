@@ -633,14 +633,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private neutralIdentity(state: Dispute): { neutralName: string | null; neutralEmail: string | null; assignedVia: string | null } {
-    const record = this.readReview();
     const rosterRecord = this.rosterRecord();
     if (state.neutral > 0 && rosterRecord.assignedVia === "roster") {
       const profile = profileById(state.neutral);
       if (profile !== undefined) return { neutralName: profile.name, neutralEmail: profile.devReviewerEmail, assignedVia: "roster" };
-    }
-    if (record?.assignedVia === "dev-seed") {
-      return { neutralName: null, neutralEmail: record.assignedReviewerEmail ?? null, assignedVia: "dev-seed" };
     }
     return { neutralName: null, neutralEmail: null, assignedVia: null };
   }
@@ -648,10 +644,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private async syncRosterAssignment(selection: RosterSelection): Promise<{ state: Dispute; assigned: boolean }> {
     const state = await this.stateNow();
     if (selection.chosen <= 0 || state.neutral >= 0) return { state, assigned: false };
-    if (!canAssignNeutral(state, "Platform", selection.chosen)) return { state, assigned: false };
+    if (!canAssignNeutral(state, "Platform", selection.chosen, selection.how)) return { state, assigned: false };
     const platform = actingAs("Platform");
     if (platform === undefined) return { state, assigned: false };
-    const applied = await this.apply({ type: "assignNeutral", neutral: selection.chosen }, platform);
+    const applied = await this.apply({ type: "assignNeutral", neutral: selection.chosen, how: selection.how }, platform);
     if ("error" in applied) return { state: applied.state, assigned: false };
     const profile = profileById(selection.chosen);
     const record = this.readReview();
@@ -675,14 +671,16 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const record = this.rosterRecord();
     const partyView = (sel: RosterSelection, rec: RosterRecord) =>
       partyRosterView(sel, rec, (caller === "Claimant" || caller === "Respondent" ? caller : "Claimant") as "Claimant" | "Respondent");
+    const viewOf = (candidate: Dispute): Dispute =>
+      caller === "Operator" || caller === "Platform" ? candidate : this.partyStateView(candidate);
     if (request.method === "GET" && action === undefined) {
       if (caller === "Operator") return json({ selection, roster: operatorRosterView(selection, record), state });
       if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "the roster is viewed by a party of this dispute or the operator" }, 403);
-      return json({ selection, roster: partyView(selection, record), state });
+      return json({ selection, roster: partyView(selection, record), state: viewOf(state) });
     }
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     if (state.demo || state.phase === "Draft" || isClosed(state.phase)) {
-      return json({ error: "roster selection runs on a filed dispute that is not closed; nothing was changed", state, selection }, 409);
+      return json({ error: "roster selection runs on a filed dispute that is not closed; nothing was changed", state: viewOf(state), selection }, 409);
     }
     const text = await request.text();
     if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
@@ -701,7 +699,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         ? body.neutral
         : undefined;
     const refused = (message: string) =>
-      json({ accepted: false, error: message, state, selection, roster: caller === "Operator" || caller === "Platform" ? operatorRosterView(selection, record) : partyView(selection, record) }, 409);
+      json({ accepted: false, error: message, state: viewOf(state), selection, roster: caller === "Operator" || caller === "Platform" ? operatorRosterView(selection, record) : partyView(selection, record) }, 409);
     const applied = async (event: RosterEvent, byActor: "Claimant" | "Respondent" | "Platform" | "Operator", history: { action: string; neutral?: number }) => {
       const next = rosterStep(selection, event, byActor);
       this.saveRosterSelection(next);
@@ -718,11 +716,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
         updatedRecord = { ...updatedRecord, conflictLog: [...updatedRecord.conflictLog.slice(-49), entry] };
       }
       this.saveRosterRecord(updatedRecord);
+      if (event.type === "checkConflicts") {
+        const platform = actingAs("Platform");
+        if (platform !== undefined) await this.apply({ type: "recordConflictCheck", neutral: event.neutral, passed: event.passed }, platform);
+      }
       const synced = await this.syncRosterAssignment(next);
       const viewRecord = this.rosterRecord();
       const roster =
         caller === "Operator" || caller === "Platform" ? operatorRosterView(next, viewRecord) : partyView(next, viewRecord);
-      return json({ accepted: true, state: synced.state, selection: next, roster, assigned: synced.assigned });
+      return json({ accepted: true, state: viewOf(synced.state), selection: next, roster, assigned: synced.assigned });
     };
 
     if (action === "check-profile") {
@@ -750,16 +752,22 @@ export class DisputeObject extends DurableObject<AppEnv> {
       nextRecord = this.rosterHistory(nextRecord, { action: "disclosureViewed", by: party, neutral });
       this.saveRosterRecord(nextRecord);
       let next = selection;
+      let answerState = state;
       if (shown.Claimant === true && shown.Respondent === true && rosterCanDisclose(selection, "Platform", neutral)) {
         next = rosterStep(selection, { type: "disclose", neutral }, "Platform");
         this.saveRosterSelection(next);
         nextRecord = this.rosterHistory(this.rosterRecord(), { action: "disclosuresShownToBoth", by: "Platform", neutral });
         this.saveRosterRecord(nextRecord);
+        const platform = actingAs("Platform");
+        if (platform !== undefined) {
+          const recorded = await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
+          if (!("error" in recorded)) answerState = recorded.state;
+        }
       }
       const profile = profileById(neutral);
       return json({
         accepted: true,
-        state,
+        state: viewOf(answerState),
         selection: next,
         roster: partyView(next, this.rosterRecord()),
         disclosure: { neutral, text: profile?.disclosures ?? null, shownToYou: true, shownToBoth: shown.Claimant === true && shown.Respondent === true },
@@ -1625,27 +1633,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const run = this.readLiveRun();
 
     if (action === "assign") {
-      if (!canAssignNeutral(state, "Platform", 1)) {
-        return this.reviewAnswer(state, run, 409, {
-          error:
-            state.neutral >= 0
-              ? "A neutral is already assigned to this dispute; this labelled local dev-seed step (kept only for local tests while roster assignment is the real path) assigns only an unassigned dispute."
-              : "The rules do not allow assigning a neutral now; nothing was changed.",
-        });
-      }
-      const applied = await this.apply({ type: "assignNeutral", neutral: 1 }, platform);
-      if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
-      const record = this.readReview();
-      this.saveReview({
-        ...(record !== undefined && record.version === applied.state.current.version ? record : {}),
-        version: applied.state.current.version,
-        assignedReviewerEmail: reviewerEmail !== "" ? reviewerEmail : record?.assignedReviewerEmail,
-        assignedVia: "dev-seed",
-        assignedNeutralId: 1,
+      return this.reviewAnswer(state, run, 409, {
+        error:
+          state.neutral >= 0
+            ? "A neutral is already assigned to this dispute through roster selection; the assignment never changes."
+            : "A neutral is assigned only through roster selection: a checked profile, a passed conflict check against both parties and their related entities, and disclosures shown to both parties. Nothing was changed.",
       });
-      const rosterRecord = this.rosterRecord();
-      this.saveRosterRecord({ ...rosterRecord, assignedVia: "dev-seed" });
-      return this.reviewAnswer(applied.state, run);
     }
 
     if (action === "flag" || action === "ask-off") {
@@ -1694,7 +1687,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         return this.reviewAnswer(state, run, 409, {
           error:
             state.neutral < 0
-              ? "No neutral is assigned yet: assign a neutral first (roster selection, or the labelled local dev-seed step), then send the proposal back. Nothing was changed and nothing was delivered."
+              ? "No neutral is assigned yet: assign a neutral first (through roster selection), then send the proposal back. Nothing was changed and nothing was delivered."
               : "The rules do not allow sending this proposal back now; nothing was changed.",
         });
       }
@@ -1745,7 +1738,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         });
       }
       if (state.neutral < 0) {
-        return this.reviewAnswer(state, run, 409, { error: "No neutral is assigned yet: assign a neutral first (roster selection, or the labelled local dev-seed step), then decide. Nothing was changed and nothing was delivered." });
+        return this.reviewAnswer(state, run, 409, { error: "No neutral is assigned yet: assign a neutral first (through roster selection), then decide. Nothing was changed and nothing was delivered." });
       }
       if (this.assignedMismatch(reviewerEmail)) {
         return this.reviewAnswer(state, run, 403, {
@@ -1827,7 +1820,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return this.reviewAnswer(state, run, 409, {
         error:
           state.neutral < 0
-            ? "No neutral is assigned yet: assign a neutral first (roster selection, or the labelled local dev-seed step), then approve. Nothing was changed and nothing was delivered."
+            ? "No neutral is assigned yet: assign a neutral first (through roster selection), then approve. Nothing was changed and nothing was delivered."
             : state.approved
               ? "This proposal was already approved by a reviewer; it is delivered by the run's delivery step. Nothing was changed."
               : "The rules do not allow approving this proposal now; nothing was changed and nothing was delivered.",
@@ -2786,11 +2779,15 @@ export default {
           recordService:
             "proof of service for a filed dispute is recorded only by the local dev serve route, after the notice itself; a direct recordService event records nothing and starts no deadline",
           approve:
-            "a filed dispute's proposal is approved only by the assigned neutral's signed-in reviewer account through the review route, after a neutral is assigned (roster selection, or the labelled local dev-seed step); a direct approve event records nothing and delivers nothing",
+            "a filed dispute's proposal is approved only by the assigned neutral's signed-in reviewer account through the review route, after a neutral is assigned (through roster selection); a direct approve event records nothing and delivers nothing",
           sendBack:
             "a filed dispute's proposal is sent back only by the assigned neutral's signed-in reviewer account through the review route; a direct sendBack event records nothing",
           assignNeutral:
-            "the neutral for a filed dispute is assigned only through roster selection (ticket 11), or the labelled local dev-seed step on the review route; a direct assignNeutral event records nothing",
+            "the neutral for a filed dispute is assigned only through roster selection (a checked profile, a passed conflict check and disclosures shown to both parties); a direct assignNeutral event records nothing",
+          recordConflictCheck:
+            "a filed dispute's roster conflict-check result is recorded only by the platform step of roster selection, after the check runs against both parties and their related entities; a direct recordConflictCheck event records nothing",
+          recordDisclosuresShown:
+            "a filed dispute's disclosures-shown record is made only by roster selection once both parties have been shown the disclosures; a direct recordDisclosuresShown event records nothing",
           sample:
             "the random sample for a filed dispute is drawn server-side at draft time and recorded; a direct sample event records nothing and no party can set it",
           flag:
