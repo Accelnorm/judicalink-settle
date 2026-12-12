@@ -43,7 +43,9 @@ pure def lawAdvocatesAreSymmetric(docs: List[Doc], side: Actor, purpose: Purpose
 ### Both advocates and the neutral step use the same model and settings
 
 Claude is the default. Gemini is the alternative the parties may choose
-together, or the clause may name.
+together, or the clause may name. Each provider has one recorded model
+version; the dispute's audit log carries the provider and that version for
+every run, so a run's model is never reconstructed after the fact.
 
 ```quint
 type Provider = Claude | Gemini
@@ -51,6 +53,7 @@ type ModelPick = DefaultModel | Pick({ provider: Provider })
 type RunPlan = { claimantAdvocate: Provider, respondentAdvocate: Provider, neutralStep: Provider }
 pure def runPlan(p: Provider): RunPlan = { claimantAdvocate: p, respondentAdvocate: p, neutralStep: p }
 pure def providerOf(m: ModelPick): Provider = match m { | DefaultModel => Claude | Pick(r) => r.provider }
+pure def modelVersion(p: Provider): str = if (p == Claude) "claude-opus-5-5" else "gemini-2.5-pro"
 pure def lawOneModelPerRun(p: Provider): bool =
   val r = runPlan(p)
   r.claimantAdvocate == p and r.respondentAdvocate == p and r.neutralStep == p
