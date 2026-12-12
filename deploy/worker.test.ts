@@ -1065,13 +1065,28 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(absentUndelivered.body.state?.log.some((entry) => entry.tag === "DisclosuresShownEntry")).toBe(false);
   const absentProposalAfter = yield* callI(`${base}/api/disputes/${expiryId}/proposal`, { headers: { cookie: expiryClaimant } });
   expect(absentProposalAfter.body.proposal).toBeNull();
+  const absentRespondentView = yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryRespondent);
+  expect(absentRespondentView.status).toBe(200);
+  expect(absentRespondentView.body.selection?.disclosed).toEqual([1]);
+  expect(absentRespondentView.body.state?.log).toContainEqual({ tag: "DisclosuresShownEntry", neutral: 1 });
+  expect(absentRespondentView.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(1);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/review/approve`, {}, absentReviewer)).status).toBe(200);
+  const absentDelivered = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentDelivered.body.run?.stage).toBe("done");
+  expect(absentDelivered.body.state?.phase).toBe("Delivered");
+  for (const cookie of [expiryClaimant, expiryRespondent]) {
+    const deliveredProposal = yield* callI(`${base}/api/disputes/${expiryId}/proposal`, { headers: { cookie } });
+    expect((deliveredProposal.body.proposal as { respondentAbsent?: boolean } | null)?.respondentAbsent).toBe(true);
+    expect(deliveredProposal.body.proposalBytes).toContain('"respondentAbsent":true');
+  }
   for (const party of ["Claimant", "Respondent"] as const) {
     const absentSign = yield* send(base, expiryId, party, { type: "sign", authority: true });
     expect(absentSign.status).toBe(409);
     expect(absentSign.body.state?.signatures).toEqual([]);
-    expect(absentSign.body.state?.phase).toBe("Proposed");
-    expect(absentSign.body.state?.neutral).toBe(-1);
-    expect(absentSign.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(0);
+    expect(absentSign.body.state?.phase).toBe("Delivered");
+    expect(absentSign.body.state?.neutral).toBe(1);
+    expect(absentSign.body.state?.log.filter((entry) => entry.tag === "DisclosuresShownEntry")).toHaveLength(1);
   }
 
   const manualFiled = yield* post(
