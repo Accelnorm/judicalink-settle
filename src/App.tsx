@@ -3,7 +3,8 @@
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
-import { enabled, isClosed } from "../gen/dispute.ts";
+import { canSign, enabled, isClosed } from "../gen/dispute.ts";
+import { AUTHORITY_STATEMENT } from "./signatures.ts";
 import { QUOTED, claimantShare, respondentShare } from "../gen/fees.ts";
 import {
   confirmFakePayment,
@@ -1766,7 +1767,7 @@ export function App() {
               {dispute.respondentAbsent && dispute.phase !== "Settled" && (
                 <p>Respondent did not participate: this proposal is labelled accordingly, binds nobody in Mode B, and cannot be signed into a settlement.</p>
               )}
-              {dispute.phase === "Delivered" && !dispute.respondentAbsent && !dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && (
+              {dispute.phase === "Delivered" && !dispute.respondentAbsent && canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true) && (
                 <div className="flex flex-col gap-2">
                   <label className="flex items-start gap-2">
                     <input
@@ -1776,7 +1777,7 @@ export function App() {
                       checked={authorityConfirmed}
                       onChange={(e) => setAuthorityConfirmed(e.target.checked)}
                     />
-                    <span>I have authority to bind my company, and I sign this version on its behalf.</span>
+                    <span>{AUTHORITY_STATEMENT}</span>
                   </label>
                   <div>
                     <button type="button" data-testid="sign-proposal" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || !authorityConfirmed} onClick={() => void doSignProposal()}>
@@ -1789,6 +1790,11 @@ export function App() {
                     step.
                   </p>
                 </div>
+              )}
+              {dispute.phase === "Delivered" && !dispute.respondentAbsent && !dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && !canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true) && (
+                <p data-testid="signing-blocked">
+                  You cannot sign this version yet: for an amount this large, your company&apos;s verification must pass before your signature counts, and the server refuses signatures until it has.
+                </p>
               )}
               {dispute.phase === "Delivered" && dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && (
                 <p data-testid="signed-waiting">You have signed version {dispute.current.version}, stating your authority. It binds only when the other party signs the same version.</p>
