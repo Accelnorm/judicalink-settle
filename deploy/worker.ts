@@ -28,6 +28,10 @@
 //                                          inbox transport; the machine's serve effect then recordService (proof first)
 //   GET  /api/disputes/:id/respondent-notice  the served notice: the verified respondent by session, or localhost dev
 //   POST /api/disputes/:id/respondent/(acknowledge|join|agree)  the respondent's own session-gated steps
+//   POST /api/disputes/:id/rounds/respond  a party responds to the delivered proposal, opening the next round, session-gated
+//   POST /api/disputes/:id/rounds/extension  a party asks to extend the deadline; both parties asking the same day extends it, session-gated
+//   POST /api/disputes/:id/release/failure-notice  a party's written notice that the step failed; it releases the dispute, session-gated
+//   GET  /api/disputes/:id/release/notices  the release notice issued to the signed-in party, when the dispute was released
 //   POST /api/disputes/:id/clock           local operator-dev step: advance a filed dispute's clock; never on the public events route
 //   POST /api/disputes/:id/go-ahead-without  local operator-dev step: go ahead without the respondent once the joining deadline has passed
 //   GET|POST /api/disputes/:id/submissions  a filed dispute party's own scoped submissions (src/submissions.ts), session-gated
@@ -84,6 +88,7 @@ import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
 import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
+import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
 import {
   advocateRequest,
   meritsRequest,
@@ -1056,8 +1061,23 @@ export class DisputeObject extends DurableObject<AppEnv> {
         }),
       ),
     );
-    if (result.ok) return { state: result.state };
+    if (result.ok) {
+      await this.issueReleaseNotices(result.state);
+      return { state: result.state };
+    }
     return { error: result.error, status: result.status, state: result.state ?? (await this.stateNow()) };
+  }
+
+  /** Issues the release notice to each party once a released state is recorded; recording is once per party, so a repeated call changes nothing. */
+  private async issueReleaseNotices(state: Dispute): Promise<void> {
+    if (state.phase !== "Released") return;
+    const entries = buildReleaseNotices({
+      disputeId: this.ctx.id.toString(),
+      closedOn: state.closedOn,
+      reason: releaseReasonOf(state),
+      issuedAtMs: Date.now(),
+    });
+    await recordReleaseNotices(kvAdapter(this.ctx.storage.kv), entries);
   }
 
   private async applyPayEvent(party: Party): Promise<{ readonly ok: boolean; readonly state: Dispute }> {
@@ -1974,6 +1994,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (reviewActionRoute !== null) return this.reviewAction(request, reviewActionRoute[1] ?? "");
     const liveProposal = /^\/api\/disputes\/[^/]+\/proposal$/.exec(new URL(request.url).pathname);
     if (liveProposal !== null) return request.method === "GET" ? this.proposalView(request) : json({ error: "method not allowed" }, 405);
+    const releaseNotices = /^\/api\/disputes\/[^/]+\/release-notices$/.exec(new URL(request.url).pathname);
+    if (releaseNotices !== null) {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const caller = request.headers.get(ACTING_AS);
+      if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "a release notice is read by a party of this dispute" }, 403);
+      const entry = await releaseNoticeFor(kvAdapter(this.ctx.storage.kv), this.ctx.id.toString(), caller);
+      return json({ notices: entry === undefined ? [] : [entry] });
+    }
     if (request.method === "GET") return json({ state: this.partyStateView(await this.runtime.runPromise(current())) });
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
@@ -1988,6 +2016,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     return this.runtime.runPromise(
       received(input, by).pipe(
+        Effect.tap(({ state }) => Effect.promise(() => this.issueReleaseNotices(state).catch(() => undefined))),
         Effect.map(({ state, out }) => json({ accepted: true, state: this.partyStateView(state), out })),
         Effect.catchTags({
           Rejected: ({ state }) => Effect.succeed(json({ accepted: false, error: "the rules do not allow this event now", state: this.partyStateView(state) }, 409)),
@@ -2763,6 +2792,70 @@ export default {
           headers: { [ACTING_AS]: gate.party },
         }),
       );
+    }
+    const roundsMatch = /^\/api\/disputes\/([^/]+)\/(?:rounds|release)\/(respond|extension|failure-notice|notices)$/.exec(url.pathname);
+    if (roundsMatch) {
+      const id = roundsMatch[1] ?? "";
+      const action = roundsMatch[2] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; rounds and release are for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      if (action === "notices") {
+        if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/release-notices`, {
+            method: "GET",
+            headers: { [ACTING_AS]: gate.party },
+          }),
+        );
+        if (!answer.ok) return answer;
+        const body = (await answer.json()) as { notices?: { party?: string }[] };
+        const recipient =
+          gate.party === "Claimant"
+            ? record.claimantEmail
+            : record.respondentEmail ?? `${record.respondentName} at the contract notice address (dev/manual completion)`;
+        const notices = (body.notices ?? []).filter((entry) => entry.party === gate.party).map((entry) => ({ ...entry, recipient }));
+        return json({ notices });
+      }
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      let event: unknown;
+      if (action === "respond") {
+        event = { type: "respond" };
+      } else if (action === "failure-notice") {
+        event = { type: "giveFailureNotice" };
+      } else {
+        const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+        if (!parsed.ok) return parsed.response;
+        const until = (parsed.value as { until?: unknown } | null)?.until;
+        if (typeof until !== "number" || !Number.isSafeInteger(until) || until < 0) {
+          return json({ error: "an extension ask needs a whole-number until day for the new deadline; nothing was recorded" }, 400);
+        }
+        event = { type: "askExtension", until };
+      }
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          body: JSON.stringify(event),
+        }),
+      );
+      if (answer.ok) {
+        try {
+          const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+          if (state !== undefined) await syncRegistryState(env, id, state);
+        } catch {
+          // The dashboard index sync is best-effort beside the dispute's own answer.
+        }
+      }
+      return answer;
     }
     const match = /^\/api\/disputes\/([^/]+)((?:\/events)|(?:\/demo-run(?:\/(?:start|step))?)|(?:\/demo-upload))?$/.exec(url.pathname);
     if (match) {
