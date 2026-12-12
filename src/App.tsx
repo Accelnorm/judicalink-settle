@@ -1600,7 +1600,7 @@ export function App() {
               )}
               <p data-testid="model-choice">
                 Model for every run of this dispute: {dispute.model} ({modelVersion(dispute.model)}). Both advocates and the neutral step use that same model and
-                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; asking for Claude, the default, takes effect at once, so either party can return to Claude alone.{" "}
+                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; asking for Claude, the default, before the first run takes effect at once, so either party can return to Claude alone then.{" "}
                 {geminiAllowed
                   ? "Gemini is switched on for real disputes by the operator."
                   : "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on, so it is not offered here yet."}
