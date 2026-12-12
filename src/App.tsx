@@ -710,7 +710,7 @@ export function App() {
         : `Uploads are off for ${uploadStatus.uploads.provider} (data terms confirmed: ${uploadStatus.uploads.termsConfirmed ? "yes" : "no"}; US-only processing: ${uploadStatus.uploads.usOnly ? "yes" : "no"}). Uploads are refused and nothing is stored until the operator switches them on.`;
   const isFiledReal = id !== undefined && dashboard.some((entry) => entry.id === id);
   const myRole = dashboard.find((entry) => entry.id === id)?.role;
-  const gatedForFiled = ["pay", "acknowledge", "join", "recordService", "serve", "deliver"];
+  const gatedForFiled = ["pay", "acknowledge", "join", "recordService", "serve", "deliver", "startRun", "draft", "sign", "giveFailureNotice"];
   const shownSteps = (dispute?.demo === true ? steps.filter((step) => !step.label.startsWith("Sign as")) : steps).filter(
     (step) => !isFiledReal || !gatedForFiled.includes(step.event.type),
   );

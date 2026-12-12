@@ -28,6 +28,8 @@
 //                                          inbox transport; the machine's serve effect then recordService (proof first)
 //   GET  /api/disputes/:id/respondent-notice  the served notice: the verified respondent by session, or localhost dev
 //   POST /api/disputes/:id/respondent/(acknowledge|join|agree)  the respondent's own session-gated steps
+//   POST /api/disputes/:id/clock           local operator-dev step: advance a filed dispute's clock; never on the public events route
+//   POST /api/disputes/:id/go-ahead-without  local operator-dev step: go ahead without the respondent once the joining deadline has passed
 //   GET|POST /api/disputes/:id/submissions  a filed dispute party's own scoped submissions (src/submissions.ts), session-gated
 //   POST /api/disputes/:id/live-run/start   a filed dispute party starts the live Mode B run (src/proposal.ts), session-gated;
 //   POST /api/disputes/:id/live-run/step    one resumable step of it at a time; the deal step leak-checks and drafts, the last
@@ -1958,7 +1960,13 @@ export default {
         servedAtMs: Date.now(),
       });
       await registryRecordNotice(env, entry);
-      const recorded = await internalEvent({ type: "recordService" });
+      const recorded = await internalEvent({
+        type: "recordService",
+        method: entry.method,
+        recipient: entry.recipient,
+        servedAtMs: entry.servedAtMs,
+        deliveryEvidence: entry.deliveryEvidence,
+      });
       const recordedBody = (await recorded.json()) as { state?: Dispute; error?: string };
       if (!recorded.ok || recordedBody.state === undefined) {
         return json(
@@ -1968,6 +1976,68 @@ export default {
       }
       await syncRegistryState(env, id, recordedBody.state);
       return json({ accepted: true, state: recordedBody.state, out: servedBody.out ?? [], notice: entry });
+    }
+    const deadlineMatch = /^\/api\/disputes\/([^/]+)\/(clock|go-ahead-without)$/.exec(url.pathname);
+    if (deadlineMatch) {
+      const id = deadlineMatch[1] ?? "";
+      const action = deadlineMatch[2] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      if (!localOnly) {
+        return json(
+          {
+            error:
+              action === "clock"
+                ? "advancing a filed dispute's clock is a local operator step in this build; the clock is never advanced on the public events route, where any caller could expire the joining deadline"
+                : "going ahead without a respondent is a local operator step in this build, taken only after the joining deadline has passed on proof of service; it is never taken on the public events route",
+          },
+          403,
+        );
+      }
+      if ((await registryLookup(env, id)) === undefined) return json({ error: "no such filed dispute" }, 404);
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      let body: { today?: unknown } = {};
+      if (raw.trim() !== "") {
+        try {
+          body = (JSON.parse(raw) as { today?: unknown } | null) ?? {};
+        } catch {
+          return json({ error: "not JSON" }, 400);
+        }
+      }
+      let event: unknown;
+      let refused: string;
+      if (action === "clock") {
+        const today = body.today;
+        if (typeof today !== "number" || !Number.isSafeInteger(today) || today < 0) {
+          return json({ error: "the local operator clock needs a whole-number today day to advance this dispute's clock to" }, 400);
+        }
+        event = { type: "clock", today };
+        refused = "the rules do not allow advancing this dispute's clock to that day now: the day must move forwards. Nothing was recorded.";
+      } else {
+        event = { type: "goAheadWithout" };
+        refused =
+          "the rules do not allow going ahead without the respondent now: the joining deadline must have passed on proof of service under a clause, with the claimant's share paid. Nothing was recorded.";
+      }
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: "Platform" },
+          body: JSON.stringify(event),
+        }),
+      );
+      const answerBody = (await answer.json()) as { state?: Dispute; error?: string };
+      if (!answer.ok || answerBody.state === undefined) {
+        return json({ accepted: false, error: refused, state: answerBody.state ?? null }, answer.status === 200 ? 409 : answer.status);
+      }
+      await syncRegistryState(env, id, answerBody.state);
+      return json({ accepted: true, state: answerBody.state });
     }
     const noticeMatch = /^\/api\/disputes\/([^/]+)\/respondent-notice$/.exec(url.pathname);
     if (noticeMatch) {
@@ -2228,6 +2298,38 @@ export default {
             "turning review off for a filed dispute is asked through the party's verified-account review route and takes both parties or the clause; a direct askReviewOff event records nothing",
           deliver:
             "a filed dispute's proposal is delivered by the live run's delivery step once the rules allow it (review approved when required); a direct deliver event records nothing and delivers nothing",
+          clock:
+            "a filed dispute's clock is advanced only through the local operator clock route, so no caller can expire the joining deadline or the round deadline on the public events route; a direct clock event records nothing and moves no day",
+          goAheadWithout:
+            "a filed dispute goes ahead without the respondent only through the local operator go-ahead route, after the joining deadline has passed on proof of service under a clause; a direct goAheadWithout event records nothing and shuts nobody out",
+          setQuote:
+            "a quoted fee for a filed dispute is set only through the local operator quote route before anyone pays; a direct setQuote event records nothing and sets no fee",
+          chooseModel:
+            "the model for a filed dispute is chosen through a party's verified session and takes both parties or the clause; a direct chooseModel event records nothing and chooses no model for anyone",
+          startRun:
+            "a filed dispute's run is started only by the live run (or a demo run of a demo dispute) from a party's verified session; a direct startRun event records nothing and starts no round",
+          respond:
+            "a party responds to a delivered proposal for a filed dispute through their verified session; a direct respond event records nothing and opens no new round",
+          draft:
+            "a filed dispute's proposal is drafted only by the live run's model steps over the shared record; a direct draft event records nothing and injects no merits number",
+          askCrossCheck:
+            "a cross-check for a filed dispute is asked through a party's verified session; a direct askCrossCheck event records nothing",
+          giveFailureNotice:
+            "written notice of failure for a filed dispute is given through the giving party's verified session; a direct giveFailureNotice event records nothing and releases nothing",
+          askExtension:
+            "an extension of a filed dispute's deadline takes both parties through their verified sessions; a direct askExtension event records nothing and moves no deadline",
+          verifyCompany:
+            "a party's company is verified for a filed dispute by the platform's own check, never by a caller-supplied header; a direct verifyCompany event records nothing and verifies nobody",
+          sign:
+            "a filed dispute's proposal is signed only by each party through their own verified session, stating their authority; a direct sign event records nothing and binds nobody",
+          adopt:
+            "a Mode D award for a filed dispute is adopted only by the assigned neutral through their verified session; a direct adopt event records nothing and awards nothing",
+          discloseOutsideMaterial:
+            "outside material for a filed dispute is disclosed only by the assigned neutral through their verified session; a direct discloseOutsideMaterial event records nothing",
+          confirmPersonalDecision:
+            "the California personal-decision confirmation for a filed dispute is given only by the assigned neutral through their verified session; a direct confirmPersonalDecision event records nothing",
+          decideVerification:
+            "the verification decision for a filed dispute is recorded only by the assigned neutral through their verified session; a direct decideVerification event records nothing and waives no check",
         };
         if (typeof eventType === "string" && gatedMessages[eventType] !== undefined && (await registryLookup(env, id)) !== undefined) {
           const current = await stub.fetch(new Request(`http://dispute/api/disputes/${id}`, { method: "GET" }));
