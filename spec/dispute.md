@@ -660,6 +660,7 @@ pure def giveFailureNotice(d: Dispute, by: Actor): Dispute =
   val noted = { ...d, log: d.log.append(FailureNoticeEntry({ party: by })) }
   { ...noted, phase: Released, closedOn: d.today }
 pure def sometimesReleasedByNotice(d: Dispute): bool = d.phase == Released and (d.log.includes(FailureNoticeEntry({ party: Claimant })) or d.log.includes(FailureNoticeEntry({ party: Respondent })))
+pure val eval_witness_sometimesReleasedByNotice = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("giveFailureNotice", Claimant))
 ```
 
 ### An extension takes both parties
@@ -689,6 +690,26 @@ Ticket 20 counts retention from it.
 pure def alwaysClosedHasADate(d: Dispute): bool = isClosed(d.phase) iff d.closedOn >= 0
 pure def stepClosedStaysClosed(before: Dispute, after: Dispute): bool =
   isClosed(before.phase) implies (after.phase == before.phase and after.closedOn == before.closedOn)
+```
+
+### A release is recorded in the log and noticed to both parties
+
+However the dispute is released — the deadline passing, or a party's
+written notice of failure — the release is recorded in the audit log
+(the close entry on the deadline path, the failure notice naming the
+party on the notice path; an event adds at most one entry) with the
+close date on the record, and the platform issues a release notice to
+each party stating that the step required by the clause has been
+completed and that each party is free to go to arbitration or court.
+The notice carries no proposal terms: the proposal stays confidential
+and inadmissible by default.
+
+```quint
+pure def alwaysReleasedIsRecorded(d: Dispute): bool =
+  d.phase == Released implies
+    (d.log.includes(ClosedEntry({ phase: Released, day: d.closedOn }))
+      or d.log.includes(FailureNoticeEntry({ party: Claimant }))
+      or d.log.includes(FailureNoticeEntry({ party: Respondent })))
 ```
 
 ## Story: Accept and sign the same version
