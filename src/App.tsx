@@ -1652,7 +1652,7 @@ export function App() {
                       Respond with new evidence or arguments
                     </button>
                   )}
-                  {dispute.deadline >= 0 && (
+                  {dispute.deadline >= 0 && !dispute.respondentAbsent && (
                     <>
                       <label className="flex flex-col gap-1">
                         Extend the deadline to day
@@ -1670,9 +1670,10 @@ export function App() {
                       </button>
                     </>
                   )}
-                  <button
-                    type="button"
-                    data-testid="release-failure-notice"
+                  {!(myRole === "respondent" && dispute.respondentAbsent) && (
+                    <button
+                      type="button"
+                      data-testid="release-failure-notice"
                     className="rounded border px-3 py-1 disabled:opacity-40"
                     disabled={busy}
                     onClick={() => {
@@ -1680,9 +1681,10 @@ export function App() {
                       else setConfirmingFailure(true);
                     }}
                   >
-                    {confirmingFailure ? "Confirm: give notice that the step has failed and release the dispute" : "Give written notice that the step has failed"}
-                  </button>
-                  {confirmingFailure && <p role="status">This releases the dispute at once and cannot be undone: choose the button again only if you mean it.</p>}
+                      {confirmingFailure ? "Confirm: give notice that the step has failed and release the dispute" : "Give written notice that the step has failed"}
+                    </button>
+                  )}
+                  {confirmingFailure && !(myRole === "respondent" && dispute.respondentAbsent) && <p role="status">This releases the dispute at once and cannot be undone: choose the button again only if you mean it.</p>}
                 </div>
               )}
               {roundsMessage !== undefined && <p role="status" data-testid="rounds-result">{roundsMessage}</p>}
