@@ -660,7 +660,7 @@ pure def giveFailureNotice(d: Dispute, by: Actor): Dispute =
   val noted = { ...d, log: d.log.append(FailureNoticeEntry({ party: by })) }
   { ...noted, phase: Released, closedOn: d.today }
 pure def sometimesReleasedByNotice(d: Dispute): bool = d.phase == Released and (d.log.includes(FailureNoticeEntry({ party: Claimant })) or d.log.includes(FailureNoticeEntry({ party: Respondent })))
-pure val eval_witness_sometimesReleasedByNotice = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("giveFailureNotice", Claimant))
+pure val eval_witness_sometimesReleasedByNotice = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("giveFailureNotice", Claimant))
 ```
 
 ### An extension takes both parties
@@ -692,17 +692,16 @@ pure def stepClosedStaysClosed(before: Dispute, after: Dispute): bool =
   isClosed(before.phase) implies (after.phase == before.phase and after.closedOn == before.closedOn)
 ```
 
-### A release is recorded in the log and noticed to both parties
+### A release is recorded in the log with its close date
 
 However the dispute is released — the deadline passing, or a party's
 written notice of failure — the release is recorded in the audit log
 (the close entry on the deadline path, the failure notice naming the
 party on the notice path; an event adds at most one entry) with the
-close date on the record, and the platform issues a release notice to
-each party stating that the step required by the clause has been
-completed and that each party is free to go to arbitration or court.
-The notice carries no proposal terms: the proposal stays confidential
-and inadmissible by default.
+close date on the record. Issuing a release notice to each party is
+outside-world behaviour of the shell, tested at the boundary: the
+notice states that the step required by the clause has been completed,
+it carries no proposal terms, and each party reads only their own.
 
 ```quint
 pure def alwaysReleasedIsRecorded(d: Dispute): bool =

@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log and noticed to both parties"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
@@ -563,6 +563,8 @@ export function App() {
       if (id === undefined) return;
       const until = Number(extensionUntil);
       if (!Number.isSafeInteger(until) || until < 0) throw new Error("Name the whole-number day the deadline should move to; nothing was recorded.");
+      if (dispute !== undefined && dispute.deadline >= 0 && until <= dispute.deadline)
+        throw new Error(`The new deadline must be after the current deadline (day ${dispute.deadline}); nothing was recorded.`);
       const answer = await askExtension(id, until);
       changes.current += 1;
       setDispute(answer);
@@ -1645,7 +1647,7 @@ export function App() {
               )}
               {!isClosed(dispute.phase) && dispute.phase !== "Draft" && (
                 <div className="flex flex-wrap items-end gap-2">
-                  {dispute.phase === "Delivered" && dispute.round < 3 && (
+                  {dispute.phase === "Delivered" && dispute.round < 3 && !(myRole === "respondent" && dispute.respondentAbsent) && (
                     <button type="button" data-testid="rounds-respond" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondToProposal()}>
                       Respond with new evidence or arguments
                     </button>

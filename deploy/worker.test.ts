@@ -2155,7 +2155,7 @@ test("the roster: fictional neutrals pass profile, conflict and disclosure gates
   expect(earlyAssigned.body.state?.neutral).toBe(1);
 }));
 
-// spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "A release is recorded in the log and noticed to both parties"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"
+// spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"
 test("rounds, extension, re-review of a revised proposal, and release noticed to both parties", Effect.gen(function* () {
   const outputs = yield* stack;
   const base = String(outputs?.url).replace(/\/$/, "");

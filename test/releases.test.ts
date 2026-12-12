@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "A release is recorded in the log and noticed to both parties"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"
+// spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"
 // The release notice at the boundary (src/releases.ts): however a dispute is released, each party is issued a
 // notice in the dispute's own store stating that the step required by the clause has been completed, with the
 // close date recorded; the notice carries no proposal terms, and each party reads only their own.
@@ -34,7 +34,7 @@ const delivered = (): Dispute => {
 };
 
 describe("release notices", () => {
-  // spec/dispute.md, "A release is recorded in the log and noticed to both parties"
+  // spec/dispute.md, "A release is recorded in the log with its close date"
   it("issues one notice to each party stating the clause step is completed and naming the close date", async () => {
     const store = memoryAdapter();
     const entries = buildReleaseNotices({ disputeId: "d1", closedOn: 31, reason: "deadline", issuedAtMs: 1000 });
@@ -56,7 +56,7 @@ describe("release notices", () => {
     expect(await releaseNoticeFor(store, "other", "Claimant")).toBeUndefined();
   });
 
-  // spec/dispute.md, "A release is recorded in the log and noticed to both parties"
+  // spec/dispute.md, "A release is recorded in the log with its close date"
   it("records each party's notice once, however often the release is recorded", async () => {
     const store = memoryAdapter();
     const [first] = buildReleaseNotices({ disputeId: "d2", closedOn: 30, reason: "failure-notice", issuedAtMs: 1 });

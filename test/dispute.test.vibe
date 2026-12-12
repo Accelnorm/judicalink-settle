@@ -231,7 +231,7 @@ layer(KeyValueStore.layerMemory)((it) => {
     }
   })
 
-  // spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "A release is recorded in the log and noticed to both parties"
+  // spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "A release is recorded in the log with its close date"
   it.effect("At the deadline: one party's signature does not hold off release, and the close is recorded with its date", () => effect {
     try (try KeyValueStore.KeyValueStore).remove(KEY)
     provide Layer.fresh(dispute) {

@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "A release is recorded in the log and noticed to both parties"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"
+// spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"
 // The release notice at the outside-world boundary: when a dispute is released, a notice is issued to each party
 // in this dispute's own store (the ticket-05 dev-inbox pattern; no email is sent anywhere in this build). The
 // notice states only that the step required by the clause has been completed and the date the dispute closed;
@@ -73,6 +73,16 @@ export function buildReleaseNotices(input: {
 
 const entryKey = (disputeId: string, party: Party): string => `${ENTRY_PREFIX}${disputeId}:${party}`;
 
+/** A stored entry read back at the boundary: only this dispute's entry for this party, with its text and close date intact. */
+const asEntry = (raw: string, disputeId: string, party: Party): ReleaseNoticeEntry | undefined => {
+  try {
+    const parsed = JSON.parse(raw) as ReleaseNoticeEntry;
+    return parsed.disputeId === disputeId && parsed.party === party && typeof parsed.body === "string" && typeof parsed.closedOn === "number" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /** Records both parties' release notices for one dispute, keeping any already recorded: releasing a dispute once issues each notice once. */
 export async function recordReleaseNotices(
   store: StorageAdapter,
@@ -80,9 +90,10 @@ export async function recordReleaseNotices(
 ): Promise<readonly ReleaseNoticeEntry[]> {
   const kept: ReleaseNoticeEntry[] = [];
   for (const entry of entries) {
-    const existing = await store.get(entryKey(entry.disputeId, entry.party));
+    const existingRaw = await store.get(entryKey(entry.disputeId, entry.party));
+    const existing = existingRaw === undefined ? undefined : asEntry(existingRaw, entry.disputeId, entry.party);
     if (existing !== undefined) {
-      kept.push(JSON.parse(existing) as ReleaseNoticeEntry);
+      kept.push(existing);
     } else {
       await store.put(entryKey(entry.disputeId, entry.party), JSON.stringify(entry));
       kept.push(entry);
@@ -98,5 +109,5 @@ export async function releaseNoticeFor(
   party: Party,
 ): Promise<ReleaseNoticeEntry | undefined> {
   const raw = await store.get(entryKey(disputeId, party));
-  return raw === undefined ? undefined : (JSON.parse(raw) as ReleaseNoticeEntry);
+  return raw === undefined ? undefined : asEntry(raw, disputeId, party);
 }

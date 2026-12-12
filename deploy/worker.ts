@@ -1062,7 +1062,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       ),
     );
     if (result.ok) {
-      await this.issueReleaseNotices(result.state);
+      await this.issueReleaseNotices(result.state).catch(() => undefined);
       return { state: result.state };
     }
     return { error: result.error, status: result.status, state: result.state ?? (await this.stateNow()) };
