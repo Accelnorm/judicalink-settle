@@ -2326,6 +2326,9 @@ test("rounds, extension, re-review of a revised proposal, and release noticed to
   expect(deliveredSecond.body.state?.deadline).toBe(firstDeadline + 15);
   expect(deliveredSecond.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 2, reviewedByPerson: true });
 
+  const proposalNow = yield* get(`/api/disputes/${main.id}/proposal`, main.claimantCookie);
+  expect(proposalNow.raw).toContain("payable in three monthly instalments");
+
   // Written notice of failure releases the dispute; both parties are noticed, each with only their own.
   expect((yield* post(`/api/disputes/${main.id}/release/failure-notice`, {}, strangerCookie)).status).toBe(403);
   const directNotice = yield* send(base, main.id, "Claimant", { type: "giveFailureNotice" });

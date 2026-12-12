@@ -1999,6 +1999,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
       const caller = request.headers.get(ACTING_AS);
       if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "a release notice is read by a party of this dispute" }, 403);
+      await this.issueReleaseNotices(await this.stateNow());
       const entry = await releaseNoticeFor(kvAdapter(this.ctx.storage.kv), this.ctx.id.toString(), caller);
       return json({ notices: entry === undefined ? [] : [entry] });
     }
@@ -2793,10 +2794,13 @@ export default {
         }),
       );
     }
-    const roundsMatch = /^\/api\/disputes\/([^/]+)\/(?:rounds|release)\/(respond|extension|failure-notice|notices)$/.exec(url.pathname);
+    const roundsMatch = /^\/api\/disputes\/([^/]+)\/(rounds|release)\/(respond|extension|failure-notice|notices)$/.exec(url.pathname);
     if (roundsMatch) {
       const id = roundsMatch[1] ?? "";
-      const action = roundsMatch[2] ?? "";
+      const section = roundsMatch[2] ?? "";
+      const action = roundsMatch[3] ?? "";
+      const sectionFor = action === "respond" || action === "extension" ? "rounds" : "release";
+      if (section !== sectionFor) return json({ error: "no such rounds or release step" }, 404);
       if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
       const record = await registryLookup(env, id);
       if (record === undefined) return json({ error: "no such filed dispute; rounds and release are for a filed dispute's parties" }, 404);

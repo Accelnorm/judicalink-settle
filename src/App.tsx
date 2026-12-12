@@ -210,6 +210,7 @@ export function App() {
   const [reviewMessage, setReviewMessage] = useState<string>();
   const [roster, setRoster] = useState<RosterView>();
   const [rosterMessage, setRosterMessage] = useState<string>();
+  const [confirmingFailure, setConfirmingFailure] = useState(false);
   const [extensionUntil, setExtensionUntil] = useState("");
   const [roundsMessage, setRoundsMessage] = useState<string>();
   const [releaseNotices, setReleaseNotices] = useState<readonly ReleaseNotice[]>([]);
@@ -577,6 +578,7 @@ export function App() {
       if (id === undefined) return;
       const answer = await giveFailureNotice(id);
       changes.current += 1;
+      setConfirmingFailure(false);
       setDispute(answer);
       setRoundsMessage("Your written notice that the step has failed is recorded and releases the dispute: each party is free to go to arbitration or court.");
       setReleaseNotices(await loadReleaseNotices(id));
@@ -1666,9 +1668,19 @@ export function App() {
                       </button>
                     </>
                   )}
-                  <button type="button" data-testid="release-failure-notice" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doGiveFailureNotice()}>
-                    Give written notice that the step has failed
+                  <button
+                    type="button"
+                    data-testid="release-failure-notice"
+                    className="rounded border px-3 py-1 disabled:opacity-40"
+                    disabled={busy}
+                    onClick={() => {
+                      if (confirmingFailure) void doGiveFailureNotice();
+                      else setConfirmingFailure(true);
+                    }}
+                  >
+                    {confirmingFailure ? "Confirm: give notice that the step has failed and release the dispute" : "Give written notice that the step has failed"}
                   </button>
+                  {confirmingFailure && <p role="status">This releases the dispute at once and cannot be undone: choose the button again only if you mean it.</p>}
                 </div>
               )}
               {roundsMessage !== undefined && <p role="status" data-testid="rounds-result">{roundsMessage}</p>}
