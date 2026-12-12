@@ -3,12 +3,14 @@
 import {
   enabled as providersEnabled,
   initial as providersInitial,
+  realCleared,
   statusOf,
   step as providersStep,
   uploadsCleared,
   type Event as ProviderEvent,
   type Providers,
 } from "../gen/providers.ts";
+import type { Provider } from "../gen/models.ts";
 import type { Actor, Tier } from "../gen/submissions.ts";
 import { extractText, type DocumentView, type EncryptedDocumentStore } from "./documents.ts";
 import { MODEL_PROVIDER, type ModelClient } from "./model.ts";
@@ -28,10 +30,21 @@ export interface UploadSwitchStatus {
   readonly uploadsOn: boolean;
 }
 
+/** One provider's full switch state over the providers machine, uploads and real disputes alike. */
+export interface ProviderSwitchStatus {
+  readonly provider: Provider;
+  readonly termsConfirmed: boolean;
+  readonly usOnly: boolean;
+  readonly uploadsOn: boolean;
+  readonly realOn: boolean;
+}
+
 /** The operator's upload switch over the providers machine: off at the start, on only through the machine's own guarded steps. */
 export interface UploadGate {
   status(): UploadSwitchStatus;
   allowed(): boolean;
+  providerStatus(provider: Provider): ProviderSwitchStatus;
+  realAllowed(provider: Provider): boolean;
   apply(event: ProviderEvent, by: Actor): boolean;
 }
 
@@ -50,6 +63,17 @@ export function createUploadGate(start: Providers = providersInitial): UploadGat
   return {
     status,
     allowed: () => uploadsCleared(statusOf(MODEL_PROVIDER, state)) && statusOf(MODEL_PROVIDER, state).uploadsOn,
+    providerStatus: (provider) => {
+      const current = statusOf(provider, state);
+      return {
+        provider,
+        termsConfirmed: current.termsConfirmed,
+        usOnly: current.usOnly,
+        uploadsOn: current.uploadsOn,
+        realOn: current.realOn,
+      };
+    },
+    realAllowed: (provider) => realCleared(statusOf(provider, state)) && statusOf(provider, state).realOn,
     apply: (event, by) => {
       if (!providersEnabled(state, event, by)) return false;
       state = providersStep(state, event, by);

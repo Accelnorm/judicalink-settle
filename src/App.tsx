@@ -3,7 +3,8 @@
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
-import { canSign, enabled, isClosed } from "../gen/dispute.ts";
+import { canChooseModel, canSign, enabled, isClosed } from "../gen/dispute.ts";
+import { modelVersion } from "../gen/models.ts";
 import { AUTHORITY_STATEMENT } from "./signatures.ts";
 import { QUOTED, claimantShare, respondentShare } from "../gen/fees.ts";
 import {
@@ -24,6 +25,7 @@ import {
   askExtension,
   giveFailureNotice,
   loadLiveRun,
+  loadGeminiRealAllowed,
   loadProposal,
   loadReleaseNotices,
   loadSettlementAgreement,
@@ -32,6 +34,7 @@ import {
   loadSubmissions,
   approveReview,
   askReviewOff,
+  chooseModel,
   assignRosterAfterStrikes,
   assignRosterByPlatform,
   checkRosterProfile,
@@ -205,6 +208,7 @@ export function App() {
   const [subPrivilegeSeen, setSubPrivilegeSeen] = useState(false);
   const [subMessage, setSubMessage] = useState<string>();
   const [liveRun, setLiveRun] = useState<LiveRun>();
+  const [geminiAllowed, setGeminiAllowed] = useState(false);
   const [liveProposal, setLiveProposal] = useState<ProposalView>();
   const [liveMessage, setLiveMessage] = useState<string>();
   const [reviewQueue, setReviewQueue] = useState<readonly ReviewQueueEntryView[]>([]);
@@ -275,6 +279,10 @@ export function App() {
       (stored) => changes.current === before && setLiveRun(stored),
       () => undefined,
     );
+    loadGeminiRealAllowed(first).then(
+      (allowed) => changes.current === before && setGeminiAllowed(allowed),
+      () => undefined,
+    );
     loadProposal(first).then(
       (stored) => changes.current === before && setLiveProposal(stored),
       () => undefined,
@@ -318,6 +326,7 @@ export function App() {
       setDeletionLog([]);
       setScoped(undefined);
       setLiveRun(undefined);
+      setGeminiAllowed(false);
       setLiveProposal(undefined);
       setLiveMessage(undefined);
     });
@@ -349,6 +358,7 @@ export function App() {
       try {
         setLiveRun(await loadLiveRun(id));
         setLiveProposal(await loadProposal(id));
+        setGeminiAllowed(await loadGeminiRealAllowed(id));
       } catch {
         setLiveRun(undefined);
         setLiveProposal(undefined);
@@ -378,6 +388,7 @@ export function App() {
       try {
         setLiveRun(await loadLiveRun(id));
         setLiveProposal(await loadProposal(id));
+        setGeminiAllowed(await loadGeminiRealAllowed(id));
       } catch {
         setLiveRun(undefined);
         setLiveProposal(undefined);
@@ -553,6 +564,20 @@ export function App() {
           : "Your ask to turn review off is recorded. Review stays on until both parties have asked or the clause turned it off: neither party can do it alone.",
       );
       await refreshReview();
+    });
+
+  const doChooseModel = (provider: "Claude" | "Gemini") =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await chooseModel(id, provider);
+      changes.current += 1;
+      setDispute(answer);
+      setLiveMessage(
+        answer.model === provider && answer.modelAsks.length === 2
+          ? `Both parties have now chosen ${provider}, so both advocates and the neutral step will use it (${modelVersion(provider)}), recorded in the audit log with its version.`
+          : `Your choice of ${provider} is recorded. The model in place stays until both parties have asked for the same provider or the clause named it: neither party can choose alone.`,
+      );
+      setLiveRun(await loadLiveRun(id));
     });
 
   const doRespondToProposal = () =>
@@ -1568,6 +1593,41 @@ export function App() {
               )}
               {dispute.reviewOffAsks.length > 0 && (
                 <p data-testid="review-off-asks">Turn review off asks recorded from: {dispute.reviewOffAsks.join(", ")}. It takes both parties or the clause; neither party can do it alone.</p>
+              )}
+              <p data-testid="model-choice">
+                Model for every run of this dispute: {dispute.model} ({modelVersion(dispute.model)}). Both advocates and the neutral step use that same model and
+                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version.{" "}
+                {geminiAllowed
+                  ? "Gemini is switched on for real disputes by the operator."
+                  : "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on, so it is not offered here yet."}
+              </p>
+              {geminiAllowed && canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Gemini") && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="rounded border px-3 py-1 disabled:opacity-40"
+                    disabled={busy || (dispute.askedModel === "Gemini" && dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant"))}
+                    onClick={() => void doChooseModel("Gemini")}
+                  >
+                    Choose Gemini (needs both parties)
+                  </button>
+                </div>
+              )}
+              {(dispute.model === "Gemini" || dispute.askedModel === "Gemini") &&
+                canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Claude") && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="rounded border px-3 py-1 disabled:opacity-40"
+                      disabled={busy || (dispute.askedModel === "Claude" && dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant"))}
+                      onClick={() => void doChooseModel("Claude")}
+                    >
+                      Choose Claude, the default (needs both parties)
+                    </button>
+                  </div>
+                )}
+              {dispute.modelAsks.length > 0 && (dispute.askedModel !== dispute.model || dispute.modelAsks.length < 2) && (
+                <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. It takes both parties or the clause; neither party can choose alone.</p>
               )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">

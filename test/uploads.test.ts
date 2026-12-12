@@ -103,6 +103,24 @@ describe("demo upload switches, storage and deletion", () => {
     expect(gate.allowed()).toBe(false);
   });
 
+  // spec/providers.md, "A provider stays off for real disputes until its data terms are confirmed"
+  it("Gemini stays off for real disputes until the operator confirms its terms, sets US-only and switches it on for real disputes", () => {
+    const gate = createUploadGate();
+    expect(gate.providerStatus("Gemini")).toEqual({ provider: "Gemini", termsConfirmed: false, usOnly: false, uploadsOn: false, realOn: false });
+    expect(gate.realAllowed("Gemini")).toBe(false);
+    expect(gate.apply({ type: "switchRealOn", p: "Gemini" }, "Operator")).toBe(false);
+    expect(gate.apply({ type: "confirmTerms", p: "Gemini" }, "Claimant")).toBe(false);
+    expect(gate.apply({ type: "confirmTerms", p: "Gemini" }, "Operator")).toBe(true);
+    expect(gate.realAllowed("Gemini")).toBe(false);
+    expect(gate.apply({ type: "setUsOnly", p: "Gemini" }, "Operator")).toBe(true);
+    expect(gate.realAllowed("Gemini")).toBe(false);
+    expect(gate.apply({ type: "switchRealOn", p: "Gemini" }, "Operator")).toBe(true);
+    expect(gate.realAllowed("Gemini")).toBe(true);
+    expect(gate.providerStatus("Gemini")).toEqual({ provider: "Gemini", termsConfirmed: true, usOnly: true, uploadsOn: false, realOn: true });
+    expect(gate.apply({ type: "switchOff", p: "Gemini" }, "Operator")).toBe(true);
+    expect(gate.realAllowed("Gemini")).toBe(false);
+  });
+
   // spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/providers.md, "Uploads stay off for a provider until its data terms are confirmed and processing is US-only"
   it("a submission is refused with nothing stored while the switch is off, or before the notice and privilege warning are seen", async () => {
     expect(NOTICE_TEXT).toBe("This platform does not represent you or give you legal advice.");

@@ -37,7 +37,7 @@ type Filing = {
   california: bool, californiaSafeguards: bool
 }
 type Proposal = {
-  version: int, merits: int, evidence: List[int], plan: RunPlan,
+  version: int, merits: int, evidence: List[int], plan: RunPlan, modelVersion: str,
   crossCheckRan: bool, escalated: bool, reviewedByPerson: bool, respondentAbsent: bool, demoStamp: bool
 }
 type Entry =
@@ -47,8 +47,8 @@ type Entry =
   | ServiceProofEntry({ day: int, method: str, recipient: str, servedAtMs: int, evidence: str })
   | JoinedEntry
   | WentAheadWithoutRespondent
-  | ModelChosen({ provider: Provider })
-  | ProposalEntry({ version: int, evidence: List[int], respondentAbsent: bool })
+  | ModelChosen({ provider: Provider, modelVersion: str })
+  | ProposalEntry({ version: int, provider: Provider, modelVersion: str, evidence: List[int], respondentAbsent: bool })
   | ReviewEntry({ version: int, edited: bool })
   | SentBackEntry({ version: int })
   | DeliveredEntry({ version: int, reviewedByPerson: bool })
@@ -77,7 +77,7 @@ type Dispute = {
 }
 type Outcome = { state: Dispute, out: List[Effect] }
 pure val noProposal: Proposal = {
-  version: 0, merits: 0, evidence: List(), plan: runPlan(Claude),
+  version: 0, merits: 0, evidence: List(), plan: runPlan(Claude), modelVersion: modelVersion(Claude),
   crossCheckRan: false, escalated: false, reviewedByPerson: false, respondentAbsent: false, demoStamp: false
 }
 pure val initial: Dispute = {
@@ -344,7 +344,7 @@ while the respondent is absent.
 pure def alwaysAbsentProposalIsLabelled(d: Dispute): bool =
   d.current.version > 0 implies
     (d.current.respondentAbsent == d.respondentAbsent
-      and d.log.includes(ProposalEntry({ version: d.current.version, evidence: d.current.evidence, respondentAbsent: d.current.respondentAbsent })))
+      and d.log.includes(ProposalEntry({ version: d.current.version, provider: d.current.plan.claimantAdvocate, modelVersion: d.current.modelVersion, evidence: d.current.evidence, respondentAbsent: d.current.respondentAbsent })))
 pure def alwaysWentAheadWithoutIsLogged(d: Dispute): bool =
   d.respondentAbsent implies d.log.includes(WentAheadWithoutRespondent)
 pure def alwaysAbsentRespondentBindsNobodyInModeB(d: Dispute): bool =
@@ -373,34 +373,53 @@ pure def stepGoingAheadCollectsNoPayment(before: Dispute, after: Dispute): bool 
 
 ### A model other than the default takes both parties or the clause
 
-Before the first run.
+Before the first run. A choice the parties make together is recorded in
+the audit log with the provider and its model version, as the log records
+the model of every run below. Either party may change their ask before
+the first run. Asking for any provider other than the default takes
+effect only when both parties have asked for the same provider. Asking
+for the default takes effect at once: either party can return a dispute
+to the default model alone, before the first run, even when the other
+party does not ask again — so a joint choice of a provider that is off
+(whoever is absent, and whenever the operator switches it off) never
+strands a dispute. A repeated ask for the model already in place adds no
+second log entry.
 
 ```quint
 pure val providerValues = Set(Claude, Gemini)
 pure def canChooseModel(d: Dispute, by: Actor, provider: Provider): bool =
-  isParty(by) and d.round == 0 and not(d.demo) and d.terms.model == DefaultModel and not(bothParties(d.modelAsks))
+  isParty(by) and d.round == 0 and not(d.demo) and d.terms.model == DefaultModel
     and (d.phase == Filed or d.phase == Served or d.phase == Open)
 pure def chooseModel(d: Dispute, by: Actor, provider: Provider): Dispute =
   val asks = if (d.modelAsks.size() == 0 or d.askedModel == provider) d.modelAsks.union(Set(by)) else Set(by)
   val agreed = bothParties(asks)
+  val entry = ModelChosen({ provider: provider, modelVersion: modelVersion(provider) })
+  val takesEffect = agreed or provider == providerOf(d.terms.model)
+  val appends = (takesEffect and d.model != provider) or (agreed and not(d.log.includes(entry)))
   { ...d, modelAsks: asks, askedModel: provider,
-     model: if (agreed) provider else d.model,
-     log: if (agreed) d.log.append(ModelChosen({ provider: provider })) else d.log }
+     model: if (takesEffect) provider else d.model,
+     log: if (appends) d.log.append(entry) else d.log }
 pure def alwaysModelIsDefaultClauseOrJoint(d: Dispute): bool =
   d.phase != Draft implies
-    (d.model == providerOf(d.terms.model) or (bothParties(d.modelAsks) and d.askedModel == d.model))
+    ((d.model == providerOf(d.terms.model) or d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) })))
+      and ((d.terms.model == DefaultModel and bothParties(d.modelAsks) and d.askedModel == d.model)
+        implies d.log.includes(ModelChosen({ provider: d.model, modelVersion: modelVersion(d.model) }))))
 pure def sometimesGeminiChosenJointly(d: Dispute): bool = d.model == Gemini and d.terms.model == DefaultModel
 pure val eval_witness_sometimesGeminiChosenJointly = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("chooseModel", Claimant, Gemini), ("chooseModel", Respondent, Gemini))
 ```
 
 ### Both advocates and the neutral step use the same model and settings
 
-Every run records its plan, and the plan uses the dispute's model for all
-three steps.
+Every run records its plan and its model's version, and the plan uses the
+dispute's model for all three steps. The version recorded is the version of
+the dispute's model at the run (`modelVersion` in
+[models](./models.md)), the same version the shell's client for that
+provider is configured with.
 
 ```quint
 pure def alwaysRunsUseTheDisputeModel(d: Dispute): bool =
-  d.current.version > 0 implies d.current.plan == runPlan(d.model)
+  d.current.version > 0 implies
+    (d.current.plan == runPlan(d.model) and d.current.modelVersion == modelVersion(d.model))
 ```
 
 ## Story: Run the advocates and the neutral step
@@ -442,7 +461,8 @@ pure val eval_witness_sometimesThirdRound = (("file", Claimant, sampleFiling(Saf
 The neutral step's merits number comes with the evidence it cites. The
 shell passes only evidence ids from the shared record
 (`citesOnlySharedRecord` in [submissions](./submissions.md)); the spec
-requires that something is cited and records it in the log.
+requires that something is cited and records it in the log, with the
+model and its version that produced this run.
 
 ```quint
 pure val evidenceValues = Set(List(), List(1), List(1, 2))
@@ -450,15 +470,15 @@ pure def canDraft(d: Dispute, by: Actor, merits: int, evidence: List[int], secon
   by == Platform and d.phase == Drafting and evidence.length() > 0 and merits >= 0
 pure def draft(d: Dispute, by: Actor, merits: int, evidence: List[int], second: int): Dispute =
   val ran = not(d.demo) and crossCheckApplies(d.amount, d.terms.crossCheck or d.crossCheckAsked)
-  val p = { version: d.current.version + 1, merits: merits, evidence: evidence, plan: runPlan(d.model),
+  val p = { version: d.current.version + 1, merits: merits, evidence: evidence, plan: runPlan(d.model), modelVersion: modelVersion(d.model),
             crossCheckRan: ran, escalated: ran and gapEscalates(merits, second),
             reviewedByPerson: false, respondentAbsent: d.respondentAbsent, demoStamp: d.demo }
   { ...d, phase: Proposed, current: p, approved: false, sampled: false, signatures: Set(),
-     log: d.log.append(ProposalEntry({ version: p.version, evidence: evidence, respondentAbsent: d.respondentAbsent })) }
+     log: d.log.append(ProposalEntry({ version: p.version, provider: d.model, modelVersion: modelVersion(d.model), evidence: evidence, respondentAbsent: d.respondentAbsent })) }
 pure def alwaysProposalsCiteEvidence(d: Dispute): bool =
   d.current.version > 0 implies
     (d.current.evidence.length() > 0
-      and d.log.includes(ProposalEntry({ version: d.current.version, evidence: d.current.evidence, respondentAbsent: d.current.respondentAbsent })))
+      and d.log.includes(ProposalEntry({ version: d.current.version, provider: d.current.plan.claimantAdvocate, modelVersion: d.current.modelVersion, evidence: d.current.evidence, respondentAbsent: d.current.respondentAbsent })))
 ```
 
 ### Deal terms can't change the merits number

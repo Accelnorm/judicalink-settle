@@ -4,7 +4,7 @@
 // step cannot move the merits, the leak check flags planted passages and holds, and the canonical bytes are one
 // byte-identical content for both parties. Every canary below is invented for these tests.
 import { describe, expect, it } from "vitest";
-import { agree, canDeliver, canGoAheadWithout, canPay, canSign, clock, deliver, disclosuresSufficient, draft, enabled, feesPaid, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, startRun, initial as disputeInitial } from "../gen/dispute.ts";
+import { agree, canChooseModel, canDeliver, canGoAheadWithout, canPay, canSign, chooseModel, clock, deliver, disclosuresSufficient, draft, enabled, feesPaid, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, startRun, initial as disputeInitial } from "../gen/dispute.ts";
 import { citesOnlySharedRecord } from "../gen/submissions.ts";
 import { CITATION_JACOB_YOUNGS, CITATION_MADE_UP, checkCitations, citationLabel, presentsAsEstablished, recordedCitationChecker } from "../src/citations.ts";
 import { EncryptedDocumentStore, memoryAdapter, type DocumentView, type StorageAdapter } from "../src/documents.ts";
@@ -462,6 +462,48 @@ describe("live Mode B proposal", () => {
     expect(liveRunStartGate(absent, [docView(1, "Claimant", "Shared")], [])).toEqual({ ok: true });
   });
 
+  // spec/dispute.md, "Story: Choose the model"; spec/dispute.md, "A model other than the default takes both parties or the clause"; spec/dispute.md, "Both advocates and the neutral step use the same model and settings"; spec/providers.md, "A provider stays off for real disputes until its data terms are confirmed"
+  it("a jointly chosen Gemini is recorded with its version and refuses a real run while switched off, and runs with that model recorded when switched on", () => {
+    const filed = file(disputeInitial, "Claimant", sampleFiling);
+    const served = recordService(pay(filed, "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const bothPaid = pay(acknowledge(served, "Respondent"), "Respondent");
+    const joined = join(bothPaid, "Respondent");
+    const docs = [docView(1, "Claimant", "Shared"), docView(2, "Respondent", "Shared")];
+    expect(canChooseModel(joined, "Claimant", "Gemini")).toBe(true);
+    const oneAsk = chooseModel(joined, "Claimant", "Gemini");
+    expect(oneAsk.model).toBe("Claude");
+    expect(oneAsk.log.some((entry) => entry.tag === "ModelChosen")).toBe(false);
+    expect(liveRunStartGate(oneAsk, docs, [])).toEqual({ ok: true });
+    const bothAsk = chooseModel(oneAsk, "Respondent", "Gemini");
+    expect(bothAsk.model).toBe("Gemini");
+    expect(bothAsk.log).toContainEqual({ tag: "ModelChosen", provider: "Gemini", modelVersion: "gemini-2.5-pro" });
+    const backOne = chooseModel(bothAsk, "Claimant", "Claude");
+    expect(backOne.model).toBe("Claude");
+    expect(backOne.modelAsks).toEqual(["Claimant"]);
+    const backBoth = chooseModel(backOne, "Respondent", "Claude");
+    expect(backBoth.model).toBe("Claude");
+    expect(backBoth.log).toContainEqual({ tag: "ModelChosen", provider: "Claude", modelVersion: "claude-opus-5-5" });
+    expect(liveRunStartGate(backBoth, docs, [])).toEqual({ ok: true });
+    expect(liveRunStartGate(bothAsk, docs, [])).toEqual({
+      ok: false,
+      reason: "provider-off",
+      message:
+        "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so nothing ran.",
+    });
+    expect(liveRunStartGate(bothAsk, docs, [], { geminiRealAllowed: true })).toEqual({ ok: true });
+    const drafted = draft(startRun(bothAsk, "Platform"), "Platform", 5, [1], 5);
+    expect(drafted.current.plan).toEqual({ claimantAdvocate: "Gemini", respondentAdvocate: "Gemini", neutralStep: "Gemini" });
+    expect(drafted.current.modelVersion).toBe("gemini-2.5-pro");
+    expect(drafted.log).toContainEqual({
+      tag: "ProposalEntry",
+      version: 1,
+      provider: "Gemini",
+      modelVersion: "gemini-2.5-pro",
+      evidence: [1],
+      respondentAbsent: false,
+    });
+  });
+
   // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "A non-participation proposal carries its label and binds nobody in Mode B"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"
   it("goes ahead only under a clause, on proof of service, after the joining deadline, on the claimant's payment alone; the labelled proposal binds nobody and the respondent's share stays unpaid", () => {
     const served = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
@@ -484,7 +526,7 @@ describe("live Mode B proposal", () => {
     expect(disclosuresSufficient(served, true, true)).toBe(true);
     const drafted = draft(startRun(absent, "Platform"), "Platform", 5, [1], 5);
     expect(drafted.current.respondentAbsent).toBe(true);
-    expect(drafted.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1], respondentAbsent: true });
+    expect(drafted.log).toContainEqual({ tag: "ProposalEntry", version: 1, provider: "Claude", modelVersion: "claude-opus-5-5", evidence: [1], respondentAbsent: true });
     expect(canDeliver(drafted, "Platform")).toBe(true);
     const delivered = deliver(drafted, "Platform");
     expect(delivered.phase).toBe("Delivered");

@@ -835,6 +835,13 @@ const liveRunOf = (body: unknown): LiveRun => {
 
 const liveProgressOf = (body: unknown): LiveProgress => ({ state: stateOf(body), run: liveRunOf(body) });
 
+/** Whether Gemini is switched on for real disputes by the operator, read from the live-run answer (present even before any run starts). */
+export async function loadGeminiRealAllowed(id: string): Promise<boolean> {
+  const response = await fetch(`/api/disputes/${id}/live-run`, { credentials: "same-origin" });
+  const body: unknown = await response.json();
+  return response.ok && isRecord(body) && body.geminiRealAllowed === true;
+}
+
 /** Starts the live run on this dispute, as the signed-in party; the server refuses until the dispute is open, paid and both sides have submitted. */
 export async function startLiveRun(id: string): Promise<LiveProgress> {
   return liveProgressOf(await call(`/api/disputes/${id}/live-run/start`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
@@ -1023,6 +1030,11 @@ export async function flagForReview(id: string): Promise<ReviewActionResult> {
 /** Asks to turn review off, as the signed-in party; it takes effect only when both parties have asked (or the clause did). */
 export async function askReviewOff(id: string): Promise<ReviewActionResult> {
   return reviewActionOf(await call(`/api/disputes/${id}/review/ask-off`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+}
+
+/** Chooses a model provider for this dispute, as the signed-in party; a choice other than the default takes effect only when both parties have chosen it (or the clause named it). */
+export async function chooseModel(id: string, provider: "Claude" | "Gemini"): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/model`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider }) }));
 }
 
 /** Responds to the delivered proposal as the signed-in party, opening the next round within the rounds limit. */

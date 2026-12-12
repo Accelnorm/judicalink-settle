@@ -143,7 +143,7 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
   expect(done.body.state?.phase).toBe("Delivered");
   expect(done.body.state?.current.demoStamp).toBe(true);
   expect(done.body.state?.current.merits).toBe(52500);
-  expect(done.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 4], respondentAbsent: false });
+  expect(done.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, provider: "Claude", modelVersion: "claude-opus-5-5", evidence: [1, 2, 4], respondentAbsent: false });
   expect(done.body.run?.citationLog?.filter((check) => check.source === "neutral")).toEqual([
     { citation: CITATION_ERIE, source: "neutral", result: "Verified", shown: "Established" },
   ]);
@@ -1027,7 +1027,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(absentDraftStep.body.state?.respondentAbsent).toBe(true);
   expect(absentDraftStep.body.state?.current.respondentAbsent).toBe(true);
   expect(absentDraftStep.body.state?.paid).toEqual(["Claimant"]);
-  expect(absentDraftStep.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1], respondentAbsent: true });
+  expect(absentDraftStep.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, provider: "Claude", modelVersion: "claude-opus-5-5", evidence: [1], respondentAbsent: true });
   const absentProposal = yield* callI(`${base}/api/disputes/${expiryId}/proposal`, { headers: { cookie: expiryClaimant } });
   expect(absentProposal.body.proposal).toBeNull();
   const absentDeliveryStep = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
@@ -1464,7 +1464,7 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   expect(step4.body.state?.phase).toBe("Proposed");
   expect(step4.body.state?.current.merits).toBe(0);
   expect(step4.body.state?.current.evidence).toEqual([1, 2, 3]);
-  expect(step4.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 3], respondentAbsent: false });
+  expect(step4.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, provider: "Claude", modelVersion: "claude-opus-5-5", evidence: [1, 2, 3], respondentAbsent: false });
 
   const proposalFor = (cookie: string) => callL(`${base}/api/disputes/${main.id}/proposal`, { headers: { cookie } });
   for (const cookie of [main.claimantCookie, main.respondentCookie]) {
@@ -2634,4 +2634,125 @@ test("each party signs the same delivered version stating their authority, and e
   expect(claimantSecond.body.agreement?.text).not.toContain(firstVersionSignature.body.signature?.id ?? "missing-envelope");
   expect(claimantSecond.body.state?.log).toContainEqual({ tag: "SignedEntry", signer: "Claimant", version: 2, authority: true });
   expect(claimantSecond.body.state?.log).toContainEqual({ tag: "SignedEntry", signer: "Respondent", version: 2, authority: true });
+}));
+
+// spec/dispute.md, "Story: Choose the model"; spec/dispute.md, "A model other than the default takes both parties or the clause"; spec/providers.md, "A provider stays off for real disputes until its data terms are confirmed"
+test("the model choice: one party's Gemini ask changes nothing, both parties' asks record Gemini and its version, and a real run on Gemini is refused while it is switched off", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type ModelBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    config?: { provider?: string; model?: string; inferenceGeo?: string; termsConfirmed?: boolean } | null;
+    run?: { stage?: string } | null;
+    inbox?: { email?: string; token?: string }[];
+    payment?: { intentId?: string };
+  };
+  const callM = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      return { status: response.status, raw, body: JSON.parse(raw) as ModelBody };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, headers: Record<string, string> = {}) =>
+    callM(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers, ...(cookie !== undefined ? { cookie } : {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callM(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const session = yield* Effect.promise(async () => {
+        const response = await fetch(`${base}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        return cookieOf(response.headers).split(";")[0] ?? "";
+      });
+      return session;
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const claimantCookie = yield* signInVerified("t15-claimant@example.test");
+  const respondentCookie = yield* signInVerified("t15-respondent@example.test");
+  const strangerCookie = yield* signInVerified("t15-stranger@example.test");
+  const filed = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t15-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 1000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+      noticeAcknowledged: true,
+    },
+    claimantCookie,
+  );
+  expect(filed.status).toBe(201);
+  const id = filed.body.id ?? "";
+  yield* payShare(id, claimantCookie);
+  expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+  yield* payShare(id, respondentCookie);
+  expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).status).toBe(200);
+
+  expect((yield* post(`/api/disputes/${id}/model`, { provider: "Gemini" }, strangerCookie)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${id}/model`, { provider: "Other" }, claimantCookie)).status).toBe(400);
+  const notOffered = yield* post(`/api/disputes/${id}/model`, { provider: "Gemini" }, claimantCookie);
+  expect(notOffered.status).toBe(409);
+  expect(notOffered.body.error).toContain("Gemini is not offered for real disputes");
+  const afterRefusal = yield* callM(`${base}/api/disputes/${id}`, { headers: { cookie: claimantCookie } });
+  expect(afterRefusal.body.state?.model).toBe("Claude");
+  expect(afterRefusal.body.state?.modelAsks).toEqual([]);
+  expect((yield* post("/api/uploads/switch", { event: "confirmTerms", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post("/api/uploads/switch", { event: "setUsOnly", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post("/api/uploads/switch", { event: "switchRealOn", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  const oneAsk = yield* post(`/api/disputes/${id}/model`, { provider: "Gemini" }, claimantCookie);
+  expect(oneAsk.status).toBe(200);
+  expect(oneAsk.body.state?.model).toBe("Claude");
+  expect(oneAsk.body.state?.log.some((entry) => entry.tag === "ModelChosen")).toBe(false);
+  const bothAsk = yield* post(`/api/disputes/${id}/model`, { provider: "Gemini" }, respondentCookie);
+  expect(bothAsk.status).toBe(200);
+  expect(bothAsk.body.state?.model).toBe("Gemini");
+  expect(bothAsk.body.state?.log).toContainEqual({ tag: "ModelChosen", provider: "Gemini", modelVersion: "gemini-2.5-pro" });
+  expect((yield* post("/api/uploads/switch", { event: "switchOff", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  const refused = yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie);
+  expect(refused.status).toBe(409);
+  expect(refused.body.error).toContain("Gemini is switched off for real disputes");
+  expect(refused.body.config).toEqual({ provider: "Gemini", model: "gemini-2.5-pro", inferenceGeo: "us", termsConfirmed: true });
+  const refusedStepState = yield* callM(`${base}/api/disputes/${id}`, { headers: { cookie: claimantCookie } });
+  expect(refusedStepState.body.state?.round).toBe(0);
+  const backOne = yield* post(`/api/disputes/${id}/model`, { provider: "Claude" }, claimantCookie);
+  expect(backOne.status).toBe(200);
+  expect(backOne.body.state?.model).toBe("Claude");
+  const backBoth = yield* post(`/api/disputes/${id}/model`, { provider: "Claude" }, respondentCookie);
+  expect(backBoth.status).toBe(200);
+  expect(backBoth.body.state?.model).toBe("Claude");
+  expect(backBoth.body.state?.log).toContainEqual({ tag: "ModelChosen", provider: "Claude", modelVersion: "claude-opus-5-5" });
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text: "Shared t15 claimant note: the invoice was due.", privilegeWarningSeen: true }, claimantCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text: "Shared t15 respondent note: the work was delivered.", privilegeWarningSeen: true }, respondentCookie)).status).toBe(201);
+  const started = yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie);
+  expect(started.status).toBe(200);
+  expect(started.body.config?.provider).toBe("Claude");
+  expect(started.body.config?.model).toBe("claude-opus-5-5");
 }));

@@ -110,6 +110,7 @@ import {
   canonicalProposalBytes,
   leakCheck,
   liveRunStartGate,
+  providerRunGate,
   meritsEvidenceOnSharedRecord,
   proposalHash,
   resolveDealTerms,
@@ -152,7 +153,7 @@ import {
   buildAdvocatePrompt,
   buildNeutralPrompt,
   recordedModel,
-  modelConfig,
+  modelConfigFor,
   type AdvocateOutput,
   type NeutralOutput,
 } from "../src/model.ts";
@@ -1211,9 +1212,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ accepted: true, state: applied.state });
   }
 
+  private configFor(state: Dispute) {
+    return { ...modelConfigFor(state.model), termsConfirmed: uploadGate.providerStatus(state.model).termsConfirmed };
+  }
+
   private runAnswer(state: Dispute, run: StoredRun | undefined, status = 200): Response {
-    const config =
-      run?.demoId === "upload" ? { ...modelConfig, termsConfirmed: uploadGate.status().termsConfirmed } : modelConfig;
+    const config = this.configFor(state);
     return json({ accepted: status === 200, state: this.partyStateView(state), run: run ?? null, config, uploads: uploadGate.status() }, status);
   }
 
@@ -1365,7 +1369,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Response {
-    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: modelConfig }, status);
+    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: this.configFor(state), geminiRealAllowed: uploadGate.realAllowed("Gemini") }, status);
   }
 
   private async proposalView(request: Request): Promise<Response> {
@@ -1503,8 +1507,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       for (const owner of ["Claimant", "Respondent"] as const) {
         if ((await store.privateLimitOf(owner)) !== undefined) limitOwners.push(owner);
       }
-      const gate = liveRunStartGate(state, documents, limitOwners);
-      if (!gate.ok) return json({ accepted: false, error: gate.message, state: this.partyStateView(state), run: this.partyRunView(state, existing) ?? null, config: modelConfig }, 409);
+      const gate = liveRunStartGate(state, documents, limitOwners, { geminiRealAllowed: uploadGate.realAllowed("Gemini") });
+      if (!gate.ok) return json({ accepted: false, error: gate.message, state: this.partyStateView(state), run: this.partyRunView(state, existing) ?? null, config: this.configFor(state) }, 409);
       const run: StoredLiveRun = { stage: "claimant-merits", citationLog: [] };
       this.saveLiveRun(run);
       return this.liveAnswer(state, run);
@@ -1513,7 +1517,23 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const run = this.readLiveRun();
     if (run === undefined) return json({ error: "no live run was started for this dispute" }, 404);
     if (run.stage === "done" || run.stage === "held-for-reviewer") return this.liveAnswer(await this.stateNow(), run);
-    const model = recordedModel();
+    const runState = await this.stateNow();
+    const modelCallStage =
+      run.stage === "claimant-merits" || run.stage === "respondent-merits" || run.stage === "neutral-merits" || run.stage === "deal-terms";
+    const providerGate = providerRunGate(runState, uploadGate.realAllowed("Gemini"));
+    if (modelCallStage && !providerGate.ok) {
+      return json(
+        {
+          accepted: false,
+          error: providerGate.message,
+          state: this.partyStateView(runState),
+          run: this.partyRunView(runState, run) ?? null,
+          config: this.configFor(runState),
+        },
+        409,
+      );
+    }
+    const model = recordedModel(runState.model, uploadGate.providerStatus(runState.model).termsConfirmed);
     const checker = recordedCitationChecker();
     const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
       ...(await checkCitations(checker, source, citations)).checks,
@@ -1580,7 +1600,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
               error: "the neutral step cited evidence outside the shared record, so nothing was drafted",
               state: this.partyStateView(errorState),
               run: this.partyRunView(errorState, run) ?? null,
-              config: modelConfig,
+              config: this.configFor(errorState),
             },
             409,
           );
@@ -1601,7 +1621,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if (dealState.phase !== "Drafting") return this.liveAnswer(dealState, run, 409);
         if (!meritsEvidenceOnSharedRecord(documents, merits.evidence) || merits.evidence.length === 0) {
           return json(
-            { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: modelConfig },
+            { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: this.configFor(dealState) },
             409,
           );
         }
@@ -1654,7 +1674,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: merits.merits }, by);
         if ("error" in drafted) return this.liveAnswer(drafted.state, run, drafted.status);
         if (drafted.state.current.merits !== merits.merits) {
-          return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: this.partyStateView(drafted.state), run: this.partyRunView(drafted.state, run) ?? null, config: modelConfig }, 500);
+          return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: this.partyStateView(drafted.state), run: this.partyRunView(drafted.state, run) ?? null, config: this.configFor(drafted.state) }, 500);
         }
         const limits = await store.privateLimits();
         const limitsSignal = proposalSignalFor(limits.claimant, limits.respondent, merits.merits);
@@ -1724,7 +1744,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     } catch (error) {
       const errorState = await this.stateNow().catch(() => undefined);
       const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...partyRun } = run;
-      return json({ error: error instanceof Error ? error.message : "the live run failed", run: errorState !== undefined && this.proposalDeliveredFor(errorState, run.proposalVersion) ? run : partyRun, config: modelConfig }, 500);
+      return json({ error: error instanceof Error ? error.message : "the live run failed", run: errorState !== undefined && this.proposalDeliveredFor(errorState, run.proposalVersion) ? run : partyRun, config: this.configFor(errorState ?? runState) }, 500);
     }
   }
 
@@ -2973,6 +2993,54 @@ export default {
           headers: { [ACTING_AS]: gate.party },
         }),
       );
+    }
+    const modelMatch = /^\/api\/disputes\/([^/]+)\/model$/.exec(url.pathname);
+    if (modelMatch) {
+      const id = modelMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; choosing a model is for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!parsed.ok) return parsed.response;
+      const provider = (parsed.value as { provider?: unknown } | null)?.provider;
+      if (provider !== "Claude" && provider !== "Gemini") {
+        return json({ error: "choose a model provider: Claude (the default) or Gemini; nothing was recorded" }, 400);
+      }
+      if (provider === "Gemini" && !uploadGate.realAllowed("Gemini")) {
+        return json(
+          {
+            accepted: false,
+            error:
+              "Gemini is not offered for real disputes until its data terms are confirmed and the operator switches it on (ticket 28); nothing was recorded. Claude is the default model.",
+          },
+          409,
+        );
+      }
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          body: JSON.stringify({ type: "chooseModel", provider }),
+        }),
+      );
+      if (answer.ok) {
+        try {
+          const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+          if (state !== undefined) await syncRegistryState(env, id, state);
+        } catch {
+          // The dashboard index sync is best-effort beside the dispute's own answer.
+        }
+      }
+      return answer;
     }
     const roundsMatch = /^\/api\/disputes\/([^/]+)\/(rounds|release)\/(respond|extension|failure-notice|notices)$/.exec(url.pathname);
     if (roundsMatch) {
