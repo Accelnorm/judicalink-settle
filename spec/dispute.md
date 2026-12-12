@@ -400,8 +400,10 @@ pure val eval_witness_sometimesGeminiChosenJointly = (("file", Claimant, sampleF
 ### Both advocates and the neutral step use the same model and settings
 
 Every run records its plan and its model's version, and the plan uses the
-dispute's model for all three steps. The version recorded is that model's,
-never one reconstructed from the provider alone after the fact.
+dispute's model for all three steps. The version recorded is the version of
+the dispute's model at the run (`modelVersion` in
+[models](./models.md)), the same version the shell's client for that
+provider is configured with.
 
 ```quint
 pure def alwaysRunsUseTheDisputeModel(d: Dispute): bool =

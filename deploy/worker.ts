@@ -1514,7 +1514,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (run === undefined) return json({ error: "no live run was started for this dispute" }, 404);
     if (run.stage === "done" || run.stage === "held-for-reviewer") return this.liveAnswer(await this.stateNow(), run);
     const runState = await this.stateNow();
-    if (runState.model === "Gemini" && !uploadGate.realAllowed("Gemini")) {
+    const modelCallStage =
+      run.stage === "claimant-merits" || run.stage === "respondent-merits" || run.stage === "neutral-merits" || run.stage === "deal-terms";
+    if (modelCallStage && runState.model === "Gemini" && !uploadGate.realAllowed("Gemini")) {
       return json(
         {
           accepted: false,

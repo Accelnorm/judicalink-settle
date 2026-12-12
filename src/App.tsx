@@ -3,7 +3,8 @@
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
-import { canSign, enabled, isClosed } from "../gen/dispute.ts";
+import { canChooseModel, canSign, enabled, isClosed } from "../gen/dispute.ts";
+import { modelVersion } from "../gen/models.ts";
 import { AUTHORITY_STATEMENT } from "./signatures.ts";
 import { QUOTED, claimantShare, respondentShare } from "../gen/fees.ts";
 import {
@@ -1585,11 +1586,11 @@ export function App() {
                 <p data-testid="review-off-asks">Turn review off asks recorded from: {dispute.reviewOffAsks.join(", ")}. It takes both parties or the clause; neither party can do it alone.</p>
               )}
               <p data-testid="model-choice">
-                Model for every run of this dispute: {dispute.model} ({dispute.current.modelVersion}). Both advocates and the neutral step use that same model and
+                Model for every run of this dispute: {dispute.model} ({modelVersion(dispute.model)}). Both advocates and the neutral step use that same model and
                 settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; Gemini
                 is switched off for real runs until its data terms are confirmed and the operator switches it on.
               </p>
-              {dispute.round === 0 && dispute.phase !== "Draft" && !isClosed(dispute.phase) && dispute.model !== "Gemini" && (
+              {canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Gemini") && (
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -1602,7 +1603,7 @@ export function App() {
                 </div>
               )}
               {dispute.modelAsks.length > 0 && dispute.model !== "Gemini" && (
-                <p data-testid="model-asks">Gemini asks recorded from: {dispute.modelAsks.join(", ")}. It takes both parties or the clause; neither party can choose alone.</p>
+                <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. It takes both parties or the clause; neither party can choose alone.</p>
               )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">
