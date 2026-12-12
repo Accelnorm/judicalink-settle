@@ -2718,6 +2718,15 @@ test("the model choice: one party's Gemini ask changes nothing, both parties' as
 
   expect((yield* post(`/api/disputes/${id}/model`, { provider: "Gemini" }, strangerCookie)).status).toBe(403);
   expect((yield* post(`/api/disputes/${id}/model`, { provider: "Other" }, claimantCookie)).status).toBe(400);
+  const notOffered = yield* post(`/api/disputes/${id}/model`, { provider: "Gemini" }, claimantCookie);
+  expect(notOffered.status).toBe(409);
+  expect(notOffered.body.error).toContain("Gemini is not offered for real disputes");
+  const afterRefusal = yield* callM(`${base}/api/disputes/${id}`, { headers: { cookie: claimantCookie } });
+  expect(afterRefusal.body.state?.model).toBe("Claude");
+  expect(afterRefusal.body.state?.modelAsks).toEqual([]);
+  expect((yield* post("/api/uploads/switch", { event: "confirmTerms", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post("/api/uploads/switch", { event: "setUsOnly", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post("/api/uploads/switch", { event: "switchRealOn", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
   const oneAsk = yield* post(`/api/disputes/${id}/model`, { provider: "Gemini" }, claimantCookie);
   expect(oneAsk.status).toBe(200);
   expect(oneAsk.body.state?.model).toBe("Claude");
@@ -2726,6 +2735,7 @@ test("the model choice: one party's Gemini ask changes nothing, both parties' as
   expect(bothAsk.status).toBe(200);
   expect(bothAsk.body.state?.model).toBe("Gemini");
   expect(bothAsk.body.state?.log).toContainEqual({ tag: "ModelChosen", provider: "Gemini", model: "gemini-2.5-pro" });
+  expect((yield* post("/api/uploads/switch", { event: "switchOff", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
   const refused = yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie);
   expect(refused.status).toBe(409);
   expect(refused.body.error).toContain("Gemini is switched off for real disputes");

@@ -481,7 +481,7 @@ describe("live Mode B proposal", () => {
       ok: false,
       reason: "provider-off",
       message:
-        "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so no run was started.",
+        "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so nothing ran.",
     });
     expect(liveRunStartGate(bothAsk, docs, [], { geminiRealAllowed: true })).toEqual({ ok: true });
     const drafted = draft(startRun(bothAsk, "Platform"), "Platform", 5, [1], 5);

@@ -756,6 +756,7 @@ export interface LiveRun {
   readonly proposalVersion?: number;
   readonly citationLog: readonly CitationCheck[];
   readonly config: ModelConfig;
+  readonly geminiRealAllowed?: boolean;
 }
 
 export interface LiveProgress {
@@ -830,10 +831,18 @@ const liveRunOf = (body: unknown): LiveRun => {
       inferenceGeo: "us",
       termsConfirmed: config.termsConfirmed,
     },
+    geminiRealAllowed: isRecord(body) && body.geminiRealAllowed === true,
   };
 };
 
 const liveProgressOf = (body: unknown): LiveProgress => ({ state: stateOf(body), run: liveRunOf(body) });
+
+/** Whether Gemini is switched on for real disputes by the operator, read from the live-run answer (present even before any run starts). */
+export async function loadGeminiRealAllowed(id: string): Promise<boolean> {
+  const response = await fetch(`/api/disputes/${id}/live-run`, { credentials: "same-origin" });
+  const body: unknown = await response.json();
+  return response.ok && isRecord(body) && body.geminiRealAllowed === true;
+}
 
 /** Starts the live run on this dispute, as the signed-in party; the server refuses until the dispute is open, paid and both sides have submitted. */
 export async function startLiveRun(id: string): Promise<LiveProgress> {

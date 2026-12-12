@@ -45,14 +45,8 @@ export function liveRunStartGate(
   if (!canStartRun(state, "Platform")) {
     return { ok: false, reason: "machine-refuses", message: "The dispute rules do not allow a run to start now. Nothing was started." };
   }
-  if (state.model === "Gemini" && options?.geminiRealAllowed !== true) {
-    return {
-      ok: false,
-      reason: "provider-off",
-      message:
-        "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so no run was started.",
-    };
-  }
+  const providerGate = providerRunGate(state, options?.geminiRealAllowed === true);
+  if (!providerGate.ok) return providerGate;
   if (!documents.some((doc) => doc.tier === "Shared")) {
     return { ok: false, reason: "no-shared-record", message: "A live run needs at least one tier 1 document on the shared record for the merits number to cite. Nothing was started." };
   }
@@ -63,6 +57,24 @@ export function liveRunStartGate(
       ok: false,
       reason: "not-both-submitted",
       message: "A live run starts once both sides have submitted. One side has submitted nothing yet (no tier 1 or tier 2 document and no private limit). Nothing was started.",
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * The one provider gate for a real dispute's run, at start and at every model-call step: a dispute whose chosen
+ * model is Gemini may run only where the operator has switched Gemini on for real disputes through the providers
+ * machine. Claude, the default, is not gated here in this build (its recorded fake runs locally and its live
+ * switch is ticket 28's, as providers.md notes); when that lands it joins through this same gate.
+ */
+export function providerRunGate(state: Dispute, geminiRealAllowed: boolean): LiveRunGate {
+  if (state.model === "Gemini" && !geminiRealAllowed) {
+    return {
+      ok: false,
+      reason: "provider-off",
+      message:
+        "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so nothing ran.",
     };
   }
   return { ok: true };

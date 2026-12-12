@@ -25,6 +25,7 @@ import {
   askExtension,
   giveFailureNotice,
   loadLiveRun,
+  loadGeminiRealAllowed,
   loadProposal,
   loadReleaseNotices,
   loadSettlementAgreement,
@@ -207,6 +208,7 @@ export function App() {
   const [subPrivilegeSeen, setSubPrivilegeSeen] = useState(false);
   const [subMessage, setSubMessage] = useState<string>();
   const [liveRun, setLiveRun] = useState<LiveRun>();
+  const [geminiAllowed, setGeminiAllowed] = useState(false);
   const [liveProposal, setLiveProposal] = useState<ProposalView>();
   const [liveMessage, setLiveMessage] = useState<string>();
   const [reviewQueue, setReviewQueue] = useState<readonly ReviewQueueEntryView[]>([]);
@@ -277,6 +279,10 @@ export function App() {
       (stored) => changes.current === before && setLiveRun(stored),
       () => undefined,
     );
+    loadGeminiRealAllowed(first).then(
+      (allowed) => changes.current === before && setGeminiAllowed(allowed),
+      () => undefined,
+    );
     loadProposal(first).then(
       (stored) => changes.current === before && setLiveProposal(stored),
       () => undefined,
@@ -320,6 +326,7 @@ export function App() {
       setDeletionLog([]);
       setScoped(undefined);
       setLiveRun(undefined);
+      setGeminiAllowed(false);
       setLiveProposal(undefined);
       setLiveMessage(undefined);
     });
@@ -351,6 +358,7 @@ export function App() {
       try {
         setLiveRun(await loadLiveRun(id));
         setLiveProposal(await loadProposal(id));
+        setGeminiAllowed(await loadGeminiRealAllowed(id));
       } catch {
         setLiveRun(undefined);
         setLiveProposal(undefined);
@@ -380,6 +388,7 @@ export function App() {
       try {
         setLiveRun(await loadLiveRun(id));
         setLiveProposal(await loadProposal(id));
+        setGeminiAllowed(await loadGeminiRealAllowed(id));
       } catch {
         setLiveRun(undefined);
         setLiveProposal(undefined);
@@ -565,8 +574,8 @@ export function App() {
       setDispute(answer);
       setLiveMessage(
         answer.model === "Gemini"
-          ? "Both parties have now chosen Gemini, so both advocates and the neutral step will use it (gemini-2.5-pro), recorded in the audit log. Gemini stays switched off for real runs until its data terms are confirmed and the operator switches it on."
-          : "Your choice of Gemini is recorded. The default Claude stays in place until both parties have chosen Gemini or the clause named it: neither party can choose alone. Gemini also stays switched off for real runs until its data terms are confirmed and the operator switches it on.",
+          ? `Both parties have now chosen Gemini, so both advocates and the neutral step will use it (${modelVersion("Gemini")}), recorded in the audit log with its version.`
+          : "Your choice of Gemini is recorded. The default Claude stays in place until both parties have chosen Gemini or the clause named it: neither party can choose alone.",
       );
       setLiveRun(await loadLiveRun(id));
     });
@@ -1587,10 +1596,12 @@ export function App() {
               )}
               <p data-testid="model-choice">
                 Model for every run of this dispute: {dispute.model} ({modelVersion(dispute.model)}). Both advocates and the neutral step use that same model and
-                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; Gemini
-                is switched off for real runs until its data terms are confirmed and the operator switches it on.
+                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version.{" "}
+                {geminiAllowed
+                  ? "Gemini is switched on for real disputes by the operator."
+                  : "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on, so it is not offered here yet."}
               </p>
-              {canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Gemini") && (
+              {geminiAllowed && canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Gemini") && (
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

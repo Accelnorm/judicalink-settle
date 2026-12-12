@@ -110,6 +110,7 @@ import {
   canonicalProposalBytes,
   leakCheck,
   liveRunStartGate,
+  providerRunGate,
   meritsEvidenceOnSharedRecord,
   proposalHash,
   resolveDealTerms,
@@ -1365,7 +1366,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Response {
-    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: modelConfigFor(state.model) }, status);
+    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: modelConfigFor(state.model), geminiRealAllowed: uploadGate.realAllowed("Gemini") }, status);
   }
 
   private async proposalView(request: Request): Promise<Response> {
@@ -1516,12 +1517,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const runState = await this.stateNow();
     const modelCallStage =
       run.stage === "claimant-merits" || run.stage === "respondent-merits" || run.stage === "neutral-merits" || run.stage === "deal-terms";
-    if (modelCallStage && runState.model === "Gemini" && !uploadGate.realAllowed("Gemini")) {
+    const providerGate = providerRunGate(runState, uploadGate.realAllowed("Gemini"));
+    if (modelCallStage && !providerGate.ok) {
       return json(
         {
           accepted: false,
-          error:
-            "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so no model step ran.",
+          error: providerGate.message,
           state: this.partyStateView(runState),
           run: this.partyRunView(runState, run) ?? null,
           config: modelConfigFor(runState.model),
@@ -3004,6 +3005,16 @@ export default {
       const provider = (parsed.value as { provider?: unknown } | null)?.provider;
       if (provider !== "Claude" && provider !== "Gemini") {
         return json({ error: "choose a model provider: Claude (the default) or Gemini; nothing was recorded" }, 400);
+      }
+      if (provider === "Gemini" && !uploadGate.realAllowed("Gemini")) {
+        return json(
+          {
+            accepted: false,
+            error:
+              "Gemini is not offered for real disputes until its data terms are confirmed and the operator switches it on (ticket 28); nothing was recorded. Claude is the default model.",
+          },
+          409,
+        );
       }
       let stub: DurableObjectStub;
       try {
