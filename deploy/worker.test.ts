@@ -1448,6 +1448,8 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
     const disputeView = yield* callL(`${base}/api/disputes/${main.id}`, { headers: { cookie } });
     expect(disputeView.body.state?.current.merits).toBe(0);
     expect(disputeView.body.limitsSignal).toBeNull();
+    const refusedEvent = yield* send(base, main.id, "Claimant", { type: "openDemo", amount: 1000 });
+    expect(refusedEvent.body.state?.current.merits).toBe(0);
   }
   const reviewerCookie = yield* signInVerified("t09-reviewer@example.test");
   expect((yield* post("/api/dev-reviewer", { email: "t09-reviewer@example.test" })).status).toBe(200);

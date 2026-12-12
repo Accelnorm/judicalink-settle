@@ -1640,9 +1640,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     return this.runtime.runPromise(
       received(input, by).pipe(
-        Effect.map(({ state, out }) => json({ accepted: true, state, out })),
+        Effect.map(({ state, out }) => json({ accepted: true, state: this.partyStateView(state), out })),
         Effect.catchTags({
-          Rejected: ({ state }) => Effect.succeed(json({ accepted: false, error: "the rules do not allow this event now", state }, 409)),
+          Rejected: ({ state }) => Effect.succeed(json({ accepted: false, error: "the rules do not allow this event now", state: this.partyStateView(state) }, 409)),
           NotAnEvent: () => Effect.succeed(json({ accepted: false, error: "not an event" }, 400)),
         }),
       ),
