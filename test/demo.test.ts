@@ -2,7 +2,7 @@
 // The demo run at the model boundary: the three ready-made disputes, one prompt builder with the parties swapped,
 // the one model interface, and the neutral step's merits arithmetic over the shared record.
 import { describe, expect, it } from "vitest";
-import { lawAdvocatesAreSymmetric, lawOneModelPerRun, runPlan, swapDocs, swapInput } from "../gen/models.ts";
+import { lawAdvocatesAreSymmetric, lawOneModelPerRun, modelVersion, runPlan, swapDocs, swapInput } from "../gen/models.ts";
 import { initial as providersInitial, statusOf } from "../gen/providers.ts";
 import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import { DEMO_CASES, demoDocs } from "../src/demo.ts";
@@ -11,6 +11,7 @@ import {
   buildNeutralPrompt,
   meritsNumber,
   modelConfig,
+  modelConfigFor,
   providerTermsConfirmed,
   recordedModel,
 } from "../src/model.ts";
@@ -60,6 +61,50 @@ describe("demo disputes", () => {
     expect(providerTermsConfirmed).toEqual({ Claude: false, Gemini: false });
     expect(lawOneModelPerRun("Claude")).toBe(true);
     expect(runPlan("Claude")).toEqual({ claimantAdvocate: "Claude", respondentAdvocate: "Claude", neutralStep: "Claude" });
+    expect(modelConfigFor("Gemini")).toEqual({
+      provider: "Gemini",
+      model: "gemini-2.5-pro",
+      inferenceGeo: "us",
+      termsConfirmed: statusOf("Gemini", providersInitial).termsConfirmed,
+    });
+    expect(modelVersion("Gemini")).toBe("gemini-2.5-pro");
+    expect(modelVersion("Claude")).toBe("claude-opus-5-5");
+    expect(lawOneModelPerRun("Gemini")).toBe(true);
+    expect(runPlan("Gemini")).toEqual({ claimantAdvocate: "Gemini", respondentAdvocate: "Gemini", neutralStep: "Gemini" });
+  });
+
+  // spec/models.md, "Story: One model per dispute"; spec/models.md, "Both advocates and the neutral step use the same model and settings"; spec/providers.md, "A provider stays off for real disputes until its data terms are confirmed"
+  it("Gemini behind the same interface answers the ready-made disputes exactly as Claude does, with its own recorded version", async () => {
+    const gemini = recordedModel("Gemini");
+    const claude = recordedModel("Claude");
+    expect(gemini.config).toEqual(modelConfigFor("Gemini"));
+    expect(gemini.config.termsConfirmed).toBe(false);
+    for (const demo of DEMO_CASES) {
+      const docs = demoDocs(demo);
+      const geminiCases = [];
+      for (const side of ["Claimant", "Respondent"] as const) {
+        const input = advocateInput(docs, side, "Merits");
+        const prompt = buildAdvocatePrompt(input, demo.evidence);
+        const fromGemini = await gemini.advocate({ input, prompt });
+        const fromClaude = await claude.advocate({ input, prompt });
+        expect(fromGemini).toEqual(fromClaude);
+        expect(citesOnlySharedRecord(docs, [...fromGemini.evidence])).toBe(true);
+        geminiCases.push(fromGemini);
+      }
+      const input = meritsInput(docs);
+      const prompt = buildNeutralPrompt(input, geminiCases[0], geminiCases[1], demo.evidence);
+      const neutral = await gemini.neutral({ input, claimantCase: geminiCases[0], respondentCase: geminiCases[1], prompt });
+      expect(neutral.merits).toBe(expectedMerits[demo.id]);
+      expect([...neutral.evidence]).toEqual([...demo.merits.evidence]);
+      expect(citesOnlySharedRecord(docs, [...neutral.evidence])).toBe(true);
+      const deal = await gemini.dealTerms({
+        merits: neutral,
+        claimantCase: geminiCases[0],
+        respondentCase: geminiCases[1],
+        prompt: buildNeutralPrompt(input, geminiCases[0], geminiCases[1], demo.evidence),
+      });
+      expect(deal.text).toContain("recorded response");
+    }
   });
 
   // spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Every proposal cites the evidence it relies on, all of it on the shared record"

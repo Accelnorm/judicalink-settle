@@ -2,7 +2,7 @@
 // The one model interface every advocate and neutral run of a dispute goes through, and the prompt builders that
 // feed it. A live provider plugs in behind this interface; the recorded implementation below answers the demo
 // disputes from their canned cases, so no request leaves the machine and no key is spent.
-import type { Provider } from "../gen/models.ts";
+import { modelVersion, type Provider } from "../gen/models.ts";
 import { initial as providersInitial, statusOf } from "../gen/providers.ts";
 import type { AdvocateInput, MeritsInput } from "../gen/submissions.ts";
 import type { Actor } from "../gen/submissions.ts";
@@ -11,7 +11,8 @@ import { DEMO_CASES, type DemoCase, type DemoEvidence, type DemoMeritsInputs } f
 
 /** The configured model for every run: Claude, by the name the ticket gives it, through this one interface. */
 export const MODEL_PROVIDER: Provider = "Claude";
-export const MODEL_NAME = "claude-opus-5-5";
+export const MODEL_NAME = modelVersion("Claude");
+export const GEMINI_MODEL_NAME = modelVersion("Gemini");
 
 /** What every request through the interface asks for, and what is recorded about the provider asking it. */
 export interface ModelConfig {
@@ -21,19 +22,24 @@ export interface ModelConfig {
   readonly termsConfirmed: boolean;
 }
 
-/** The configuration of the one model interface: US-only processing on every request, and the provider's recorded data-terms status from spec/providers.md. */
-export const modelConfig: ModelConfig = {
-  provider: MODEL_PROVIDER,
-  model: MODEL_NAME,
-  inferenceGeo: "us",
-  termsConfirmed: statusOf(MODEL_PROVIDER, providersInitial).termsConfirmed,
-};
-
 /** For each provider behind the interface, whether its data terms are confirmed; the operator's act in spec/providers.md, still to come (ticket 28). */
 export const providerTermsConfirmed: Record<Provider, boolean> = {
   Claude: statusOf("Claude", providersInitial).termsConfirmed,
   Gemini: statusOf("Gemini", providersInitial).termsConfirmed,
 };
+
+/** The configuration for one provider behind the one interface: the same settings for every provider, its recorded model version from spec/models.md, and its recorded data-terms status from spec/providers.md. */
+export function modelConfigFor(provider: Provider): ModelConfig {
+  return {
+    provider,
+    model: modelVersion(provider),
+    inferenceGeo: "us",
+    termsConfirmed: providerTermsConfirmed[provider],
+  };
+}
+
+/** The configuration of the one model interface: US-only processing on every request, and the provider's recorded data-terms status from spec/providers.md. */
+export const modelConfig: ModelConfig = modelConfigFor(MODEL_PROVIDER);
 
 /** One advocate run: its input record from the generated builder, and the prompt built from that record alone. */
 export interface AdvocateRequest {
@@ -210,10 +216,10 @@ function uploadMeritsFigures(prompt: string): DemoMeritsInputs {
   };
 }
 
-/** The recorded-response model: deterministic canned answers for the demo disputes and for an uploaded demo dispute, at the model boundary only. */
-export function recordedModel(): ModelClient {
+/** The recorded-response model for one provider behind the one interface: deterministic canned answers for the demo disputes and for an uploaded demo dispute, at the model boundary only. No request leaves the machine for either provider in this build. */
+export function recordedModel(provider: Provider = MODEL_PROVIDER): ModelClient {
   return {
-    config: modelConfig,
+    config: modelConfigFor(provider),
     advocate: async ({ input, prompt, evidence }) => {
       const demo = caseForPrompt(prompt);
       if (demo !== undefined) {

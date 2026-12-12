@@ -32,6 +32,7 @@ import {
   loadSubmissions,
   approveReview,
   askReviewOff,
+  chooseModel,
   assignRosterAfterStrikes,
   assignRosterByPlatform,
   checkRosterProfile,
@@ -553,6 +554,20 @@ export function App() {
           : "Your ask to turn review off is recorded. Review stays on until both parties have asked or the clause turned it off: neither party can do it alone.",
       );
       await refreshReview();
+    });
+
+  const doChooseGemini = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await chooseModel(id, "Gemini");
+      changes.current += 1;
+      setDispute(answer);
+      setLiveMessage(
+        answer.model === "Gemini"
+          ? "Both parties have now chosen Gemini, so both advocates and the neutral step will use it (gemini-2.5-pro), recorded in the audit log. Gemini stays switched off for real runs until its data terms are confirmed and the operator switches it on."
+          : "Your choice of Gemini is recorded. The default Claude stays in place until both parties have chosen Gemini or the clause named it: neither party can choose alone. Gemini also stays switched off for real runs until its data terms are confirmed and the operator switches it on.",
+      );
+      setLiveRun(await loadLiveRun(id));
     });
 
   const doRespondToProposal = () =>
@@ -1568,6 +1583,26 @@ export function App() {
               )}
               {dispute.reviewOffAsks.length > 0 && (
                 <p data-testid="review-off-asks">Turn review off asks recorded from: {dispute.reviewOffAsks.join(", ")}. It takes both parties or the clause; neither party can do it alone.</p>
+              )}
+              <p data-testid="model-choice">
+                Model for every run of this dispute: {dispute.model} ({dispute.current.modelVersion}). Both advocates and the neutral step use that same model and
+                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; Gemini
+                is switched off for real runs until its data terms are confirmed and the operator switches it on.
+              </p>
+              {dispute.round === 0 && dispute.phase !== "Draft" && !isClosed(dispute.phase) && dispute.model !== "Gemini" && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="rounded border px-3 py-1 disabled:opacity-40"
+                    disabled={busy || dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
+                    onClick={() => void doChooseGemini()}
+                  >
+                    Choose Gemini (needs both parties)
+                  </button>
+                </div>
+              )}
+              {dispute.modelAsks.length > 0 && dispute.model !== "Gemini" && (
+                <p data-testid="model-asks">Gemini asks recorded from: {dispute.modelAsks.join(", ")}. It takes both parties or the clause; neither party can choose alone.</p>
               )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">

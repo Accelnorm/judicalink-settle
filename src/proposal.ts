@@ -19,11 +19,15 @@ export type LiveRunGate =
  * Whether a real run may start on this dispute: the dispute is open (both parties joined, or it proceeds without
  * an absent respondent), every required fee share is paid, the machine's own start guard allows it, the shared
  * record is not empty, and each side has submitted something (a document or a private limit) unless absent.
+ * A dispute whose chosen model is Gemini may start only where the operator has switched Gemini on for real
+ * disputes through the providers machine (`geminiRealAllowed`); switched off, it is refused here and no run
+ * starts, whatever was chosen or named.
  */
 export function liveRunStartGate(
   state: Dispute,
   documents: readonly DocumentView[],
   limitOwners: readonly Party[],
+  options?: { readonly geminiRealAllowed?: boolean },
 ): LiveRunGate {
   if (state.demo) {
     return { ok: false, reason: "demo", message: "A demo dispute runs through the demo run, not a live run. Nothing was started." };
@@ -40,6 +44,14 @@ export function liveRunStartGate(
   }
   if (!canStartRun(state, "Platform")) {
     return { ok: false, reason: "machine-refuses", message: "The dispute rules do not allow a run to start now. Nothing was started." };
+  }
+  if (state.model === "Gemini" && options?.geminiRealAllowed !== true) {
+    return {
+      ok: false,
+      reason: "provider-off",
+      message:
+        "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so no run was started.",
+    };
   }
   if (!documents.some((doc) => doc.tier === "Shared")) {
     return { ok: false, reason: "no-shared-record", message: "A live run needs at least one tier 1 document on the shared record for the merits number to cite. Nothing was started." };

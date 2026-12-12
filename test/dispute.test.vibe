@@ -234,7 +234,7 @@ layer(KeyValueStore.layerMemory)((it) => {
       assert.strictEqual(state.phase, "Delivered")
       assert.isTrue(state.current.demoStamp)
       assert.deepStrictEqual(state.current.evidence, [1, 2, 4])
-      assert.isTrue(state.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 4], respondentAbsent: false })))
+      assert.isTrue(state.log.some((entry) => JSON.stringify(entry) === JSON.stringify({ tag: "ProposalEntry", version: 1, provider: "Claude", modelVersion: "claude-opus-5-5", evidence: [1, 2, 4], respondentAbsent: false })))
       assert.strictEqual(result.sign, "Rejected")
       assert.deepStrictEqual(state.signatures, [])
     })

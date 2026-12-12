@@ -1025,6 +1025,11 @@ export async function askReviewOff(id: string): Promise<ReviewActionResult> {
   return reviewActionOf(await call(`/api/disputes/${id}/review/ask-off`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
 }
 
+/** Chooses a model provider for this dispute, as the signed-in party; a choice other than the default takes effect only when both parties have chosen it (or the clause named it). */
+export async function chooseModel(id: string, provider: "Claude" | "Gemini"): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/model`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider }) }));
+}
+
 /** Responds to the delivered proposal as the signed-in party, opening the next round within the rounds limit. */
 export async function respondToProposal(id: string): Promise<Dispute> {
   return stateOf(await call(`/api/disputes/${id}/rounds/respond`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
