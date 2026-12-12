@@ -19,7 +19,6 @@ export function parseNoticeMethod(raw: unknown): NoticeMethod | undefined {
 }
 
 const ENTRY_PREFIX = "devNotice:";
-const INDEX_PREFIX = "devNotices:";
 
 /** One served notice as the local dev inbox keeps it: its content, its method metadata, and its delivery evidence. */
 export interface DevNoticeEntry {
@@ -105,22 +104,22 @@ export function buildDevNotice(input: NoticeBuildInput): DevNoticeEntry {
 }
 
 const entryKey = (disputeId: string, id: string): string => `${ENTRY_PREFIX}${disputeId}:${id}`;
-const indexKey = (disputeId: string): string => `${INDEX_PREFIX}${disputeId}`;
 
-/** Records one served notice in the store's dev inbox, beside the other notices of the same dispute. */
+/** Records one served notice in the store's dev inbox under its own key, beside the other notices of the same dispute: no shared index is read and rewritten, so concurrent records cannot drop an entry. */
 export async function recordDevNotice(store: StorageAdapter, entry: DevNoticeEntry): Promise<void> {
   await store.put(entryKey(entry.disputeId, entry.id), JSON.stringify(entry));
-  const index = JSON.parse((await store.get(indexKey(entry.disputeId))) ?? "[]") as string[];
-  await store.put(indexKey(entry.disputeId), JSON.stringify([...index, entry.id]));
 }
 
-/** The dev notices recorded for one dispute, oldest first. */
+/** The dev notices recorded for one dispute, oldest first: every per-entry key for the dispute, ordered by service time then id. */
 export async function devNoticesFor(store: StorageAdapter, disputeId: string): Promise<DevNoticeEntry[]> {
-  const index = JSON.parse((await store.get(indexKey(disputeId))) ?? "[]") as string[];
   const entries: DevNoticeEntry[] = [];
-  for (const id of index) {
-    const raw = await store.get(entryKey(disputeId, id));
-    if (raw !== undefined) entries.push(JSON.parse(raw) as DevNoticeEntry);
+  for (const key of await store.keysWithPrefix(entryKey(disputeId, ""))) {
+    const raw = await store.get(key);
+    if (raw !== undefined) {
+      const entry = JSON.parse(raw) as DevNoticeEntry;
+      if (entry.disputeId === disputeId) entries.push(entry);
+    }
   }
+  entries.sort((a, b) => a.servedAtMs - b.servedAtMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return entries;
 }

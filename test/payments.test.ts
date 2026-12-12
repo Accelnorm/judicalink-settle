@@ -121,7 +121,7 @@ describe("the fee tier and the small-claims fee", () => {
     expect(paid.outcome).toBe("paid");
     expect(stepFeeFixedAtFiling(filed, state)).toBe(true);
     steps.push(state);
-    advance(recordService(state, "Platform"));
+    advance(recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"));
     advance(acknowledge(state, "Respondent"));
     advance(pay(state, "Respondent"));
     advance(join(state, "Respondent"));
@@ -364,7 +364,7 @@ describe("a quoted fee and an unpaid dispute", () => {
     expect(canStartRun(openUnpaid, "Platform")).toBe(false);
     expect(alwaysRealRunsArePaid({ ...openUnpaid, round: 1 })).toBe(false);
 
-    let joined = recordService(claimantOnly, "Platform");
+    let joined = recordService(claimantOnly, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     joined = acknowledge(joined, "Respondent");
     joined = pay(joined, "Respondent");
     joined = join(joined, "Respondent");

@@ -34,7 +34,7 @@ describe("serving the respondent", () => {
   it("emits SendNotice only after the claimant has paid, and recording service starts the deadline after the proof", () => {
     const unpaid = filed();
     expect(canServe(unpaid, "Platform")).toBe(false);
-    expect(canRecordService(unpaid, "Platform")).toBe(false);
+    expect(canRecordService(unpaid, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)")).toBe(false);
 
     const claimed = pay(unpaid, "Claimant");
     expect(canServe(claimed, "Platform")).toBe(true);
@@ -45,14 +45,40 @@ describe("serving the respondent", () => {
     expect(served.state.joinBy).toBe(-1);
     expect(served.state.log.some((entry) => entry.tag === "ServiceProofEntry")).toBe(false);
 
-    const recorded = recordService(served.state, "Platform");
+    expect(canRecordService(claimed, "Platform", "", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)")).toBe(false);
+    expect(canRecordService(claimed, "Platform", "email", "", 0, "dev-localhost inbox entry x (dev only)")).toBe(false);
+    expect(canRecordService(claimed, "Platform", "email", "respondent@example.test", -1, "dev-localhost inbox entry x (dev only)")).toBe(false);
+    expect(canRecordService(claimed, "Platform", "email", "respondent@example.test", 0, "")).toBe(false);
+    const notice = buildDevNotice({
+      disputeId: "dispute-ticket-07",
+      respondentName: "Example Respondent Ltd",
+      recipient: "respondent@example.test",
+      method: "courier",
+      rulesVersion: 1,
+      servedDay: claimed.today,
+      servedAtMs: Date.parse("2026-12-11T10:30:00.000Z"),
+    });
+    const recorded = recordService(served.state, "Platform", notice.method, notice.recipient, notice.servedAtMs, notice.deliveryEvidence);
     expect(recorded.phase).toBe("Served");
     expect(recorded.joinBy).toBe(recorded.today + JOIN_DAYS);
     expect(recorded.joinBy).toBe(JOIN_DAYS);
-    expect(recorded.log[recorded.log.length - 1]).toEqual({ tag: "ServiceProofEntry", day: recorded.today });
+    expect(recorded.log[recorded.log.length - 1]).toEqual({
+      tag: "ServiceProofEntry",
+      day: recorded.today,
+      method: "courier",
+      recipient: "respondent@example.test",
+      servedAtMs: Date.parse("2026-12-11T10:30:00.000Z"),
+      evidence: notice.deliveryEvidence,
+    });
+    expect(recorded.log[recorded.log.length - 1]).toMatchObject({
+      method: notice.method,
+      recipient: notice.recipient,
+      servedAtMs: notice.servedAtMs,
+      evidence: notice.deliveryEvidence,
+    });
     expect(alwaysJoinDeadlineFollowsProofOfService(recorded)).toBe(true);
     expect(canServe(recorded, "Platform")).toBe(false);
-    expect(canRecordService(recorded, "Platform")).toBe(false);
+    expect(canRecordService(recorded, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)")).toBe(false);
   });
 
   // spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
@@ -89,6 +115,32 @@ describe("serving the respondent", () => {
     expect(await devNoticesFor(store, "another-dispute")).toEqual([]);
   });
 
+  // spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The audit log is append-only"
+  it("keeps every dev notice for a dispute under its own key, oldest first, with no shared index to lose an entry", async () => {
+    const later = buildDevNotice({
+      disputeId: "dispute-ticket-07",
+      respondentName: "Example Respondent Ltd",
+      recipient: "respondent@example.test",
+      method: "email",
+      rulesVersion: 1,
+      servedDay: 2,
+      servedAtMs: Date.parse("2026-12-13T10:30:00.000Z"),
+    });
+    const earlier = buildDevNotice({
+      disputeId: "dispute-ticket-07",
+      respondentName: "Example Respondent Ltd",
+      recipient: "respondent@example.test",
+      method: "courier",
+      rulesVersion: 1,
+      servedDay: 1,
+      servedAtMs: Date.parse("2026-12-12T10:30:00.000Z"),
+    });
+    const store = memoryAdapter();
+    await Promise.all([recordDevNotice(store, later), recordDevNotice(store, earlier)]);
+    expect(await devNoticesFor(store, "dispute-ticket-07")).toEqual([earlier, later]);
+    expect(await devNoticesFor(store, "another-dispute")).toEqual([]);
+  });
+
   // spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
   it("records methods beyond email as metadata with a dev/manual completion path, and refuses unknown methods", () => {
     expect(parseNoticeMethod("courier")).toBe("courier");
@@ -114,7 +166,7 @@ describe("serving the respondent", () => {
   // spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"
   it("refuses the join before acknowledgement and before the respondent's share, then opens on both", () => {
     let state = pay(filed(), "Claimant");
-    state = recordService(state, "Platform");
+    state = recordService(state, "Platform", "email", "respondent@example.test", Date.parse("2026-12-11T10:30:00.000Z"), "dev-localhost inbox entry dev-notice_witness (dev only)");
     expect(canJoin(state, "Respondent")).toBe(false);
     state = acknowledge(state, "Respondent");
     expect(state.noticeAcknowledged).toContain("Respondent");
@@ -134,7 +186,7 @@ describe("the respondent's share through the fake provider", () => {
   // spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"
   it("charges the respondent's fixed share in the Served phase and refuses a webhook for any other amount", async () => {
     const store = memoryAdapter();
-    let state = recordService(pay(filed(), "Claimant"), "Platform");
+    let state = recordService(pay(filed(), "Claimant"), "Platform", "email", "respondent@example.test", Date.parse("2026-12-11T10:30:00.000Z"), "dev-localhost inbox entry dev-notice_witness (dev only)");
     const applyPay = async (party: Party) => {
       if (!canPay(state, party)) return { ok: false, state };
       state = pay(state, party);

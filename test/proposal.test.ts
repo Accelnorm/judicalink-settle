@@ -366,7 +366,7 @@ describe("live Mode B proposal", () => {
     const filed = file(disputeInitial, "Claimant", sampleFiling);
     expect(liveRunStartGate(filed, [docView(1, "Claimant", "Shared")], []).ok).toBe(false);
     const claimantPaid = pay(filed, "Claimant");
-    const served = recordService(claimantPaid, "Platform");
+    const served = recordService(claimantPaid, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     expect(liveRunStartGate(served, [docView(1, "Claimant", "Shared")], ["Claimant"]).ok).toBe(false);
     const acknowledged = acknowledge(served, "Respondent");
     const bothPaid = pay(acknowledged, "Respondent");
@@ -379,7 +379,7 @@ describe("live Mode B proposal", () => {
     expect(liveRunStartGate(joined, [docView(1, "Claimant", "Confidential"), docView(2, "Respondent", "Confidential")], []).ok).toBe(false);
     const demo = openDemo(disputeInitial, "Platform", 1000);
     expect(liveRunStartGate(demo, [docView(1, "Claimant", "Shared"), docView(2, "Respondent", "Shared")], []).ok).toBe(false);
-    const absentServed = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform");
+    const absentServed = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     const absentClocked = clock(absentServed, "Platform", 15);
     const absent = goAheadWithout(absentClocked, "Platform");
     expect(absent.phase).toBe("Open");

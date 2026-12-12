@@ -29,7 +29,17 @@ export interface Step {
 export const steps: readonly Step[] = [
   { label: "File the dispute", by: "Claimant", event: { type: "file", filing: sampleFiling } },
   { label: "Pay the claimant's share", by: "Claimant", event: { type: "pay" } },
-  { label: "Record proof of service", by: "Platform", event: { type: "recordService" } },
+  {
+    label: "Record proof of service",
+    by: "Platform",
+    event: {
+      type: "recordService",
+      method: "email",
+      recipient: "respondent@example.test",
+      servedAtMs: 0,
+      deliveryEvidence: "dev-localhost inbox entry dev-notice_skeleton (dev only)",
+    },
+  },
   { label: "Acknowledge the notice", by: "Respondent", event: { type: "acknowledge" } },
   { label: "Pay the respondent's share", by: "Respondent", event: { type: "pay" } },
   { label: "Join the dispute", by: "Respondent", event: { type: "join" } },

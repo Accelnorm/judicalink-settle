@@ -444,10 +444,13 @@ test("a verified claimant files a real dispute that appears only on their dashbo
   expect(secondFiling.body.rulesVersion).toBe(published.body.version);
   expect(secondFiling.body.state?.rulesVersion).toBe(published.body.version);
 
-  const closed = yield* send(base, filedId, "Claimant", { type: "giveFailureNotice" });
-  expect(closed.body.state?.phase).toBe("Released");
+  // spec/dispute.md, "Written notice of failure releases the dispute"
+  const spoofedFailure = yield* send(base, filedId, "Claimant", { type: "giveFailureNotice" });
+  expect(spoofedFailure.status).toBe(409);
+  expect(spoofedFailure.body.error).toContain("verified session");
+  expect(spoofedFailure.body.state?.phase).toBe("Filed");
   const afterClose = yield* callFiling(`${base}/api/dashboard`, { headers: { cookie } });
-  expect(afterClose.body.disputes?.find((item) => item.id === filedId)).toMatchObject({ phase: "Released", rulesVersion: 1 });
+  expect(afterClose.body.disputes?.find((item) => item.id === filedId)).toMatchObject({ phase: "Filed", rulesVersion: 1 });
 
   yield* post("/api/auth/logout", {}, bobCookie);
   expect((yield* callFiling(`${base}/api/dashboard`, { headers: { cookie: bobCookie } })).status).toBe(401);
@@ -596,6 +599,7 @@ test("after the claimant pays, the respondent is served through the dev inbox wi
       recipient?: string;
       rulesVersion?: number;
       servedDay?: number;
+      servedAtMs?: number;
       joinDeadlineDay?: number;
       deliveryEvidence?: string;
       devOnly?: boolean;
@@ -693,7 +697,19 @@ test("after the claimant pays, the respondent is served through the dev inbox wi
   expect(served.body.out).toEqual([{ tag: "SendNotice" }, { tag: "RequestPayment", party: "Respondent" }]);
   expect(served.body.state?.phase).toBe("Served");
   expect(served.body.state?.joinBy).toBe(14);
-  expect(served.body.state?.log).toContainEqual({ tag: "ServiceProofEntry", day: 0 });
+  const proof = served.body.state?.log.find((entry) => entry.tag === "ServiceProofEntry");
+  expect(proof).toMatchObject({
+    tag: "ServiceProofEntry",
+    day: 0,
+    method: "email",
+    recipient: "t07-respondent@example.test",
+    servedAtMs: served.body.notice?.servedAtMs,
+    evidence: served.body.notice?.deliveryEvidence,
+  });
+  expect(proof).not.toEqual({ tag: "ServiceProofEntry", day: 0 });
+  expect(typeof served.body.notice?.servedAtMs).toBe("number");
+  expect((served.body.notice?.servedAtMs ?? 0) > 0).toBe(true);
+  expect(proof).toMatchObject({ evidence: expect.stringContaining(served.body.notice?.id ?? "") });
   const proofIndex = served.body.state?.log.findIndex((entry) => entry.tag === "ServiceProofEntry") ?? -1;
   expect(proofIndex).toBeGreaterThanOrEqual(0);
   expect(served.body.notice).toMatchObject({
@@ -715,6 +731,20 @@ test("after the claimant pays, the respondent is served through the dev inbox wi
   expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(409);
   const devNotices = yield* callN(`${base}/api/disputes/${id}/respondent-notice`);
   expect(devNotices.body.notices?.map((notice) => notice.id)).toEqual([served.body.notice?.id]);
+
+  // spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
+  const spoofedClock = yield* send(base, id, "Platform", { type: "clock", today: 15 });
+  expect(spoofedClock.status).toBe(409);
+  expect(spoofedClock.body.error).toContain("local operator clock route");
+  expect(spoofedClock.body.state?.today).toBe(0);
+  expect(spoofedClock.body.state?.phase).toBe("Served");
+  const spoofedAhead = yield* send(base, id, "Platform", { type: "goAheadWithout" });
+  expect(spoofedAhead.status).toBe(409);
+  expect(spoofedAhead.body.error).toContain("local operator go-ahead route");
+  expect(spoofedAhead.body.state?.today).toBe(0);
+  expect(spoofedAhead.body.state?.joinBy).toBe(14);
+  expect(spoofedAhead.body.state?.respondentAbsent).toBe(false);
+  expect(spoofedAhead.body.state?.log.some((entry) => entry.tag === "WentAheadWithoutRespondent")).toBe(false);
 
   const inboxAnswer = yield* callN(`${base}/api/dev-inbox`);
   const respondentEntry = inboxAnswer.body.inbox?.find((item) => item.email === "t07-respondent@example.test");
@@ -776,7 +806,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     accepted?: boolean;
     state?: Dispute;
     notices?: { id?: string }[];
-    notice?: { joinDeadlineDay?: number; method?: string; recipient?: string; manualCompletion?: boolean; deliveryEvidence?: string; body?: string };
+    notice?: { joinDeadlineDay?: number; servedAtMs?: number; method?: string; recipient?: string; manualCompletion?: boolean; deliveryEvidence?: string; body?: string };
     payment?: { intentId?: string; amountCents?: number; party?: string };
     user?: { email?: string; emailVerified?: boolean };
     inbox?: { email?: string; token?: string }[];
@@ -883,14 +913,32 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(expiryServed.body.state?.joinBy).toBe(14);
   expect(expiryServed.body.notice?.joinDeadlineDay).toBe(14);
   expect((yield* send(base, expiryId, "Platform", { type: "goAheadWithout" })).status).toBe(409);
-  const clocked = yield* send(base, expiryId, "Platform", { type: "clock", today: 15 });
+  // spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
+  const spoofedClock = yield* send(base, expiryId, "Platform", { type: "clock", today: 15 });
+  expect(spoofedClock.status).toBe(409);
+  expect(spoofedClock.body.error).toContain("local operator clock route");
+  expect(spoofedClock.body.state?.today).toBe(0);
+  expect(spoofedClock.body.state?.joinBy).toBe(14);
+  const clocked = yield* post(`/api/disputes/${expiryId}/clock`, { today: 15 });
   expect(clocked.status).toBe(200);
   expect(clocked.body.state?.today).toBe(15);
-  const absent = yield* send(base, expiryId, "Platform", { type: "goAheadWithout" });
+  const spoofedAhead = yield* send(base, expiryId, "Platform", { type: "goAheadWithout" });
+  expect(spoofedAhead.status).toBe(409);
+  expect(spoofedAhead.body.error).toContain("local operator go-ahead route");
+  expect(spoofedAhead.body.state?.respondentAbsent).toBe(false);
+  expect(spoofedAhead.body.state?.phase).toBe("Served");
+  const absent = yield* post(`/api/disputes/${expiryId}/go-ahead-without`, {});
   expect(absent.status).toBe(200);
   expect(absent.body.state?.respondentAbsent).toBe(true);
   expect(absent.body.state?.phase).toBe("Open");
-  expect(absent.body.state?.log).toContainEqual({ tag: "ServiceProofEntry", day: 0 });
+  expect(absent.body.state?.log.find((entry) => entry.tag === "ServiceProofEntry")).toMatchObject({
+    tag: "ServiceProofEntry",
+    day: 0,
+    method: "email",
+    recipient: "t07-expiry-respondent@example.test",
+    servedAtMs: expiryServed.body.notice?.servedAtMs,
+    evidence: expiryServed.body.notice?.deliveryEvidence,
+  });
   expect(absent.body.state?.log).toContainEqual({ tag: "WentAheadWithoutRespondent" });
   const lateCheckout = yield* post(`/api/disputes/${expiryId}/payments/checkout`, {}, expiryRespondent);
   expect(lateCheckout.status).toBe(409);
@@ -930,7 +978,14 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(courierServed.body.notice?.deliveryEvidence).toContain("dev only");
   expect(courierServed.body.state?.phase).toBe("Served");
   expect(courierServed.body.state?.joinBy).toBe(14);
-  expect(courierServed.body.state?.log).toContainEqual({ tag: "ServiceProofEntry", day: 0 });
+  expect(courierServed.body.state?.log.find((entry) => entry.tag === "ServiceProofEntry")).toMatchObject({
+    tag: "ServiceProofEntry",
+    day: 0,
+    method: "courier",
+    recipient: courierServed.body.notice?.recipient,
+    servedAtMs: courierServed.body.notice?.servedAtMs,
+    evidence: courierServed.body.notice?.deliveryEvidence,
+  });
   expect((yield* post(`/api/disputes/${manualId}/respondent-notice/serve`, { method: "courier" })).status).toBe(409);
 }));
 
@@ -949,6 +1004,7 @@ test("a filed dispute's parties submit in three tiers, each party sees only its 
     submissionLog?: { seq?: number; submissionId?: number; owner?: string; tier?: string; kind?: string }[];
     permittedDerivedOutputs?: { id?: string; label?: string; visibleTo?: string }[];
     documents?: { title?: string }[];
+    run?: { stage?: string; limitsSignal?: string | null; neutral?: { merits?: number } } | null;
   };
   const callS = (url: string, init?: RequestInit) =>
     Effect.promise(async () => {
@@ -983,7 +1039,7 @@ test("a filed dispute's parties submit in three tiers, each party sees only its 
   const claimTitle = "t08 claimant confidential title 8101";
   const claimText = "t08 claimant confidential text 8101 payroll terms";
   const respText = "t08 respondent confidential text 8202 non-cash term";
-  const claimLimit = "41001";
+  const claimLimit = "31001";
   const respLimit = "91002";
 
   const claimantCookie = yield* signInVerified("t08-claimant@example.test");
@@ -1023,7 +1079,7 @@ test("a filed dispute's parties submit in three tiers, each party sees only its 
   const claimT2Ok = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier2Confidential", kind: "document", title: claimTitle, text: claimText, privilegeWarningSeen: true }, claimantCookie, { "x-acting-as": "Respondent" });
   expect(claimT2Ok.status).toBe(201);
   expect(claimT2Ok.raw).toContain(claimText);
-  const claimLimitPost = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier3PrivateLimit", amount: 41001, privilegeWarningSeen: true }, claimantCookie);
+  const claimLimitPost = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier3PrivateLimit", amount: 31001, privilegeWarningSeen: true }, claimantCookie);
   expect(claimLimitPost.status).toBe(201);
   expect(claimLimitPost.raw).not.toContain(claimLimit);
 
@@ -1091,10 +1147,21 @@ test("a filed dispute's parties submit in three tiers, each party sees only its 
   expect(claimantState.raw).not.toContain(claimLimit);
   expect(claimantState.body.submissionLog?.map((entry) => entry.seq)).toEqual([1, 2, 3]);
 
-  expect((yield* send(base, id, "Platform", { type: "startRun" })).status).toBe(200);
-  const drafted = yield* send(base, id, "Platform", { type: "draft", merits: 50000, evidence: [1], second: 50000 });
+  // spec/dispute.md, "Every proposal cites the evidence it relies on, all of it on the shared record"; spec/dispute.md, "No AI run starts on an unpaid real dispute"
+  expect((yield* send(base, id, "Platform", { type: "startRun" })).status).toBe(409);
+  const directDraft = yield* send(base, id, "Platform", { type: "draft", merits: 50000, evidence: [1], second: 50000 });
+  expect(directDraft.status).toBe(409);
+  expect(directDraft.body.state?.phase).toBe("Open");
+  expect(directDraft.body.state?.current.merits).toBe(0);
+  const liveStarted = yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie);
+  expect(liveStarted.status).toBe(200);
+  expect(liveStarted.body.run?.stage).toBe("claimant-merits");
+  let drafted = liveStarted;
+  for (let step = 0; step < 4; step++) drafted = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
+  expect(drafted.body.run?.stage).toBe("delivery");
   expect(drafted.body.state?.phase).toBe("Proposed");
-  expect(drafted.body.state?.current.merits).toBe(50000);
+  expect(drafted.body.state?.current.merits).toBe(32100);
+  expect(drafted.body.state?.current.evidence.length).toBeGreaterThan(0);
 
   for (const cookie of [claimantCookie, respondentCookie]) {
     const view = yield* submissionsOf(cookie);

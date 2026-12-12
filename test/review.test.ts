@@ -56,7 +56,7 @@ const filingFor = (amount: number, review: "ReviewAsRequired" | "ReviewAlways" |
 function joined(amount: number, review?: "ReviewAsRequired" | "ReviewAlways" | "ReviewOff"): Dispute {
   let state = file(disputeInitial, "Claimant", filingFor(amount, review));
   state = pay(state, "Claimant");
-  state = recordService(state, "Platform");
+  state = recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
   state = acknowledge(state, "Respondent");
   state = pay(state, "Respondent");
   state = join(state, "Respondent");
