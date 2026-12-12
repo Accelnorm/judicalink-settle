@@ -770,8 +770,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
         state: await this.stateNow(),
         applyPay: (party) => this.applyPayEvent(party),
       });
-      if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: outcome.state }, 400);
-      return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: outcome.state });
+      if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: this.partyStateView(outcome.state) }, 400);
+      return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: this.partyStateView(outcome.state) });
     }
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
@@ -796,8 +796,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       }
       const state = await this.stateNow();
       const verdict = await createCheckoutFor(store, disputeId, state, senderParty);
-      if (!verdict.ok) return json({ accepted: false, error: verdict.message, state }, verdict.status);
-      return json({ accepted: true, payment: verdict.checkout, state });
+      if (!verdict.ok) return json({ accepted: false, error: verdict.message, state: this.partyStateView(state) }, verdict.status);
+      return json({ accepted: true, payment: verdict.checkout, state: this.partyStateView(state) });
     }
     if (!local) return json({ error: "confirming a test payment at the fake checkout is a local dev step; no charge is made anywhere" }, 403);
     const intentId = body.intentId;
@@ -806,7 +806,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (intent === undefined) return json({ error: "no such payment intent for this dispute; nothing was paid" }, 404);
     if (intent.party !== senderParty) return json({ error: "this checkout is for another party and cannot be confirmed as yours; nothing was paid" }, 403);
     const confirmed = await new FakePaymentProvider(store).confirm(intent.id);
-    if (!confirmed.ok) return json({ accepted: false, error: confirmed.message, state: await this.stateNow() }, confirmed.status);
+    if (!confirmed.ok) return json({ accepted: false, error: confirmed.message, state: this.partyStateView(await this.stateNow()) }, confirmed.status);
     const outcome = await handlePaymentWebhook(store, {
       disputeId,
       rawBody: confirmed.signed.rawBody,
@@ -814,8 +814,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       state: await this.stateNow(),
       applyPay: (party) => this.applyPayEvent(party),
     });
-    if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: outcome.state }, 400);
-    return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: outcome.state });
+    if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: this.partyStateView(outcome.state) }, 400);
+    return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: this.partyStateView(outcome.state) });
   }
 
   private async quote(request: Request): Promise<Response> {
