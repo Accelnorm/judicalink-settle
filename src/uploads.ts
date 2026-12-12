@@ -79,7 +79,7 @@ export interface DemoUploadInput {
   readonly documents: readonly UploadInputDocument[];
 }
 
-export type UploadRefusal = "uploads-off" | "notice-not-acknowledged" | "privilege-warning-not-seen" | "no-documents" | "already-deleted";
+export type UploadRefusal = "uploads-off" | "notice-not-acknowledged" | "privilege-warning-not-seen" | "no-documents" | "already-deleted" | "not-a-demo";
 
 /** A submission's answer: the stored documents, or the refusal that stored nothing. */
 export type UploadOutcome =
@@ -95,6 +95,8 @@ const isEnglish = (language: string): boolean => {
  * Takes one demo upload into `store`, at the moment `nowMs`: the expired material is swept first, then the switch,
  * both warnings and a non-empty upload are required before anything is stored. Extracted text in another language
  * is translated through the model interface at this boundary; the store keeps the original text as authoritative.
+ * `beforeStore`, where the caller gives one, runs after every refusal check and just before storing, so the caller
+ * can mark the dispute a demo first; where it answers with a message, nothing is stored.
  */
 export async function submitDemoUpload(
   store: EncryptedDocumentStore,
@@ -102,6 +104,7 @@ export async function submitDemoUpload(
   model: ModelClient,
   input: DemoUploadInput,
   nowMs: number,
+  beforeStore?: () => Promise<string | undefined>,
 ): Promise<UploadOutcome> {
   await store.sweep(nowMs);
   if (await store.isDeleted()) {
@@ -143,6 +146,8 @@ export async function submitDemoUpload(
       translation,
     });
   }
+  const beforeStoreError = (await beforeStore?.()) ?? undefined;
+  if (beforeStoreError !== undefined) return { ok: false, reason: "not-a-demo", message: beforeStoreError };
   const documents = await store.addDocuments(toStore, Math.max(0, Math.floor(input.amount)), nowMs);
   return { ok: true, amount: Math.max(0, Math.floor(input.amount)), documents };
 }
