@@ -63,7 +63,8 @@ type Effect = SendNotice | RequestPayment({ party: Actor })
 type Dispute = {
   phase: Phase, demo: bool, kind: DisputeKind, usParties: bool, underClause: bool, terms: ClauseTerms,
   rulesVersion: int, amount: int, fee: int, paid: Set[Actor], noticeAcknowledged: Set[Actor],
-  today: int, joinBy: int, joined: bool, respondentAbsent: bool,
+  today: int, joinBy: int, serviceMethod: str, serviceRecipient: str, serviceServedAtMs: int, serviceEvidence: str,
+  joined: bool, respondentAbsent: bool,
   modelAsks: Set[Actor], askedModel: Provider, model: Provider, crossCheckAsked: bool,
   round: int, current: Proposal, deadline: int, extensionAsks: Set[Actor], extensionTo: int,
   reviewOffAsks: Set[Actor], flagged: bool, sampled: bool, approved: bool, neutral: int,
@@ -79,7 +80,8 @@ pure val noProposal: Proposal = {
 pure val initial: Dispute = {
   phase: Draft, demo: false, kind: OtherKind, usParties: false, underClause: false, terms: defaultTerms,
   rulesVersion: 0, amount: 0, fee: 0, paid: Set(), noticeAcknowledged: Set(),
-  today: 0, joinBy: -1, joined: false, respondentAbsent: false,
+  today: 0, joinBy: -1, serviceMethod: "", serviceRecipient: "", serviceServedAtMs: -1, serviceEvidence: "",
+  joined: false, respondentAbsent: false,
   modelAsks: Set(), askedModel: Claude, model: Claude, crossCheckAsked: false,
   round: 0, current: noProposal, deadline: -1, extensionAsks: Set(), extensionTo: -1,
   reviewOffAsks: Set(), flagged: false, sampled: false, approved: false, neutral: -1,
@@ -104,6 +106,7 @@ pure def isBeforeOpen(p: Phase): bool = p == Draft or p == Invited or p == Filed
 pure def alwaysADraftIsBlank(d: Dispute): bool =
   d.phase == Draft implies
     (not(d.demo) and d.terms == defaultTerms and d.model == Claude and d.modelAsks.size() == 0 and d.paid.size() == 0
+      and d.serviceMethod == "" and d.serviceRecipient == "" and d.serviceServedAtMs < 0 and d.serviceEvidence == ""
       and not(d.joined) and not(d.respondentAbsent) and d.deadline < 0 and d.closedOn < 0 and not(d.crossCheckAsked))
 pure def alwaysNothingRunsBeforeOpen(d: Dispute): bool =
   isBeforeOpen(d.phase) implies
@@ -276,14 +279,12 @@ pure def canRecordService(d: Dispute, by: Actor, method: str, recipient: str, se
     and method != "" and recipient != "" and deliveryEvidence != "" and servedAtMs >= 0
 pure def recordService(d: Dispute, by: Actor, method: str, recipient: str, servedAtMs: int, deliveryEvidence: str): Dispute =
   { ...d, phase: Served, joinBy: d.today + JOIN_DAYS,
+    serviceMethod: method, serviceRecipient: recipient, serviceServedAtMs: servedAtMs, serviceEvidence: deliveryEvidence,
     log: d.log.append(ServiceProofEntry({ day: d.today, method: method, recipient: recipient, servedAtMs: servedAtMs, evidence: deliveryEvidence })) }
-pure def serviceProofOnDay(entry: Entry, day: int): bool =
-  match entry {
-    | ServiceProofEntry(p) => p.day == day and p.method != "" and p.recipient != "" and p.evidence != "" and p.servedAtMs >= 0
-    | _ => false
-  }
 pure def alwaysJoinDeadlineFollowsProofOfService(d: Dispute): bool =
-  d.joinBy >= 0 implies d.log.some(e => serviceProofOnDay(e, d.joinBy - JOIN_DAYS))
+  d.joinBy >= 0 implies
+    (d.serviceMethod != "" and d.serviceRecipient != "" and d.serviceEvidence != "" and d.serviceServedAtMs >= 0
+      and d.log.includes(ServiceProofEntry({ day: d.joinBy - JOIN_DAYS, method: d.serviceMethod, recipient: d.serviceRecipient, servedAtMs: d.serviceServedAtMs, evidence: d.serviceEvidence })))
 pure def sometimesServed(d: Dispute): bool = d.phase == Served
 ```
 
@@ -319,7 +320,9 @@ pure def canGoAheadWithout(d: Dispute, by: Actor): bool =
 pure def goAheadWithout(d: Dispute, by: Actor): Dispute =
   { ...d, phase: Open, respondentAbsent: true, log: d.log.append(WentAheadWithoutRespondent) }
 pure def alwaysAbsenceNeedsClauseAndService(d: Dispute): bool =
-  d.respondentAbsent implies (d.underClause and d.joinBy >= 0 and d.log.some(e => serviceProofOnDay(e, d.joinBy - JOIN_DAYS)))
+  d.respondentAbsent implies
+    (d.underClause and d.joinBy >= 0
+      and d.log.includes(ServiceProofEntry({ day: d.joinBy - JOIN_DAYS, method: d.serviceMethod, recipient: d.serviceRecipient, servedAtMs: d.serviceServedAtMs, evidence: d.serviceEvidence })))
 pure def sometimesWentAheadWithout(d: Dispute): bool = d.respondentAbsent and d.round > 0
 pure val eval_witness_sometimesWentAheadWithout = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("clock", Platform, 15), ("goAheadWithout", Platform), ("startRun", Platform))
 ```
