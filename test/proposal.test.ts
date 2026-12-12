@@ -4,7 +4,7 @@
 // step cannot move the merits, the leak check flags planted passages and holds, and the canonical bytes are one
 // byte-identical content for both parties. Every canary below is invented for these tests.
 import { describe, expect, it } from "vitest";
-import { clock, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, initial as disputeInitial } from "../gen/dispute.ts";
+import { agree, canDeliver, canGoAheadWithout, canPay, canSign, clock, deliver, disclosuresSufficient, draft, enabled, feesPaid, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, startRun, initial as disputeInitial } from "../gen/dispute.ts";
 import { citesOnlySharedRecord } from "../gen/submissions.ts";
 import { CITATION_JACOB_YOUNGS, CITATION_MADE_UP, checkCitations, citationLabel, presentsAsEstablished, recordedCitationChecker } from "../src/citations.ts";
 import { EncryptedDocumentStore, memoryAdapter, type DocumentView, type StorageAdapter } from "../src/documents.ts";
@@ -460,5 +460,103 @@ describe("live Mode B proposal", () => {
     expect(absent.phase).toBe("Open");
     expect(absent.respondentAbsent).toBe(true);
     expect(liveRunStartGate(absent, [docView(1, "Claimant", "Shared")], [])).toEqual({ ok: true });
+  });
+
+  // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "A non-participation proposal carries its label and binds nobody in Mode B"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"
+  it("goes ahead only under a clause, on proof of service, after the joining deadline, on the claimant's payment alone; the labelled proposal binds nobody and the respondent's share stays unpaid", () => {
+    const served = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    expect(served.log).toContainEqual({ tag: "ServiceProofEntry", day: 0, method: "email", recipient: "respondent@example.test", servedAtMs: 0, evidence: "dev-localhost inbox entry dev-notice_witness (dev only)" });
+    expect(canGoAheadWithout(served, "Platform")).toBe(false);
+    expect(canGoAheadWithout(clock(served, "Platform", 14), "Platform")).toBe(false);
+    const clocked = clock(served, "Platform", 15);
+    expect(canGoAheadWithout(clocked, "Platform")).toBe(true);
+    const absent = goAheadWithout(clocked, "Platform");
+    expect(absent.phase).toBe("Open");
+    expect(absent.respondentAbsent).toBe(true);
+    expect(absent.log).toContainEqual({ tag: "WentAheadWithoutRespondent" });
+    expect(absent.log).toContainEqual({ tag: "ServiceProofEntry", day: 0, method: "email", recipient: "respondent@example.test", servedAtMs: 0, evidence: "dev-localhost inbox entry dev-notice_witness (dev only)" });
+    expect(absent.paid).toEqual(["Claimant"]);
+    expect(feesPaid(absent)).toBe(true);
+    expect(canPay(absent, "Respondent")).toBe(false);
+    expect(disclosuresSufficient(absent, true, false)).toBe(true);
+    expect(disclosuresSufficient(absent, false, true)).toBe(false);
+    expect(disclosuresSufficient(served, true, false)).toBe(false);
+    expect(disclosuresSufficient(served, true, true)).toBe(true);
+    const drafted = draft(startRun(absent, "Platform"), "Platform", 5, [1], 5);
+    expect(drafted.current.respondentAbsent).toBe(true);
+    expect(drafted.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1], respondentAbsent: true });
+    expect(canDeliver(drafted, "Platform")).toBe(true);
+    const delivered = deliver(drafted, "Platform");
+    expect(delivered.phase).toBe("Delivered");
+    expect(canSign(delivered, "Claimant", true)).toBe(false);
+    expect(canSign(delivered, "Respondent", true)).toBe(false);
+    expect(enabled(delivered, { type: "sign", authority: true }, "Claimant")).toBe(false);
+    expect(enabled(delivered, { type: "sign", authority: true }, "Respondent")).toBe(false);
+
+    const unserved = clock(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", 15);
+    expect(canGoAheadWithout(unserved, "Platform")).toBe(false);
+    const invited = file(disputeInitial, "Claimant", { ...sampleFiling, underClause: false });
+    const noClauseServed = recordService(pay(agree(invited, "Respondent"), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const noClauseClocked = clock(noClauseServed, "Platform", 15);
+    expect(noClauseClocked.phase).toBe("Served");
+    expect(canGoAheadWithout(noClauseClocked, "Platform")).toBe(false);
+    expect(enabled(noClauseClocked, { type: "goAheadWithout" }, "Platform")).toBe(false);
+  });
+
+  // spec/dispute.md, "Story: Go ahead without the respondent"; spec/models.md, "Both advocates' inputs come from one builder with the parties swapped"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"
+  it("builds the absent respondent's defense through the same advocate prompt builder as the claimant's, from the available shared record alone", async () => {
+    const adapter: StorageAdapter = memoryAdapter();
+    const store = new EncryptedDocumentStore(adapter);
+    const submit = async (raw: unknown) => {
+      const parsed = parseSubmissionInput(raw);
+      if (!parsed.ok) throw new Error(parsed.message);
+      return submitSubmission(store, adapter, "Claimant", parsed.input);
+    };
+    expect((await submit({ tier: "Tier1Shared", kind: "document", title: "Agreement", text: SHARED_TEXT, privilegeWarningSeen: true })).ok).toBe(true);
+    expect((await submit({ tier: "Tier2Confidential", kind: "document", title: CLAIMANT_T2_TITLE, text: CLAIMANT_T2_TEXT, privilegeWarningSeen: true })).ok).toBe(true);
+    expect((await submit({ tier: "Tier3PrivateLimit", amount: CLAIMANT_LIMIT, privilegeWarningSeen: true })).ok).toBe(true);
+    const documents = await store.listDocuments();
+    expect(documents.some((doc) => doc.owner === "Respondent")).toBe(false);
+    const model = recordedModel();
+    const claimantBuilt = advocateRequest(documents, "Claimant", "Merits");
+    const respondentBuilt = advocateRequest(documents, "Respondent", "Merits");
+    expect(respondentBuilt.input.side).toBe("Respondent");
+    expect(respondentBuilt.input.record).toEqual(claimantBuilt.input.record);
+    expect(respondentBuilt.input.confidential).toEqual(claimantBuilt.input.confidential);
+    for (const prompt of [claimantBuilt.prompt, respondentBuilt.prompt]) {
+      expect(prompt).toContain("You are the advocate for the");
+      expect(prompt).toContain(SHARED_TEXT);
+      expect(prompt).not.toContain(CLAIMANT_T2_TEXT);
+      expect(prompt).not.toContain(CLAIMANT_T2_TITLE);
+      expect(prompt).not.toContain(String(CLAIMANT_LIMIT));
+    }
+    expect(respondentBuilt.prompt).toContain("advocate for the Respondent");
+    const claimantCase = await model.advocate({ input: claimantBuilt.input, prompt: claimantBuilt.prompt, evidence: claimantBuilt.evidence });
+    const respondentCase = await model.advocate({ input: respondentBuilt.input, prompt: respondentBuilt.prompt, evidence: respondentBuilt.evidence });
+    expect(respondentCase.side).toBe("Respondent");
+    expect(respondentCase.evidence).toEqual([1]);
+    const built = meritsRequest(documents, claimantCase, respondentCase);
+    const neutral = await model.neutral({
+      input: built.input,
+      claimantCase,
+      respondentCase,
+      prompt: `${built.prompt}\nAmount in dispute: $60,000`,
+      amountInDispute: 60000,
+      realSubmission: true,
+    });
+    expect(neutral.evidence).toEqual([1]);
+    expect(meritsEvidenceOnSharedRecord(documents, neutral.evidence)).toBe(true);
+    expect(neutral.reasoning).not.toContain(CLAIMANT_T2_TEXT);
+    expect(neutral.reasoning).not.toContain(String(CLAIMANT_LIMIT));
+    const content = buildProposalContent({
+      version: 1,
+      merits: neutral,
+      dealTerms: "Payable in three monthly instalments.",
+      citations: [],
+      limitsSignal: "NotWithinBothLimits",
+      respondentAbsent: true,
+    });
+    expect(content.respondentAbsent).toBe(true);
+    expect(canonicalProposalBytes(content)).toContain('"respondentAbsent":true');
   });
 });

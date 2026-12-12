@@ -62,6 +62,7 @@ import {
   canSendBack,
   canSetQuote,
   canSign,
+  disclosuresSufficient,
   isClosed,
   type Dispute,
 } from "../gen/dispute.ts";
@@ -727,7 +728,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         next = rosterStep(baseSelection, event, byActor);
         if (event.passed) {
           const shownNow = baseRecord.shown[String(event.neutral)] ?? {};
-          if (shownNow.Claimant === true && shownNow.Respondent === true && rosterCanDisclose(next, "Platform", event.neutral)) {
+          if (disclosuresSufficient(state, shownNow.Claimant === true, shownNow.Respondent === true) && !next.disclosed.includes(event.neutral) && rosterCanDisclose(next, "Platform", event.neutral)) {
             const disclosed = await this.apply({ type: "recordDisclosuresShown", neutral: event.neutral }, platform);
             if (!("error" in disclosed)) next = rosterStep(next, { type: "disclose", neutral: event.neutral }, "Platform");
           }
@@ -746,7 +747,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         };
         updatedRecord = { ...updatedRecord, conflictLog: [...updatedRecord.conflictLog.slice(-49), entry] };
         if (next.disclosed.includes(event.neutral) && !baseSelection.disclosed.includes(event.neutral)) {
-          updatedRecord = this.rosterHistory(updatedRecord, { action: "disclosuresShownToBoth", by: "Platform", neutral: event.neutral });
+          updatedRecord = this.rosterHistory(updatedRecord, { action: "disclosuresShown", by: "Platform", neutral: event.neutral });
         }
       }
       this.saveRosterRecord(updatedRecord);
@@ -787,7 +788,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       this.saveRosterRecord(nextRecord);
       let next = selection;
       let answerState = state;
-      if (shown.Claimant === true && shown.Respondent === true && rosterCanDisclose(selection, "Platform", neutral)) {
+      if (disclosuresSufficient(state, shown.Claimant === true, shown.Respondent === true) && !selection.disclosed.includes(neutral) && rosterCanDisclose(selection, "Platform", neutral)) {
         const platform = actingAs("Platform");
         const recorded = platform === undefined ? undefined : await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
         if (recorded !== undefined && !("error" in recorded)) {
@@ -795,7 +796,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
           const freshSelection = this.rosterSelection();
           next = rosterCanDisclose(freshSelection, "Platform", neutral) ? rosterStep(freshSelection, { type: "disclose", neutral }, "Platform") : freshSelection;
           this.saveRosterSelection(next);
-          nextRecord = this.rosterHistory(this.rosterRecord(), { action: "disclosuresShownToBoth", by: "Platform", neutral });
+          nextRecord = this.rosterHistory(this.rosterRecord(), { action: "disclosuresShown", by: "Platform", neutral });
           this.saveRosterRecord(nextRecord);
         }
       }
@@ -1069,6 +1070,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     );
     if (result.ok) {
       await this.issueReleaseNotices(result.state).catch(() => undefined);
+      if (result.state.respondentAbsent) await this.reconcileDisclosuresShown().catch(() => undefined);
       return { state: result.state };
     }
     return { error: result.error, status: result.status, state: result.state ?? (await this.stateNow()) };
@@ -1084,6 +1086,30 @@ export class DisputeObject extends DurableObject<AppEnv> {
       issuedAtMs: Date.now(),
     });
     await recordReleaseNotices(kvAdapter(this.ctx.storage.kv), entries);
+  }
+
+  private async reconcileDisclosuresShown(): Promise<void> {
+    const state = await this.stateNow();
+    if (!state.respondentAbsent || state.neutral >= 0) return;
+    const record = this.rosterRecord();
+    for (const idText of Object.keys(record.shown)) {
+      const neutral = Number(idText);
+      if (!Number.isSafeInteger(neutral) || neutral <= 0) continue;
+      const shown = record.shown[idText] ?? {};
+      if (!disclosuresSufficient(state, shown.Claimant === true, shown.Respondent === true)) continue;
+      const selection = this.rosterSelection();
+      if (selection.disclosed.includes(neutral) || !rosterCanDisclose(selection, "Platform", neutral)) continue;
+      if (state.log.some((entry) => entry.tag === "DisclosuresShownEntry" && entry.neutral === neutral)) continue;
+      const platform = actingAs("Platform");
+      if (platform === undefined) return;
+      const recorded = await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
+      if ("error" in recorded) continue;
+      const freshSelection = this.rosterSelection();
+      if (rosterCanDisclose(freshSelection, "Platform", neutral)) {
+        this.saveRosterSelection(rosterStep(freshSelection, { type: "disclose", neutral }, "Platform"));
+      }
+      this.saveRosterRecord(this.rosterHistory(this.rosterRecord(), { action: "disclosuresShown", by: "Platform", neutral }));
+    }
   }
 
   private async applyPayEvent(party: Party): Promise<{ readonly ok: boolean; readonly state: Dispute }> {
@@ -2119,7 +2145,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     return this.runtime.runPromise(
       received(input, by).pipe(
-        Effect.tap(({ state }) => Effect.promise(() => this.issueReleaseNotices(state).catch(() => undefined))),
+        Effect.tap(({ state }) =>
+          Effect.promise(async () => {
+            await this.issueReleaseNotices(state).catch(() => undefined);
+            if (state.respondentAbsent) await this.reconcileDisclosuresShown().catch(() => undefined);
+          }),
+        ),
         Effect.map(({ state, out }) => json({ accepted: true, state: this.partyStateView(state), out })),
         Effect.catchTags({
           Rejected: ({ state }) => Effect.succeed(json({ accepted: false, error: "the rules do not allow this event now", state: this.partyStateView(state) }, 409)),
