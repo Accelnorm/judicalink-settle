@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
@@ -20,8 +20,12 @@ import {
   loadUploadStatus,
   logIn,
   logOut,
+  askExtension,
+  giveFailureNotice,
   loadLiveRun,
   loadProposal,
+  loadReleaseNotices,
+  respondToProposal,
   loadSubmissions,
   approveReview,
   askReviewOff,
@@ -59,6 +63,7 @@ import {
   type ReviewQueueEntryView,
   type RosterView,
   type PaymentCheckout,
+  type ReleaseNotice,
   type RespondentNotice,
   type DevInboxEntry,
   type SessionUser,
@@ -205,6 +210,10 @@ export function App() {
   const [reviewMessage, setReviewMessage] = useState<string>();
   const [roster, setRoster] = useState<RosterView>();
   const [rosterMessage, setRosterMessage] = useState<string>();
+  const [confirmingFailure, setConfirmingFailure] = useState(false);
+  const [extensionUntil, setExtensionUntil] = useState("");
+  const [roundsMessage, setRoundsMessage] = useState<string>();
+  const [releaseNotices, setReleaseNotices] = useState<readonly ReleaseNotice[]>([]);
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -261,6 +270,10 @@ export function App() {
     );
     loadProposal(first).then(
       (stored) => changes.current === before && setLiveProposal(stored),
+      () => undefined,
+    );
+    loadReleaseNotices(first).then(
+      (notices) => changes.current === before && setReleaseNotices(notices),
       () => undefined,
     );
   }, []);
@@ -533,6 +546,44 @@ export function App() {
           : "Your ask to turn review off is recorded. Review stays on until both parties have asked or the clause turned it off: neither party can do it alone.",
       );
       await refreshReview();
+    });
+
+  const doRespondToProposal = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await respondToProposal(id);
+      changes.current += 1;
+      setDispute(answer);
+      setRoundsMessage("Response recorded: the dispute is open again for the next round. Submit any new evidence or arguments, then start the next round; at most 3 rounds run.");
+      setLiveRun(await loadLiveRun(id));
+    });
+
+  const doAskExtension = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const until = Number(extensionUntil);
+      if (!Number.isSafeInteger(until) || until < 0) throw new Error("Name the whole-number day the deadline should move to; nothing was recorded.");
+      if (dispute !== undefined && dispute.deadline >= 0 && until <= dispute.deadline)
+        throw new Error(`The new deadline must be after the current deadline (day ${dispute.deadline}); nothing was recorded.`);
+      const answer = await askExtension(id, until);
+      changes.current += 1;
+      setDispute(answer);
+      setRoundsMessage(
+        answer.deadline === until
+          ? `Both parties have asked for day ${until}: the deadline is extended to day ${until} and the extension is in the audit log.`
+          : `Your ask to extend to day ${until} is recorded. The deadline moves only when both parties ask for the same day.`,
+      );
+    });
+
+  const doGiveFailureNotice = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await giveFailureNotice(id);
+      changes.current += 1;
+      setConfirmingFailure(false);
+      setDispute(answer);
+      setRoundsMessage("Your written notice that the step has failed is recorded and releases the dispute: each party is free to go to arbitration or court.");
+      setReleaseNotices(await loadReleaseNotices(id));
     });
 
   const doLoadReview = () =>
@@ -1430,6 +1481,11 @@ export function App() {
                       Run the next step
                     </button>
                   )}
+                {liveRun?.stage === "done" && dispute.phase === "Open" && (
+                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStartLive()}>
+                    Start the next round
+                  </button>
+                )}
               </div>
               {liveMessage !== undefined && <p role="status" data-testid="live-result">{liveMessage}</p>}
               <p data-testid="review-status">
@@ -1573,6 +1629,85 @@ export function App() {
                     only, no amount is shown to either party, and both parties see this same wording.
                   </p>
                 </article>
+              )}
+            </section>
+          )}
+          {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
+            <section aria-label="Rounds, deadline and release" className="flex flex-col gap-3">
+              <h2 className="text-lg font-semibold">Rounds, deadline and release</h2>
+              <p data-testid="rounds-status">
+                Round {dispute.round} of at most 3
+                {dispute.deadline >= 0 ? `; the deadline is day ${dispute.deadline} (30 days from the first delivered proposal, unless both parties agreed an extension)` : "; no deadline is running yet, because no proposal has been delivered"}.
+                Unless every party signs the same version by the deadline, the dispute is released and each party is free to go to arbitration or court.
+              </p>
+              {dispute.extensionAsks.length > 0 && (
+                <p data-testid="extension-asks">
+                  Extension asks recorded from: {dispute.extensionAsks.join(", ")} for day {dispute.extensionTo}. It takes both parties asking for the same day; neither party can extend it alone.
+                </p>
+              )}
+              {!isClosed(dispute.phase) && dispute.phase !== "Draft" && (
+                <div className="flex flex-wrap items-end gap-2">
+                  {dispute.phase === "Delivered" && dispute.round < 3 && !(myRole === "respondent" && dispute.respondentAbsent) && (
+                    <button type="button" data-testid="rounds-respond" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondToProposal()}>
+                      Respond with new evidence or arguments
+                    </button>
+                  )}
+                  {dispute.deadline >= 0 && !dispute.respondentAbsent && (
+                    <>
+                      <label className="flex flex-col gap-1">
+                        Extend the deadline to day
+                        <input
+                          data-testid="extension-until"
+                          type="number"
+                          min="0"
+                          className="rounded border px-2 py-1"
+                          value={extensionUntil}
+                          onChange={(e) => setExtensionUntil(e.target.value)}
+                        />
+                      </label>
+                      <button type="button" data-testid="rounds-extension" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAskExtension()}>
+                        Ask to extend the deadline (needs both parties)
+                      </button>
+                    </>
+                  )}
+                  {!(myRole === "respondent" && dispute.respondentAbsent) && (
+                    <button
+                      type="button"
+                      data-testid="release-failure-notice"
+                    className="rounded border px-3 py-1 disabled:opacity-40"
+                    disabled={busy}
+                    onClick={() => {
+                      if (confirmingFailure) void doGiveFailureNotice();
+                      else setConfirmingFailure(true);
+                    }}
+                  >
+                      {confirmingFailure ? "Confirm: give notice that the step has failed and release the dispute" : "Give written notice that the step has failed"}
+                    </button>
+                  )}
+                  {confirmingFailure && !(myRole === "respondent" && dispute.respondentAbsent) && <p role="status">This releases the dispute at once and cannot be undone: choose the button again only if you mean it.</p>}
+                </div>
+              )}
+              {roundsMessage !== undefined && <p role="status" data-testid="rounds-result">{roundsMessage}</p>}
+              {dispute.phase === "Released" && (
+                <div className="flex flex-col gap-2">
+                  <p data-testid="released-status">
+                    This dispute was released on day {dispute.closedOn}. The step required by the clause has been completed, and each party is free to go to arbitration or court. The proposal is
+                    confidential and inadmissible by default.
+                  </p>
+                  {releaseNotices.length > 0 ? (
+                    releaseNotices.map((notice) => (
+                      <article key={notice.id} data-testid="release-notice" className="flex flex-col gap-1">
+                        <h3 className="font-semibold">{notice.subject}</h3>
+                        <p>Issued to you ({notice.party}) at {notice.recipient}.</p>
+                        <p style={{ whiteSpace: "pre-wrap" }}>{notice.body}</p>
+                      </article>
+                    ))
+                  ) : (
+                    <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void run(async () => { if (id !== undefined) setReleaseNotices(await loadReleaseNotices(id)); })}>
+                      Show my release notice
+                    </button>
+                  )}
+                </div>
               )}
             </section>
           )}

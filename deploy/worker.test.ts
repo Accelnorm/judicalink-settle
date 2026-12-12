@@ -2154,3 +2154,231 @@ test("the roster: fictional neutrals pass profile, conflict and disclosure gates
   expect(earlyAssigned.body.selection?.chosen).toBe(1);
   expect(earlyAssigned.body.state?.neutral).toBe(1);
 }));
+
+// spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "Release and settlement record the close date"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"
+test("rounds, extension, re-review of a revised proposal, and release noticed to both parties", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type RoundsBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    run?: { stage?: string; proposalVersion?: number } | null;
+    notices?: { id?: string; party?: string; recipient?: string; closedOn?: number; reason?: string; subject?: string; body?: string }[];
+    payment?: { intentId?: string };
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+  };
+  const callR = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      try {
+        return { status: response.status, raw, body: JSON.parse(raw) as RoundsBody };
+      } catch {
+        throw new Error(`${url} answered ${response.status} with: ${raw.slice(0, 300)}`);
+      }
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callR(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const get = (path: string, cookie?: string) => callR(`${base}${path}`, { headers: { ...(cookie !== undefined ? { cookie } : {}) } });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* get("/api/dev-inbox");
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const session = yield* Effect.promise(async () => {
+        const response = await fetch(`${base}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        return cookieOf(response.headers).split(";")[0] ?? "";
+      });
+      return session;
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const fileAndJoin = (prefix: string, amount: number) =>
+    Effect.gen(function* () {
+      const claimantCookie = yield* signInVerified(`${prefix}-claimant@example.test`);
+      const respondentCookie = yield* signInVerified(`${prefix}-respondent@example.test`);
+      const filed = yield* post(
+        "/api/filings",
+        {
+          kind: "Saas",
+          respondentName: "Example Respondent Ltd",
+          respondentEmail: `${prefix}-respondent@example.test`,
+          claimantInUs: true,
+          respondentInUs: true,
+          amount,
+          underClause: true,
+          clauseReference: "Section 9",
+          contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+          noticeAcknowledged: true,
+        },
+        claimantCookie,
+      );
+      expect(filed.status).toBe(201);
+      const id = filed.body.id ?? "";
+      yield* payShare(id, claimantCookie);
+      expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+      yield* payShare(id, respondentCookie);
+      const joined = yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie);
+      expect(joined.status).toBe(200);
+      expect(joined.body.state?.phase).toBe("Open");
+      return { id, claimantCookie, respondentCookie };
+    });
+  const submitShared = (id: string, cookie: string, text: string) =>
+    Effect.gen(function* () {
+      const answer = yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text, privilegeWarningSeen: true }, cookie);
+      expect(answer.status).toBe(201);
+      return answer;
+    });
+  const runToDeliveryStage = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const started = yield* post(`/api/disputes/${id}/live-run/start`, {}, cookie);
+      expect(started.status).toBe(200);
+      let answer = started;
+      for (let step = 0; step < 4; step++) answer = yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
+      expect(answer.body.run?.stage).toBe("delivery");
+      expect(answer.body.state?.phase).toBe("Proposed");
+      return answer;
+    });
+
+  const main = yield* fileAndJoin("t12a", 60000);
+  yield* submitShared(main.id, main.claimantCookie, "Shared t12 claimant note 1200: the invoice was due.");
+  yield* submitShared(main.id, main.respondentCookie, "Shared t12 respondent note 1201: the work was delivered.");
+
+  const reviewerCookie = yield* signInVerified("mara.ellison@dev-neutral.local");
+  expect((yield* post("/api/dev-reviewer", { email: "mara.ellison@dev-neutral.local" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${main.id}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${main.id}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${main.id}/roster/disclose-view`, { neutral: 1 }, main.claimantCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${main.id}/roster/disclose-view`, { neutral: 1 }, main.respondentCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${main.id}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+
+  yield* runToDeliveryStage(main.id, main.claimantCookie);
+  const awaitingFirst = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
+  expect(awaitingFirst.body.run?.stage).toBe("awaiting-review");
+  expect((yield* post(`/api/disputes/${main.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+  const deliveredFirst = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
+  expect(deliveredFirst.body.run?.stage).toBe("done");
+  expect(deliveredFirst.body.state?.phase).toBe("Delivered");
+  expect(deliveredFirst.body.state?.round).toBe(1);
+  const firstDeadline = deliveredFirst.body.state?.deadline ?? -1;
+  expect(firstDeadline).toBeGreaterThan(0);
+
+  // An extension takes both parties asking for the same day, and is recorded.
+  const directExtension = yield* send(base, main.id, "Claimant", { type: "askExtension", until: firstDeadline + 15 });
+  expect(directExtension.status).toBe(409);
+  expect(directExtension.body.error).toContain("verified sessions");
+  const claimantAsk = yield* post(`/api/disputes/${main.id}/rounds/extension`, { until: firstDeadline + 15 }, main.claimantCookie);
+  expect(claimantAsk.status).toBe(200);
+  expect(claimantAsk.body.state?.deadline).toBe(firstDeadline);
+  expect(claimantAsk.body.state?.extensionAsks).toEqual(["Claimant"]);
+  const otherDay = yield* post(`/api/disputes/${main.id}/rounds/extension`, { until: firstDeadline + 20 }, main.respondentCookie);
+  expect(otherDay.body.state?.deadline).toBe(firstDeadline);
+  const respondentAsk = yield* post(`/api/disputes/${main.id}/rounds/extension`, { until: firstDeadline + 15 }, main.respondentCookie);
+  expect(respondentAsk.body.state?.deadline).toBe(firstDeadline);
+  const extended = yield* post(`/api/disputes/${main.id}/rounds/extension`, { until: firstDeadline + 15 }, main.claimantCookie);
+  expect(extended.status).toBe(200);
+  expect(extended.body.state?.deadline).toBe(firstDeadline + 15);
+  expect(extended.body.state?.log).toContainEqual({ tag: "ExtendedEntry", deadline: firstDeadline + 15 });
+  const badExtension = yield* post(`/api/disputes/${main.id}/rounds/extension`, { until: "later" }, main.claimantCookie);
+  expect(badExtension.status).toBe(400);
+
+  // A party responds, and the revised proposal is reviewed again before delivery.
+  const strangerCookie = yield* signInVerified("t12-stranger@example.test");
+  expect((yield* post(`/api/disputes/${main.id}/rounds/respond`, {}, strangerCookie)).status).toBe(403);
+  const directRespond = yield* send(base, main.id, "Respondent", { type: "respond" });
+  expect(directRespond.status).toBe(409);
+  const responded = yield* post(`/api/disputes/${main.id}/rounds/respond`, {}, main.respondentCookie);
+  expect(responded.status).toBe(200);
+  expect(responded.body.state?.phase).toBe("Open");
+  yield* submitShared(main.id, main.respondentCookie, "Shared t12 respondent round two note 1202: new evidence of delivery.");
+  yield* runToDeliveryStage(main.id, main.claimantCookie);
+  const awaitingSecond = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
+  expect(awaitingSecond.body.run?.stage).toBe("awaiting-review");
+  expect(awaitingSecond.body.state?.phase).toBe("Proposed");
+  expect(awaitingSecond.body.state?.approved).toBe(false);
+  expect(awaitingSecond.body.state?.current.version).toBe(2);
+  expect((yield* post(`/api/disputes/${main.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+  const deliveredSecond = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
+  expect(deliveredSecond.body.state?.phase).toBe("Delivered");
+  expect(deliveredSecond.body.state?.round).toBe(2);
+  expect(deliveredSecond.body.state?.deadline).toBe(firstDeadline + 15);
+  expect(deliveredSecond.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 2, reviewedByPerson: true });
+
+  const proposalNow = yield* get(`/api/disputes/${main.id}/proposal`, main.claimantCookie);
+  expect(proposalNow.raw).toContain("payable in three monthly instalments");
+
+  // Written notice of failure releases the dispute; both parties are noticed, each with only their own.
+  expect((yield* post(`/api/disputes/${main.id}/release/failure-notice`, {}, strangerCookie)).status).toBe(403);
+  const directNotice = yield* send(base, main.id, "Claimant", { type: "giveFailureNotice" });
+  expect(directNotice.status).toBe(409);
+  const noticed = yield* post(`/api/disputes/${main.id}/release/failure-notice`, {}, main.respondentCookie);
+  expect(noticed.status).toBe(200);
+  expect(noticed.body.state?.phase).toBe("Released");
+  expect(noticed.body.state?.closedOn).toBe(noticed.body.state?.today);
+  expect(noticed.body.state?.log).toContainEqual({ tag: "FailureNoticeEntry", party: "Respondent" });
+  const claimantNotices = yield* get(`/api/disputes/${main.id}/release/notices`, main.claimantCookie);
+  expect(claimantNotices.status).toBe(200);
+  expect(claimantNotices.body.notices).toHaveLength(1);
+  expect(claimantNotices.body.notices?.[0]?.party).toBe("Claimant");
+  expect(claimantNotices.body.notices?.[0]?.recipient).toBe("t12a-claimant@example.test");
+  expect(claimantNotices.body.notices?.[0]?.reason).toBe("failure-notice");
+  expect(claimantNotices.body.notices?.[0]?.closedOn).toBe(noticed.body.state?.closedOn);
+  expect(claimantNotices.body.notices?.[0]?.body).toContain("The step required by the clause has been completed");
+  expect(claimantNotices.body.notices?.[0]?.body).toContain("free to go to arbitration or court");
+  expect(claimantNotices.raw).not.toContain("payable in three monthly instalments");
+  const respondentNotices = yield* get(`/api/disputes/${main.id}/release/notices`, main.respondentCookie);
+  expect(respondentNotices.body.notices).toHaveLength(1);
+  expect(respondentNotices.body.notices?.[0]?.party).toBe("Respondent");
+  expect(respondentNotices.body.notices?.[0]?.recipient).toBe("t12a-respondent@example.test");
+  expect(respondentNotices.body.notices?.[0]?.id).not.toBe(claimantNotices.body.notices?.[0]?.id);
+  expect(respondentNotices.raw).not.toContain(claimantNotices.body.notices?.[0]?.id ?? "missing");
+  expect((yield* get(`/api/disputes/${main.id}/release/notices`, strangerCookie)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${main.id}/rounds/respond`, {}, main.claimantCookie)).status).toBe(409);
+
+  // At the deadline, without every party signing the same version, the dispute is released and noticed.
+  const deadlineCase = yield* fileAndJoin("t12b", 1000);
+  yield* submitShared(deadlineCase.id, deadlineCase.claimantCookie, "Shared t12b claimant note 1203: the sum is due.");
+  yield* submitShared(deadlineCase.id, deadlineCase.respondentCookie, "Shared t12b respondent note 1204: the sum is not due.");
+  yield* runToDeliveryStage(deadlineCase.id, deadlineCase.claimantCookie);
+  const deliveredSmall = yield* post(`/api/disputes/${deadlineCase.id}/live-run/step`, {}, deadlineCase.claimantCookie);
+  expect(deliveredSmall.body.state?.phase).toBe("Delivered");
+  const smallDeadline = deliveredSmall.body.state?.deadline ?? -1;
+  expect(smallDeadline).toBeGreaterThan(0);
+  const clocked = yield* post(`/api/disputes/${deadlineCase.id}/clock`, { today: smallDeadline });
+  expect(clocked.status).toBe(200);
+  expect(clocked.body.state?.phase).toBe("Released");
+  expect(clocked.body.state?.closedOn).toBe(smallDeadline);
+  expect(clocked.body.state?.log).toContainEqual({ tag: "ClosedEntry", phase: "Released", day: smallDeadline });
+  for (const [cookie, party] of [
+    [deadlineCase.claimantCookie, "Claimant"],
+    [deadlineCase.respondentCookie, "Respondent"],
+  ] as const) {
+    const own = yield* get(`/api/disputes/${deadlineCase.id}/release/notices`, cookie);
+    expect(own.body.notices).toHaveLength(1);
+    expect(own.body.notices?.[0]?.party).toBe(party);
+    expect(own.body.notices?.[0]?.reason).toBe("deadline");
+    expect(own.body.notices?.[0]?.body).toContain("The step required by the clause has been completed");
+  }
+}));
