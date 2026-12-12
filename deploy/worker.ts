@@ -1071,7 +1071,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
     );
     if (result.ok) {
       await this.issueReleaseNotices(result.state).catch(() => undefined);
-      if (result.state.respondentAbsent) await this.reconcileDisclosuresShown().catch(() => undefined);
       return { state: result.state };
     }
     return { error: result.error, status: result.status, state: result.state ?? (await this.stateNow()) };
@@ -1087,30 +1086,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
       issuedAtMs: Date.now(),
     });
     await recordReleaseNotices(kvAdapter(this.ctx.storage.kv), entries);
-  }
-
-  private async reconcileDisclosuresShown(): Promise<void> {
-    const state = await this.stateNow();
-    if (!state.respondentAbsent || state.neutral >= 0) return;
-    const record = this.rosterRecord();
-    for (const idText of Object.keys(record.shown)) {
-      const neutral = Number(idText);
-      if (!Number.isSafeInteger(neutral) || neutral <= 0) continue;
-      const shown = record.shown[idText] ?? {};
-      if (!disclosuresSufficient(state, shown.Claimant === true, shown.Respondent === true)) continue;
-      const selection = this.rosterSelection();
-      if (selection.disclosed.includes(neutral) || !rosterCanDisclose(selection, "Platform", neutral)) continue;
-      if (state.log.some((entry) => entry.tag === "DisclosuresShownEntry" && entry.neutral === neutral)) continue;
-      const platform = actingAs("Platform");
-      if (platform === undefined) return;
-      const recorded = await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
-      if ("error" in recorded) continue;
-      const freshSelection = this.rosterSelection();
-      if (rosterCanDisclose(freshSelection, "Platform", neutral)) {
-        this.saveRosterSelection(rosterStep(freshSelection, { type: "disclose", neutral }, "Platform"));
-      }
-      this.saveRosterRecord(this.rosterHistory(this.rosterRecord(), { action: "disclosuresShown", by: "Platform", neutral }));
-    }
   }
 
   private async applyPayEvent(party: Party): Promise<{ readonly ok: boolean; readonly state: Dispute }> {
@@ -2168,7 +2143,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
         Effect.tap(({ state }) =>
           Effect.promise(async () => {
             await this.issueReleaseNotices(state).catch(() => undefined);
-            if (state.respondentAbsent) await this.reconcileDisclosuresShown().catch(() => undefined);
           }),
         ),
         Effect.map(({ state, out }) => json({ accepted: true, state: this.partyStateView(state), out })),
@@ -3156,7 +3130,7 @@ export default {
           recordConflictCheck:
             "a filed dispute's roster conflict-check result is recorded only by the platform step of roster selection, after the check runs against both parties and their related entities; a direct recordConflictCheck event records nothing",
           recordDisclosuresShown:
-            "a filed dispute's disclosures-shown record is made only by roster selection once both parties have been shown the disclosures; a direct recordDisclosuresShown event records nothing",
+            "a filed dispute's disclosures-shown record is made only by roster selection once both parties have each viewed the disclosures, with no exception when the respondent is absent; a direct recordDisclosuresShown event records nothing",
           sample:
             "the random sample for a filed dispute is drawn server-side at draft time and recorded; a direct sample event records nothing and no party can set it",
           flag:

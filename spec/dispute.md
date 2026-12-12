@@ -627,11 +627,12 @@ that selection, never by a direct step that skips it: the passed conflict
 check and the disclosures shown for that neutral are in the log before the
 assignment. The views themselves are the shell's records beside the
 selection; `disclosuresSufficient` judges them from this dispute's state:
-both parties must have viewed, except that where the respondent is absent
-on the record the claimant's view suffices, since an absent respondent's
-view cannot be waited for and a review-required proposal would otherwise
-never be delivered. The machine cannot see the views themselves; the shell
-applies this judgement before recording, and the journey tests it there.
+both parties must have viewed — there is no exception when the respondent
+is absent on the record, so a dispute that has gone ahead without the
+respondent cannot be assigned a neutral (and a review-required proposal
+on it cannot be approved or delivered) until both parties have viewed.
+The machine cannot see the views themselves; the shell applies this
+judgement before recording, and the journey tests it there.
 
 ```quint
 pure val neutralValues = Set(1, 2)
@@ -646,7 +647,9 @@ pure def canRecordDisclosuresShown(d: Dispute, by: Actor, neutral: int): bool =
 pure def recordDisclosuresShown(d: Dispute, by: Actor, neutral: int): Dispute =
   { ...d, log: d.log.append(DisclosuresShownEntry({ neutral: neutral })) }
 pure def disclosuresSufficient(d: Dispute, claimantViewed: bool, respondentViewed: bool): bool =
-  claimantViewed and (respondentViewed or d.respondentAbsent)
+  claimantViewed and respondentViewed
+pure def lawDisclosuresSufficientNeedsBothParties(d: Dispute, claimantViewed: bool, respondentViewed: bool): bool =
+  disclosuresSufficient(d, claimantViewed, respondentViewed) implies (claimantViewed and respondentViewed)
 pure def canAssignNeutral(d: Dispute, by: Actor, neutral: int, how: str): bool =
   by == Platform and neutral > 0 and d.neutral < 0 and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
     and (how == "Jointly" or how == "AfterStrikes" or how == "ByPlatform")
