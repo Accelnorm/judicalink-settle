@@ -288,10 +288,6 @@ export class RegistryObject extends DurableObject {
   }
 
   private async rosterProfiles(): Promise<NeutralProfile[]> {
-    const store = this.store();
-    const raw = await store.get("rosterProfiles");
-    if (raw !== undefined) return JSON.parse(raw) as NeutralProfile[];
-    await store.put("rosterProfiles", JSON.stringify(DEV_ROSTER));
     return [...DEV_ROSTER];
   }
 
@@ -702,6 +698,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
       json({ accepted: false, error: message, state: viewOf(state), selection, roster: caller === "Operator" || caller === "Platform" ? operatorRosterView(selection, record) : partyView(selection, record) }, 409);
     const applied = async (event: RosterEvent, byActor: "Claimant" | "Respondent" | "Platform" | "Operator", history: { action: string; neutral?: number }) => {
       const next = rosterStep(selection, event, byActor);
+      if (event.type === "checkConflicts") {
+        const platform = actingAs("Platform");
+        if (platform === undefined) return refused("The conflict-check result could not be recorded in the audit log; nothing was changed.");
+        const recorded = await this.apply({ type: "recordConflictCheck", neutral: event.neutral, passed: event.passed }, platform);
+        if ("error" in recorded) return refused("The conflict-check result could not be recorded in the audit log; nothing was changed.");
+      }
       this.saveRosterSelection(next);
       let updatedRecord = this.rosterHistory(record, { by: byActor, ...history });
       if (event.type === "checkConflicts") {
@@ -716,10 +718,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
         updatedRecord = { ...updatedRecord, conflictLog: [...updatedRecord.conflictLog.slice(-49), entry] };
       }
       this.saveRosterRecord(updatedRecord);
-      if (event.type === "checkConflicts") {
-        const platform = actingAs("Platform");
-        if (platform !== undefined) await this.apply({ type: "recordConflictCheck", neutral: event.neutral, passed: event.passed }, platform);
-      }
       const synced = await this.syncRosterAssignment(next);
       const viewRecord = this.rosterRecord();
       const roster =
@@ -754,14 +752,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
       let next = selection;
       let answerState = state;
       if (shown.Claimant === true && shown.Respondent === true && rosterCanDisclose(selection, "Platform", neutral)) {
-        next = rosterStep(selection, { type: "disclose", neutral }, "Platform");
-        this.saveRosterSelection(next);
-        nextRecord = this.rosterHistory(this.rosterRecord(), { action: "disclosuresShownToBoth", by: "Platform", neutral });
-        this.saveRosterRecord(nextRecord);
         const platform = actingAs("Platform");
-        if (platform !== undefined) {
-          const recorded = await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
-          if (!("error" in recorded)) answerState = recorded.state;
+        const recorded = platform === undefined ? undefined : await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
+        if (recorded !== undefined && !("error" in recorded)) {
+          answerState = recorded.state;
+          next = rosterStep(selection, { type: "disclose", neutral }, "Platform");
+          this.saveRosterSelection(next);
+          nextRecord = this.rosterHistory(this.rosterRecord(), { action: "disclosuresShownToBoth", by: "Platform", neutral });
+          this.saveRosterRecord(nextRecord);
         }
       }
       const profile = profileById(neutral);
@@ -1607,7 +1605,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   private assignedMismatch(reviewerEmail: string): boolean {
     const assigned = this.readReview()?.assignedReviewerEmail;
-    return assigned !== undefined && assigned !== "" && reviewerEmail !== "" && assigned !== reviewerEmail;
+    return assigned !== undefined && assigned !== "" && reviewerEmail !== assigned;
   }
 
   private reviewAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200, extra: Record<string, unknown> = {}): Response {
