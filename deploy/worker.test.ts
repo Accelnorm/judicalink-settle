@@ -860,6 +860,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     notice?: { joinDeadlineDay?: number; servedAtMs?: number; method?: string; recipient?: string; manualCompletion?: boolean; deliveryEvidence?: string; body?: string };
     payment?: { intentId?: string; amountCents?: number; party?: string };
     proposal?: unknown;
+    proposalBytes?: string;
     run?: { stage?: string; claimantCase?: { side?: string; text?: string; evidence?: number[] }; respondentCase?: { side?: string; text?: string; evidence?: number[] } };
     user?: { email?: string; emailVerified?: boolean };
     inbox?: { email?: string; token?: string }[];
@@ -1025,10 +1026,29 @@ test("a respondent agrees to an invitation with no clause and joins after both p
   expect(absentDeliveryStep.body.run?.stage).toBe("awaiting-review");
   expect(absentDeliveryStep.body.state?.phase).toBe("Proposed");
   expect(absentDeliveryStep.body.state?.log.some((entry) => entry.tag === "DeliveredEntry")).toBe(false);
-  const absentSign = yield* send(base, expiryId, "Claimant", { type: "sign", authority: true });
-  expect(absentSign.status).toBe(409);
-  expect(absentSign.body.state?.signatures).toEqual([]);
-  expect(absentSign.body.state?.phase).not.toBe("Settled");
+  const absentReviewer = yield* signInVerified("mara.ellison@dev-neutral.local");
+  expect((yield* post("/api/dev-reviewer", { email: "mara.ellison@dev-neutral.local" })).status).toBe(200);
+  expect((yield* callI(`${base}/api/disputes/${expiryId}/review`, { headers: { cookie: absentReviewer } })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryClaimant)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/disclose-view`, { neutral: 1 }, expiryRespondent)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${expiryId}/review/approve`, {}, absentReviewer)).status).toBe(200);
+  const absentDelivered = yield* post(`/api/disputes/${expiryId}/live-run/step`, {}, expiryClaimant);
+  expect(absentDelivered.body.run?.stage).toBe("done");
+  expect(absentDelivered.body.state?.phase).toBe("Delivered");
+  for (const cookie of [expiryClaimant, expiryRespondent]) {
+    const deliveredProposal = yield* callI(`${base}/api/disputes/${expiryId}/proposal`, { headers: { cookie } });
+    expect((deliveredProposal.body.proposal as { respondentAbsent?: boolean } | null)?.respondentAbsent).toBe(true);
+    expect(deliveredProposal.body.proposalBytes).toContain('"respondentAbsent":true');
+  }
+  for (const party of ["Claimant", "Respondent"] as const) {
+    const absentSign = yield* send(base, expiryId, party, { type: "sign", authority: true });
+    expect(absentSign.status).toBe(409);
+    expect(absentSign.body.state?.signatures).toEqual([]);
+    expect(absentSign.body.state?.phase).toBe("Delivered");
+  }
 
   const manualFiled = yield* post(
     "/api/filings",
