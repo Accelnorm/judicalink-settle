@@ -1211,12 +1211,12 @@ test("a filed dispute's parties submit in three tiers, each party sees only its 
   for (let step = 0; step < 4; step++) drafted = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
   expect(drafted.body.run?.stage).toBe("delivery");
   expect(drafted.body.state?.phase).toBe("Proposed");
-  expect(drafted.body.state?.current.merits).toBe(32100);
+  expect(drafted.body.state?.current.merits).toBe(0);
   expect(drafted.body.state?.current.evidence.length).toBeGreaterThan(0);
 
   for (const cookie of [claimantCookie, respondentCookie]) {
     const view = yield* submissionsOf(cookie);
-    expect(view.body.limitsSignal).toBe("WithinBothLimits");
+    expect(view.body.limitsSignal).toBeNull();
     expect(view.raw).not.toContain(claimLimit);
     expect(view.raw).not.toContain(respLimit);
   }
@@ -1400,7 +1400,7 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   expect(step4.body.run?.heldDealTerms).toBeUndefined();
   expect(step4.raw).not.toContain("payable in three monthly instalments");
   expect(step4.body.state?.phase).toBe("Proposed");
-  expect(step4.body.state?.current.merits).toBe(32100);
+  expect(step4.body.state?.current.merits).toBe(0);
   expect(step4.body.state?.current.evidence).toEqual([1, 2, 3]);
   expect(step4.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, evidence: [1, 2, 3], respondentAbsent: false });
 
@@ -1419,7 +1419,7 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
 
   for (const cookie of [main.claimantCookie, main.respondentCookie]) {
     const view = yield* callL(`${base}/api/disputes/${main.id}/submissions`, { headers: { cookie } });
-    expect(view.body.limitsSignal).toBe("WithinBothLimits");
+    expect(view.body.limitsSignal).toBeNull();
   }
 
   const awaiting = yield* post(`/api/disputes/${main.id}/live-run/step`, {}, main.claimantCookie);
@@ -1444,6 +1444,10 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
     expect(refused.body.proposal).toBeNull();
     expect(refused.body.proposalBytes).toBeNull();
     expect(refused.body.hash).toBeNull();
+    expect(view.body.state?.current.merits).toBe(0);
+    const disputeView = yield* callL(`${base}/api/disputes/${main.id}`, { headers: { cookie } });
+    expect(disputeView.body.state?.current.merits).toBe(0);
+    expect(disputeView.body.limitsSignal).toBeNull();
   }
   const reviewerCookie = yield* signInVerified("t09-reviewer@example.test");
   expect((yield* post("/api/dev-reviewer", { email: "t09-reviewer@example.test" })).status).toBe(200);
@@ -1492,6 +1496,13 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   const claimantRunView = yield* callL(`${base}/api/disputes/${main.id}/live-run`, { headers: { cookie: main.claimantCookie } });
   expect(claimantRunView.body.run?.dealTerms).toContain("payable in three monthly instalments");
   expect(claimantRunView.raw).not.toContain(respondentT2);
+  expect(delivered.body.state?.current.merits).toBe(32100);
+  for (const cookie of [main.claimantCookie, main.respondentCookie]) {
+    const view = yield* callL(`${base}/api/disputes/${main.id}/submissions`, { headers: { cookie } });
+    expect(view.body.limitsSignal).toBe("WithinBothLimits");
+    const disputeView = yield* callL(`${base}/api/disputes/${main.id}`, { headers: { cookie } });
+    expect(disputeView.body.state?.current.merits).toBe(32100);
+  }
 
   const clean = yield* fileAndJoin("t09b", 20000);
   yield* submit(clean.id, clean.claimantCookie, { tier: "Tier1Shared", kind: "document", title: "Invoice", text: "Shared invoice 9300 for the delivered work.", privilegeWarningSeen: true });

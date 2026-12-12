@@ -214,6 +214,8 @@ describe("live Mode B proposal", () => {
     expect(leakCheck(["Cash tight."], ["Cash tight."], ["Cash tight."]).flagged).toBe(false);
     expect(leakCheck(["Will accept 40k now."], ["Will accept 40k now."], ["Will accept 40k now."]).flagged).toBe(false);
     expect(leakCheck(["Cash is short."], ["Cash tight."], []).flagged).toBe(false);
+    expect(leakCheck(["Damages if the claimant prevails."], ["Damages."], [], ["Damages if the claimant prevails."]).flagged).toBe(false);
+    expect(leakCheck(["Damages if the claimant prevails."], ["Damages."], []).flagged).toBe(true);
 
     const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
     const documents = await store.listDocuments();
@@ -270,6 +272,16 @@ describe("live Mode B proposal", () => {
     expect(resolution.dealText).not.toContain("terms flexible");
     expect(resolution.dealText).toContain("$32,100");
     expect(run.neutral.merits).toBe(32100);
+    const reasoningMatch = await resolveDealTerms({
+      model: run.model,
+      merits: { ...run.neutral, reasoning: "Cash tight reasoning: damages were agreed on the shared record." },
+      firstCases: { claimant: claimantDeal, respondent: respondentDeal },
+      regeneratedCases: { claimant: run.claimantCase, respondent: run.respondentCase },
+      confidentialTexts: ["Cash tight.", "Terms flexible."],
+      sharedRecordTexts: [SHARED_TEXT],
+    });
+    expect(reasoningMatch.status).toBe("passed");
+    expect(reasoningMatch.dealText).not.toContain("Cash tight.");
   });
 
   // spec/submissions.md, "Story: Submit material in three tiers"; spec/dispute.md, "Deal terms can't change the merits number"
