@@ -662,9 +662,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private async roster(request: Request, action: string | undefined): Promise<Response> {
     const caller = request.headers.get(ACTING_AS);
     const by = actingAs(caller);
-    const state = await this.stateNow();
-    const selection = this.rosterSelection();
-    const record = this.rosterRecord();
+    let state = await this.stateNow();
+    let selection = this.rosterSelection();
+    let record = this.rosterRecord();
     const partyView = (sel: RosterSelection, rec: RosterRecord) =>
       partyRosterView(sel, rec, (caller === "Claimant" || caller === "Respondent" ? caller : "Claimant") as "Claimant" | "Respondent");
     const viewOf = (candidate: Dispute): Dispute =>
@@ -690,6 +690,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
         return json({ error: "not JSON" }, 400);
       }
     }
+    state = await this.stateNow();
+    selection = this.rosterSelection();
+    record = this.rosterRecord();
+    if (state.demo || state.phase === "Draft" || isClosed(state.phase)) {
+      return json({ error: "roster selection runs on a filed dispute that is not closed; nothing was changed", state: viewOf(state), selection }, 409);
+    }
     const neutralOf = (): number | undefined =>
       typeof body.neutral === "number" && Number.isSafeInteger(body.neutral) && profileById(body.neutral) !== undefined
         ? body.neutral
@@ -697,15 +703,27 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const refused = (message: string) =>
       json({ accepted: false, error: message, state: viewOf(state), selection, roster: caller === "Operator" || caller === "Platform" ? operatorRosterView(selection, record) : partyView(selection, record) }, 409);
     const applied = async (event: RosterEvent, byActor: "Claimant" | "Respondent" | "Platform" | "Operator", history: { action: string; neutral?: number }) => {
-      const next = rosterStep(selection, event, byActor);
+      let baseSelection = selection;
+      let baseRecord = record;
+      let next = rosterStep(baseSelection, event, byActor);
       if (event.type === "checkConflicts") {
         const platform = actingAs("Platform");
         if (platform === undefined) return refused("The conflict-check result could not be recorded in the audit log; nothing was changed.");
         const recorded = await this.apply({ type: "recordConflictCheck", neutral: event.neutral, passed: event.passed }, platform);
         if ("error" in recorded) return refused("The conflict-check result could not be recorded in the audit log; nothing was changed.");
+        baseSelection = this.rosterSelection();
+        baseRecord = this.rosterRecord();
+        next = rosterStep(baseSelection, event, byActor);
+        if (event.passed) {
+          const shownNow = baseRecord.shown[String(event.neutral)] ?? {};
+          if (shownNow.Claimant === true && shownNow.Respondent === true && rosterCanDisclose(next, "Platform", event.neutral)) {
+            const disclosed = await this.apply({ type: "recordDisclosuresShown", neutral: event.neutral }, platform);
+            if (!("error" in disclosed)) next = rosterStep(next, { type: "disclose", neutral: event.neutral }, "Platform");
+          }
+        }
       }
       this.saveRosterSelection(next);
-      let updatedRecord = this.rosterHistory(record, { by: byActor, ...history });
+      let updatedRecord = this.rosterHistory(baseRecord, { by: byActor, ...history });
       if (event.type === "checkConflicts") {
         const entry: ConflictLogEntry = {
           neutral: event.neutral,
@@ -716,9 +734,16 @@ export class DisputeObject extends DurableObject<AppEnv> {
           matchedAgainst: typeof body.matchedAgainst === "string" ? body.matchedAgainst : null,
         };
         updatedRecord = { ...updatedRecord, conflictLog: [...updatedRecord.conflictLog.slice(-49), entry] };
+        if (next.disclosed.includes(event.neutral) && !baseSelection.disclosed.includes(event.neutral)) {
+          updatedRecord = this.rosterHistory(updatedRecord, { action: "disclosuresShownToBoth", by: "Platform", neutral: event.neutral });
+        }
       }
       this.saveRosterRecord(updatedRecord);
       const synced = await this.syncRosterAssignment(next);
+      if (next.chosen >= 0 && synced.state.neutral < 0) {
+        this.saveRosterSelection(baseSelection);
+        return refused("The assignment could not be recorded in the dispute's audit log; nothing was changed.");
+      }
       const viewRecord = this.rosterRecord();
       const roster =
         caller === "Operator" || caller === "Platform" ? operatorRosterView(next, viewRecord) : partyView(next, viewRecord);
@@ -756,7 +781,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
         const recorded = platform === undefined ? undefined : await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
         if (recorded !== undefined && !("error" in recorded)) {
           answerState = recorded.state;
-          next = rosterStep(selection, { type: "disclose", neutral }, "Platform");
+          const freshSelection = this.rosterSelection();
+          next = rosterCanDisclose(freshSelection, "Platform", neutral) ? rosterStep(freshSelection, { type: "disclose", neutral }, "Platform") : freshSelection;
           this.saveRosterSelection(next);
           nextRecord = this.rosterHistory(this.rosterRecord(), { action: "disclosuresShownToBoth", by: "Platform", neutral });
           this.saveRosterRecord(nextRecord);

@@ -2140,4 +2140,17 @@ test("the roster: fictional neutrals pass profile, conflict and disclosure gates
   expect(byPlatform.body.state?.neutral).toBe(1);
   expect(byPlatform.body.state?.log).toContainEqual({ tag: "NeutralAssignedEntry", neutral: 1, how: "ByPlatform" });
   expect((yield* platformRoster(platform.id, "assign-by-platform", { neutral: 2 })).status).toBe(409);
+
+  // disclosures viewed before the conflict check still complete when the check passes
+  const earlyViews = yield* fileAndJoin("t11d", 20000);
+  yield* viewForBoth(earlyViews.id, 1, earlyViews.claimantCookie, earlyViews.respondentCookie);
+  expect((yield* operatorRoster(earlyViews.id, "check-profile", { neutral: 1 })).status).toBe(200);
+  const earlyConflict = yield* platformRoster(earlyViews.id, "conflict-check", { neutral: 1 });
+  expect(earlyConflict.status).toBe(200);
+  expect(earlyConflict.body.selection?.disclosed).toEqual([1]);
+  expect(earlyConflict.body.state?.log).toContainEqual({ tag: "DisclosuresShownEntry", neutral: 1 });
+  const earlyAssigned = yield* platformRoster(earlyViews.id, "assign-by-platform", {});
+  expect(earlyAssigned.status).toBe(200);
+  expect(earlyAssigned.body.selection?.chosen).toBe(1);
+  expect(earlyAssigned.body.state?.neutral).toBe(1);
 }));
