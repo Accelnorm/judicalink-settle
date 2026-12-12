@@ -52,7 +52,7 @@ type Entry =
   | ReviewEntry({ version: int, edited: bool })
   | SentBackEntry({ version: int })
   | DeliveredEntry({ version: int, reviewedByPerson: bool })
-  | SignedEntry({ signer: Actor, version: int })
+  | SignedEntry({ signer: Actor, version: int, authority: bool })
   | ExtendedEntry({ deadline: int })
   | FailureNoticeEntry({ party: Actor })
   | CompanyVerifiedEntry({ party: Actor, passed: bool })
@@ -736,24 +736,30 @@ pure def signerVerified(d: Dispute, signer: Actor): bool = d.amount < VERIFY_FLO
 
 ### A Mode B result binds only when every party signed the same version
 
-Each signer states their authority to bind the company. Signatures count
+Each signer states their authority to bind the company, and the statement
+is stored as the `authority` field of that signer's entry in the audit log,
+so a settled dispute's log shows each signer stated it. Signatures count
 only for the current version, and the dispute settles when both are on it.
+Once settled, the shell builds the signed settlement agreement both parties
+can download from this settled record and the delivered proposal it binds;
+that document is outside-world behaviour of the shell, tested at the
+boundary, and it carries each signature's stored statement.
 
 ```quint
 pure def canSign(d: Dispute, by: Actor, authority: bool): bool =
   isParty(by) and authority and not(d.demo) and modeOf(d) == ModeB and d.phase == Delivered and not(d.respondentAbsent)
     and not(d.signatures.contains(by)) and signerVerified(d, by)
 pure def sign(d: Dispute, by: Actor, authority: bool): Dispute =
-  val signed = { ...d, signatures: d.signatures.union(Set(by)), log: d.log.append(SignedEntry({ signer: by, version: d.current.version })) }
+  val signed = { ...d, signatures: d.signatures.union(Set(by)), log: d.log.append(SignedEntry({ signer: by, version: d.current.version, authority: authority })) }
   if (bothParties(signed.signatures)) { ...signed, phase: Settled, closedOn: d.today } else signed
 pure def alwaysSettledMeansBothSignedTheSameVersion(d: Dispute): bool =
   d.phase == Settled implies
     (modeOf(d) == ModeB and bothParties(d.signatures)
-      and d.log.includes(SignedEntry({ signer: Claimant, version: d.current.version }))
-      and d.log.includes(SignedEntry({ signer: Respondent, version: d.current.version })))
+      and d.log.includes(SignedEntry({ signer: Claimant, version: d.current.version, authority: true }))
+      and d.log.includes(SignedEntry({ signer: Respondent, version: d.current.version, authority: true })))
 pure def alwaysSignersWereVerified(d: Dispute): bool = d.signatures.forall(s => signerVerified(d, s))
 pure def alwaysSignaturesAreLogged(d: Dispute): bool =
-  d.signatures.forall(s => d.log.includes(SignedEntry({ signer: s, version: d.current.version })))
+  d.signatures.forall(s => d.log.includes(SignedEntry({ signer: s, version: d.current.version, authority: true })))
 pure def sometimesSettled(d: Dispute): bool = d.phase == Settled
 pure val eval_witness_sometimesSettled = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("sign", Claimant, true), ("sign", Respondent, true))
 ```
