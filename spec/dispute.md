@@ -522,12 +522,31 @@ pure val eval_witness_sometimesDemoProposalDelivered = (("openDemo", Platform, 1
 
 ### The cross-check runs only above $1M, when a party or the clause turned it on
 
+A party may ask before the first run, and may withdraw that ask before
+the first run too, so a cross-check whose second provider is switched
+off for real disputes never strands a dispute: withdrawing it lets the
+first model run alone. The draft records whether the cross-check ran,
+from the amount, the clause (`terms.crossCheck`) or a party's ask
+(`crossCheckAsked`) on the state `draft` was applied to. The second
+model is the other provider (`secondProviderOf`); its full run, built
+by the shell from the tier-1-only builders, is outside-world behaviour
+tested at the boundary. The second merits number reaches the reviewer
+beside the first and never reaches the parties' proposal, which states
+only whether the cross-check ran and whether it escalated.
+
 ```quint
 pure def canAskCrossCheck(d: Dispute, by: Actor): bool =
   isParty(by) and not(d.demo) and d.amount > CROSS_CHECK_FLOOR and d.round == 0 and not(isClosed(d.phase)) and d.phase != Draft
 pure def askCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsked: true }
+pure def canWithdrawCrossCheck(d: Dispute, by: Actor): bool =
+  isParty(by) and not(d.demo) and d.amount > CROSS_CHECK_FLOOR and d.round == 0 and not(isClosed(d.phase)) and d.phase != Draft
+pure def withdrawCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsked: false }
+pure def secondProviderOf(d: Dispute): Provider = otherProvider(d.model)
 pure def alwaysCrossCheckOnlyWhenApplies(d: Dispute): bool =
   d.current.crossCheckRan implies (d.amount > CROSS_CHECK_FLOOR and (d.terms.crossCheck or d.crossCheckAsked))
+pure def stepDraftingRecordsTheCrossCheck(before: Dispute, after: Dispute): bool =
+  (before.phase == Drafting and after.current.version != before.current.version) implies
+    (after.current.crossCheckRan == (not(before.demo) and crossCheckApplies(before.amount, before.terms.crossCheck or before.crossCheckAsked)))
 pure def sometimesCrossCheckEscalated(d: Dispute): bool = d.current.escalated
 pure val eval_witness_sometimesCrossCheckEscalated = (("file", Claimant, sampleFiling(Services, true, { ...defaultTerms, crossCheck: true, review: ReviewOff }, 2000000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 1))
 ```
@@ -535,7 +554,10 @@ pure val eval_witness_sometimesCrossCheckEscalated = (("file", Claimant, sampleF
 ### A gap above X% reaches the reviewer before approval
 
 An escalated proposal needs a reviewer's approval even where review would
-otherwise be off.
+otherwise be off. Before approving it the reviewer sees both merits
+numbers, the first model's and the second model's, beside the proposal;
+that second number is the shell's reviewer-only record, never part of
+the canonical proposal both parties receive.
 
 ```quint
 pure def alwaysEscalationMeansCrossCheck(d: Dispute): bool = d.current.escalated implies d.current.crossCheckRan
