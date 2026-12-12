@@ -575,7 +575,11 @@ export function App() {
       setLiveMessage(
         answer.model === provider && answer.modelAsks.length === 2
           ? `Both parties have now chosen ${provider}, so both advocates and the neutral step will use it (${modelVersion(provider)}), recorded in the audit log with its version.`
-          : `Your choice of ${provider} is recorded. The model in place stays until both parties have asked for the same provider or the clause named it: neither party can choose alone.`,
+          : provider === "Claude"
+            ? `Your choice of Claude, the default, takes effect at once: Claude (${modelVersion("Claude")}) is now in place for both advocates and the neutral step, and either party can choose it alone.`
+            : answer.model === provider
+              ? `Gemini (${modelVersion("Gemini")}) is the model in place for both advocates and the neutral step.`
+              : `Your Gemini ask is recorded. Claude, the default, stays in place until both parties have asked for Gemini or the clause named it: neither party can choose Gemini alone.`,
       );
       setLiveRun(await loadLiveRun(id));
     });
@@ -1596,7 +1600,7 @@ export function App() {
               )}
               <p data-testid="model-choice">
                 Model for every run of this dispute: {dispute.model} ({modelVersion(dispute.model)}). Both advocates and the neutral step use that same model and
-                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version.{" "}
+                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; asking for Claude, the default, before the first run takes effect at once, so either party can return to Claude alone then.{" "}
                 {geminiAllowed
                   ? "Gemini is switched on for real disputes by the operator."
                   : "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on, so it is not offered here yet."}
@@ -1622,12 +1626,12 @@ export function App() {
                       disabled={busy || (dispute.askedModel === "Claude" && dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant"))}
                       onClick={() => void doChooseModel("Claude")}
                     >
-                      Choose Claude, the default (needs both parties)
+                      Choose Claude, the default (takes effect at once)
                     </button>
                   </div>
                 )}
               {dispute.modelAsks.length > 0 && (dispute.askedModel !== dispute.model || dispute.modelAsks.length < 2) && (
-                <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. It takes both parties or the clause; neither party can choose alone.</p>
+                <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. {dispute.askedModel === "Claude" ? "Asking for Claude, the default, takes effect at once, so Claude is already the model in place and either party can choose it alone." : "Choosing Gemini takes both parties or the clause; neither party can choose Gemini alone."}</p>
               )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">
