@@ -1279,10 +1279,11 @@ export function App() {
               </p>
               <p data-testid="live-leak-note">
                 Before delivery, a leak check compares the proposal text and reasoning with each party&apos;s tier 2 text:
-                normalised passages of 5 or more tokens flag verbatim, and 30% or more of a tier 2 text&apos;s normalised
-                3-token passages flags near-verbatim. A flagged candidate is regenerated once with tier-2-free inputs, or held
-                for a human reviewer and not delivered. This is a check, not a proof: it cannot catch every paraphrase, short
-                phrase or other leak.
+                normalised passages of 5 or more tokens flag verbatim, 30% or more of a tier 2 text&apos;s normalised
+                3-token passages flags near-verbatim, and a tier 2 text shorter than 5 tokens flags when its whole
+                normalised text appears verbatim. A flagged candidate is regenerated once with tier-2-free inputs, or held
+                for a human reviewer and not delivered. This is a check, not a proof: it cannot catch every paraphrase,
+                partial short phrase or other leak.
               </p>
               {liveRun === undefined ? (
                 <p data-testid="live-progress">No live run yet. It starts only when the dispute is open, the required shares are paid and both sides have submitted.</p>

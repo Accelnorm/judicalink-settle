@@ -2,7 +2,7 @@
 // The live Mode B proposal at the outside-world boundary: the start gate for a real run, the leak check that runs
 // before delivery, the deal-terms resolution that regenerates tier-2-free or holds for a human reviewer, and the
 // one canonical proposal bytes both parties receive. The leak check is a test, not a proof: it compares normalised
-// token passages and cannot catch every paraphrase or short phrase (spec/submissions.md).
+// token passages and cannot catch every paraphrase or partial short phrase (spec/submissions.md).
 import { canStartRun, feesPaid, type Dispute } from "../gen/dispute.ts";
 import { citesOnlySharedRecord, type Signal } from "../gen/submissions.ts";
 import type { CitationCheck } from "./citations.ts";
@@ -97,25 +97,49 @@ export interface LeakResult {
   readonly nearVerbatim: boolean;
 }
 
+const containsTokenSequence = (tokens: readonly string[], sequence: readonly string[]): boolean => {
+  if (sequence.length === 0 || sequence.length > tokens.length) return false;
+  for (let index = 0; index + sequence.length <= tokens.length; index++) {
+    if (sequence.every((token, offset) => tokens[index + offset] === token)) return true;
+  }
+  return false;
+};
+
 /**
  * Compares shared output (proposal text and reasoning) with each tier 2 text. Normalised 5-token passages from a
  * tier 2 text that also appear in the shared output flag verbatim; a tier 2 text whose normalised 3-token passages
- * are at least 30% present in the shared output flags near-verbatim. Passages already on the shared record are
- * excluded, since quoting tier 1 is permitted. This is a check, not a proof: paraphrases that change enough words
- * and passages shorter than the thresholds pass it.
+ * are at least 30% present in the shared output flags near-verbatim; and a tier 2 text shorter than 5 tokens flags
+ * verbatim when its whole normalised token sequence appears in the shared output, so a short secret copied word
+ * for word cannot slip under the passage thresholds. Passages and whole short texts already on the shared record
+ * are excluded, since quoting tier 1 is permitted. The short-text rule alone also excludes sequences in
+ * `shortRuleExemptTexts` (the merits reasoning, produced by the tier-1-only merits run, so a short generic word
+ * there cannot be a tier 2 leak and must not hold a run no reviewer edit could clear); the passage rules still
+ * apply to those texts. This is a check, not a proof: paraphrases that change enough words and partial passages
+ * shorter than a tier 2 text's whole sequence pass it.
  */
 export function leakCheck(
   sharedTexts: readonly string[],
   confidentialTexts: readonly string[],
   sharedRecordTexts: readonly string[] = [],
+  shortRuleExemptTexts: readonly string[] = [],
 ): LeakResult {
   const sharedVerbatim = shinglesOf(sharedTexts, LEAK_VERBATIM_TOKENS);
   const sharedNear = shinglesOf(sharedTexts, LEAK_NEAR_TOKENS);
   const recordVerbatim = shinglesOf(sharedRecordTexts, LEAK_VERBATIM_TOKENS);
   const recordNear = shinglesOf(sharedRecordTexts, LEAK_NEAR_TOKENS);
+  const sharedTokenSequences = sharedTexts.map((text) => leakTokens(text));
+  const recordTokenSequences = sharedRecordTexts.map((text) => leakTokens(text));
+  const exemptTokenSequences = shortRuleExemptTexts.map((text) => leakTokens(text));
   let verbatim = false;
   let nearVerbatim = false;
   for (const text of confidentialTexts) {
+    const tokens = leakTokens(text);
+    if (tokens.length > 0 && tokens.length < LEAK_VERBATIM_TOKENS) {
+      const exempt =
+        recordTokenSequences.some((sequence) => containsTokenSequence(sequence, tokens)) ||
+        exemptTokenSequences.some((sequence) => containsTokenSequence(sequence, tokens));
+      if (!exempt && sharedTokenSequences.some((sequence) => containsTokenSequence(sequence, tokens))) verbatim = true;
+    }
     const confidentialVerbatim = shinglesOf([text], LEAK_VERBATIM_TOKENS);
     for (const shingle of confidentialVerbatim) {
       if (!recordVerbatim.has(shingle) && sharedVerbatim.has(shingle)) verbatim = true;
@@ -275,7 +299,7 @@ export async function resolveDealTerms(args: {
     respondentCase: args.firstCases.respondent,
     prompt: buildDealTermsPrompt(args.merits, args.firstCases.claimant, args.firstCases.respondent),
   });
-  const firstCheck = leakCheck([...shared, first.text], args.confidentialTexts, args.sharedRecordTexts);
+  const firstCheck = leakCheck([...shared, first.text], args.confidentialTexts, args.sharedRecordTexts, shared);
   if (!firstCheck.flagged) {
     return { status: "passed", dealText: first.text, citations: first.citations, regenerated: false };
   }
@@ -285,7 +309,7 @@ export async function resolveDealTerms(args: {
     respondentCase: args.regeneratedCases.respondent,
     prompt: buildDealTermsPrompt(args.merits, args.regeneratedCases.claimant, args.regeneratedCases.respondent),
   });
-  const secondCheck = leakCheck([...shared, second.text], args.confidentialTexts, args.sharedRecordTexts);
+  const secondCheck = leakCheck([...shared, second.text], args.confidentialTexts, args.sharedRecordTexts, shared);
   if (secondCheck.flagged) {
     return { status: "held-for-reviewer", dealText: null, citations: [], regenerated: true, heldText: second.text };
   }

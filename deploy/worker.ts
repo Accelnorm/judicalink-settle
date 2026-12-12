@@ -35,7 +35,7 @@
 //   POST /api/disputes/:id/live-run/step    one resumable step of it at a time; the deal step leak-checks and drafts, the last
 //                                           step delivers only when the machine's deliver guard allows it
 //   GET  /api/disputes/:id/live-run         the live run so far, for a page that comes back to it
-//   GET  /api/disputes/:id/proposal         the one stored canonical proposal bytes, identical for both parties
+//   GET  /api/disputes/:id/proposal         the one stored canonical proposal bytes, identical for both parties, once delivered
 import { DurableObject } from "cloudflare:workers";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -687,11 +687,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const party = by as unknown as SubmissionParty;
     const state = await this.stateNow();
     if (state.phase === "Draft" || isClosed(state.phase)) {
-      return json({ error: "submissions are open for a filed dispute before it closes; nothing was stored", state }, 409);
+      return json({ error: "submissions are open for a filed dispute before it closes; nothing was stored", state: this.partyStateView(state) }, 409);
     }
     const store = this.documentStore();
     const adapter = kvAdapter(this.ctx.storage.kv);
-    const proposalMerits = state.current.version > 0 ? state.current.merits : null;
+    const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
     if (request.method === "GET") {
       return json(await scopedPayload(store, adapter, party, proposalMerits));
     }
@@ -719,7 +719,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const viewer = request.headers.get(SUBMISSION_VIEWER);
     if (viewer !== "Claimant" && viewer !== "Respondent") return json({ error: "no scoped viewer" }, 403);
     const state = await this.stateNow();
-    const proposalMerits = state.current.version > 0 ? state.current.merits : null;
+    const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
     return json(await scopedPayload(this.documentStore(), kvAdapter(this.ctx.storage.kv), viewer, proposalMerits));
   }
 
@@ -770,8 +770,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
         state: await this.stateNow(),
         applyPay: (party) => this.applyPayEvent(party),
       });
-      if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: outcome.state }, 400);
-      return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: outcome.state });
+      if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: this.partyStateView(outcome.state) }, 400);
+      return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: this.partyStateView(outcome.state) });
     }
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
@@ -796,8 +796,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       }
       const state = await this.stateNow();
       const verdict = await createCheckoutFor(store, disputeId, state, senderParty);
-      if (!verdict.ok) return json({ accepted: false, error: verdict.message, state }, verdict.status);
-      return json({ accepted: true, payment: verdict.checkout, state });
+      if (!verdict.ok) return json({ accepted: false, error: verdict.message, state: this.partyStateView(state) }, verdict.status);
+      return json({ accepted: true, payment: verdict.checkout, state: this.partyStateView(state) });
     }
     if (!local) return json({ error: "confirming a test payment at the fake checkout is a local dev step; no charge is made anywhere" }, 403);
     const intentId = body.intentId;
@@ -806,7 +806,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (intent === undefined) return json({ error: "no such payment intent for this dispute; nothing was paid" }, 404);
     if (intent.party !== senderParty) return json({ error: "this checkout is for another party and cannot be confirmed as yours; nothing was paid" }, 403);
     const confirmed = await new FakePaymentProvider(store).confirm(intent.id);
-    if (!confirmed.ok) return json({ accepted: false, error: confirmed.message, state: await this.stateNow() }, confirmed.status);
+    if (!confirmed.ok) return json({ accepted: false, error: confirmed.message, state: this.partyStateView(await this.stateNow()) }, confirmed.status);
     const outcome = await handlePaymentWebhook(store, {
       disputeId,
       rawBody: confirmed.signed.rawBody,
@@ -814,8 +814,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       state: await this.stateNow(),
       applyPay: (party) => this.applyPayEvent(party),
     });
-    if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: outcome.state }, 400);
-    return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: outcome.state });
+    if (outcome.outcome === "refused") return json({ accepted: false, error: outcome.message, state: this.partyStateView(outcome.state) }, 400);
+    return json({ accepted: true, duplicate: outcome.outcome === "duplicate", state: this.partyStateView(outcome.state) });
   }
 
   private async quote(request: Request): Promise<Response> {
@@ -848,7 +848,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private runAnswer(state: Dispute, run: StoredRun | undefined, status = 200): Response {
     const config =
       run?.demoId === "upload" ? { ...modelConfig, termsConfirmed: uploadGate.status().termsConfirmed } : modelConfig;
-    return json({ accepted: status === 200, state, run: run ?? null, config, uploads: uploadGate.status() }, status);
+    return json({ accepted: status === 200, state: this.partyStateView(state), run: run ?? null, config, uploads: uploadGate.status() }, status);
   }
 
   private async demoRun(request: Request, action: string | undefined): Promise<Response> {
@@ -980,8 +980,26 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
   }
 
+  private proposalDeliveredFor(state: Dispute, version: number | undefined): boolean {
+    if (version === undefined || version <= 0) return false;
+    if (!(state.phase === "Delivered" || state.phase === "Settled" || state.phase === "Released" || state.phase === "Awarded")) return false;
+    return state.log.some((entry) => entry.tag === "DeliveredEntry" && entry.version === version);
+  }
+
+  private partyRunView(state: Dispute, run: StoredLiveRun | undefined): StoredLiveRun | undefined {
+    if (run === undefined) return undefined;
+    if (this.proposalDeliveredFor(state, run.proposalVersion)) return run;
+    const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...rest } = run;
+    return rest;
+  }
+
+  private partyStateView(state: Dispute): Dispute {
+    if (this.proposalDeliveredFor(state, state.current.version)) return state;
+    return { ...state, current: { ...state.current, merits: 0 } };
+  }
+
   private liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Response {
-    return json({ accepted: status === 200, state, run: run ?? null, review: this.reviewView(state, run), config: modelConfig }, status);
+    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: modelConfig }, status);
   }
 
   private async proposalView(request: Request): Promise<Response> {
@@ -990,6 +1008,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "the proposal is served to a party of this dispute" }, 403);
     const stored = this.readLiveProposal();
     if (stored === undefined) return json({ proposal: null, proposalBytes: null, hash: null, version: 0 });
+    if (!this.proposalDeliveredFor(await this.stateNow(), stored.version)) return json({ proposal: null, proposalBytes: null, hash: null, version: 0 });
     return json({ proposal: JSON.parse(stored.bytes) as ProposalContent, proposalBytes: stored.bytes, hash: stored.hash, version: stored.version });
   }
 
@@ -1027,7 +1046,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if ((await store.privateLimitOf(owner)) !== undefined) limitOwners.push(owner);
       }
       const gate = liveRunStartGate(state, documents, limitOwners);
-      if (!gate.ok) return json({ accepted: false, error: gate.message, state, run: existing ?? null, config: modelConfig }, 409);
+      if (!gate.ok) return json({ accepted: false, error: gate.message, state: this.partyStateView(state), run: this.partyRunView(state, existing) ?? null, config: modelConfig }, 409);
       const run: StoredLiveRun = { stage: "claimant-merits", citationLog: [] };
       this.saveLiveRun(run);
       return this.liveAnswer(state, run);
@@ -1058,12 +1077,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
         this.saveLiveRun(next);
         return this.liveAnswer(appliedDeliver.state, next);
       }
+      if (run.stage === "claimant-merits" && state0.phase !== "Open" && state0.phase !== "Drafting") {
+        return this.liveAnswer(state0, run, 409);
+      }
       if (run.stage === "claimant-merits" && state0.phase === "Open") {
         const started = await this.apply({ type: "startRun" }, by);
         if ("error" in started) return this.liveAnswer(started.state, run, started.status);
       }
       if (run.stage === "claimant-merits" || run.stage === "respondent-merits") {
         const side = run.stage === "claimant-merits" ? "Claimant" : "Respondent";
+        const stepState = await this.stateNow();
+        if (stepState.phase !== "Drafting") return this.liveAnswer(stepState, run, 409);
         const built = advocateRequest(documents, side, "Merits");
         const output = await model.advocate({ input: built.input, prompt: built.prompt, evidence: built.evidence });
         const citationLog = [...run.citationLog, ...(await checked(side === "Claimant" ? "claimant" : "respondent", output.citations))];
@@ -1079,6 +1103,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         const respondentCase = run.respondentCase;
         if (claimantCase === undefined || respondentCase === undefined) return this.liveAnswer(await this.stateNow(), run, 409);
         const state = await this.stateNow();
+        if (state.phase !== "Drafting") return this.liveAnswer(state, run, 409);
         const built = meritsRequest(documents, claimantCase, respondentCase);
         const prompt = `${built.prompt}\nAmount in dispute: $${state.amount.toLocaleString("en-US")}`;
         const neutral = await model.neutral({
@@ -1090,12 +1115,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
           realSubmission: true,
         });
         if (!meritsEvidenceOnSharedRecord(documents, neutral.evidence) || neutral.evidence.length === 0) {
+          const errorState = await this.stateNow();
           return json(
             {
               accepted: false,
               error: "the neutral step cited evidence outside the shared record, so nothing was drafted",
-              state: await this.stateNow(),
-              run,
+              state: this.partyStateView(errorState),
+              run: this.partyRunView(errorState, run) ?? null,
               config: modelConfig,
             },
             409,
@@ -1113,9 +1139,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if (merits === undefined || claimantCase === undefined || respondentCase === undefined) {
           return this.liveAnswer(await this.stateNow(), run, 409);
         }
+        const dealState = await this.stateNow();
+        if (dealState.phase !== "Drafting") return this.liveAnswer(dealState, run, 409);
         if (!meritsEvidenceOnSharedRecord(documents, merits.evidence) || merits.evidence.length === 0) {
           return json(
-            { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: await this.stateNow(), run, config: modelConfig },
+            { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: modelConfig },
             409,
           );
         }
@@ -1168,7 +1196,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: merits.merits }, by);
         if ("error" in drafted) return this.liveAnswer(drafted.state, run, drafted.status);
         if (drafted.state.current.merits !== merits.merits) {
-          return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: drafted.state, run, config: modelConfig }, 500);
+          return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: this.partyStateView(drafted.state), run: this.partyRunView(drafted.state, run) ?? null, config: modelConfig }, 500);
         }
         const limits = await store.privateLimits();
         const limitsSignal = proposalSignalFor(limits.claimant, limits.respondent, merits.merits);
@@ -1236,7 +1264,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
       this.saveLiveRun(next);
       return this.liveAnswer(delivered.state, next);
     } catch (error) {
-      return json({ error: error instanceof Error ? error.message : "the live run failed", run, config: modelConfig }, 500);
+      const errorState = await this.stateNow().catch(() => undefined);
+      const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...partyRun } = run;
+      return json({ error: error instanceof Error ? error.message : "the live run failed", run: errorState !== undefined && this.proposalDeliveredFor(errorState, run.proposalVersion) ? run : partyRun, config: modelConfig }, 500);
     }
   }
 
@@ -1315,19 +1345,19 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const by = actingAs(request.headers.get(ACTING_AS));
       if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
       if (action === "flag" && (state.phase === "Delivered" || !canFlag(state, by))) {
-        return this.reviewAnswer(state, run, 409, { error: "A party flags a case into review before it is delivered; this proposal is already delivered or closed, so nothing was flagged." });
+        return this.reviewAnswer(this.partyStateView(state), this.partyRunView(state, run), 409, { error: "A party flags a case into review before it is delivered; this proposal is already delivered or closed, so nothing was flagged." });
       }
       if (action === "ask-off" && !canAskReviewOff(state, by)) {
-        return this.reviewAnswer(state, run, 409, { error: "Asking to turn review off is a party step before the dispute closes; nothing was recorded." });
+        return this.reviewAnswer(this.partyStateView(state), this.partyRunView(state, run), 409, { error: "Asking to turn review off is a party step before the dispute closes; nothing was recorded." });
       }
       const applied = await this.apply(action === "flag" ? { type: "flag" } : { type: "askReviewOff" }, by);
-      if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
+      if ("error" in applied) return this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, run), applied.status, { error: applied.error });
       if (action === "flag" && applied.state.phase === "Proposed" && run !== undefined && (run.stage === "delivery" || run.stage === "awaiting-review")) {
         const next: StoredLiveRun = { ...run, stage: "awaiting-review" };
         this.saveLiveRun(next);
-        return this.reviewAnswer(applied.state, next);
+        return this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, next));
       }
-      return this.reviewAnswer(applied.state, run);
+      return this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, run));
     }
 
     const neutralSender = actingAs(request.headers.get(ACTING_AS));
@@ -1400,7 +1430,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (state.neutral < 0) {
         return this.reviewAnswer(state, run, 409, { error: "No neutral is assigned yet: assign the local dev neutral first, then decide. Nothing was changed and nothing was delivered." });
       }
-      const check = leakCheck([merits.reasoning, ...(edit.reasoning !== undefined ? [edit.reasoning] : []), edit.dealTerms], confidentialTexts, sharedRecordTexts);
+      const decidedReasoning = edit.reasoning ?? merits.reasoning;
+      const check = leakCheck([decidedReasoning, edit.dealTerms], confidentialTexts, sharedRecordTexts, [decidedReasoning]);
       if (check.flagged) {
         return this.reviewAnswer(state, run, 409, { error: "The edited deal terms still flag against a party's confidential material, so nothing was drafted or approved. Edit further or send it back." });
       }
@@ -1490,7 +1521,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const originalHash = record?.originalHash ?? stored.hash;
     const decidedContent = edited ? withReviewEdit(content, edit, label) : withReviewLabel(content, label);
     if (edited) {
-      const check = leakCheck([decidedContent.merits.reasoning, decidedContent.dealTerms], confidentialTexts, sharedRecordTexts);
+      const check = leakCheck([decidedContent.merits.reasoning, decidedContent.dealTerms], confidentialTexts, sharedRecordTexts, [decidedContent.merits.reasoning]);
       if (check.flagged) {
         return this.reviewAnswer(state, run, 409, {
           error: "The edited proposal still flags against a party's confidential material, so it was not approved and nothing was delivered. Edit further or send it back.",
@@ -1595,7 +1626,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (reviewActionRoute !== null) return this.reviewAction(request, reviewActionRoute[1] ?? "");
     const liveProposal = /^\/api\/disputes\/[^/]+\/proposal$/.exec(new URL(request.url).pathname);
     if (liveProposal !== null) return request.method === "GET" ? this.proposalView(request) : json({ error: "method not allowed" }, 405);
-    if (request.method === "GET") return json({ state: await this.runtime.runPromise(current()) });
+    if (request.method === "GET") return json({ state: this.partyStateView(await this.runtime.runPromise(current())) });
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
@@ -1609,9 +1640,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     return this.runtime.runPromise(
       received(input, by).pipe(
-        Effect.map(({ state, out }) => json({ accepted: true, state, out })),
+        Effect.map(({ state, out }) => json({ accepted: true, state: this.partyStateView(state), out })),
         Effect.catchTags({
-          Rejected: ({ state }) => Effect.succeed(json({ accepted: false, error: "the rules do not allow this event now", state }, 409)),
+          Rejected: ({ state }) => Effect.succeed(json({ accepted: false, error: "the rules do not allow this event now", state: this.partyStateView(state) }, 409)),
           NotAnEvent: () => Effect.succeed(json({ accepted: false, error: "not an event" }, 400)),
         }),
       ),
