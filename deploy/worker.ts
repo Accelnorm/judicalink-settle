@@ -61,10 +61,17 @@
 //                                          audit log through the machine's verifyCompany event, sender Platform
 //   GET  /api/disputes/:id/settlement-agreement  the signed settlement agreement either party can download, once settled
 //   GET  /api/roster                        the dev roster's public profiles (licence and jurisdiction, no affiliations)
+//   GET /v1/clause                          the public, no-sign-in model-clause endpoint (ticket 34, src/clauseApi.ts):
+//                                           the builder's options in, the same builder text plus the Rules version
+//                                           in force and its URL out; rate-limited per IP (hashed, counter only) and
+//                                           cacheable with an ETag keyed by that Rules version
 //   GET /v1/disputes/:id/submissions        the party API's scoped submission list (ticket 32; tier 3 never listed)
 //   DELETE /v1/disputes/:id/submissions/:subId  withdraw the party's own tier 1/2 submission while allowed (ticket 32)
 //   GET /v1/disputes/:id/proposal          the party API's sanitized proposal reading: quoted party material only in marked fields (ticket 32)
 //   POST /v1/disputes/:id/rounds/respond  the party API's round response: new material or "no response" (ticket 32)
+//   POST /mcp                               the remote MCP server (ticket 33, src/mcp.ts): a thin tool layer over the
+//                                           /v1 handlers above, same bearer token, no rules of its own; OAuth-shaped
+//                                           sign-in at /.well-known/oauth-*, /oauth/register|authorize|token (src/mcpauth.ts)
 //   GET|POST /api/disputes/:id/roster[...]  roster selection (src/roster.ts): operator profile checks and platform
 //                                          conflict/assignment steps are localhost dev steps; parties view disclosures
 //                                          (a shown event per party), choose jointly, or strike and finish striking
@@ -164,14 +171,29 @@ import {
   type TokenAuditEntry,
 } from "../src/partyapi.ts";
 import { partyApiOpenApi } from "../src/openapi.ts";
-import { PLATFORM_RULES_VERSIONS, rulesTextHash } from "../src/clauseContent.ts";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { createMcpServer, type McpApiCall } from "../src/mcp.ts";
+import {
+  consumeAuthorizationCode,
+  grantedScopeOf,
+  isValidCodeChallenge,
+  issueAuthorizationCode,
+  MCP_SCOPES,
+  MCP_SCOPE_WRITE,
+  oauthClientOf,
+  parseRequestedScopes,
+  registerOAuthClient,
+  type OAuthClientRecord,
+} from "../src/mcpauth.ts";
+import { PLATFORM_RULES_VERSIONS, rulesTextHash, rulesTextToServe } from "../src/clauseContent.ts";
+import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
 import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
-import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
+import { FakePaymentProvider, PAYMENT_CURRENCY, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { LocalFakeCompanyRegistry, type CompanyCheckResult } from "../src/verification.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
 import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
@@ -484,10 +506,10 @@ export class RegistryObject extends DurableObject {
     return seeded;
   }
 
-  private async rulesText(version: number): Promise<string | undefined> {
+  private async rulesText(version: number, textHash: number): Promise<string | undefined> {
     const stored = await this.store().get(`${RULEBOOK_TEXT_PREFIX}${version}`);
-    if (stored !== undefined) return stored;
-    return PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
+    const bundled = PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
+    return rulesTextToServe(stored, bundled, textHash);
   }
 
   private async rulesAnswer(versionParam: string | null): Promise<Response> {
@@ -496,12 +518,12 @@ export class RegistryObject extends DurableObject {
       const version = Number(versionParam);
       const known = rules.versions.find((item) => item.number === version);
       if (!Number.isSafeInteger(version) || known === undefined) return json({ error: "no such Platform Rules version" }, 404);
-      const text = await this.rulesText(version);
+      const text = await this.rulesText(version, known.textHash);
       return json({ version, textHash: known.textHash, ...(text === undefined ? {} : { text }) });
     }
     const versions = [];
     for (const item of rules.versions) {
-      const text = await this.rulesText(item.number);
+      const text = await this.rulesText(item.number, item.textHash);
       versions.push({ number: item.number, textHash: item.textHash, ...(text === undefined ? {} : { text }) });
     }
     return json({ version: inForce(rules), versions });
@@ -671,6 +693,63 @@ export class RegistryObject extends DurableObject {
     if (path === "/apitoken-auth" && request.method === "GET") {
       const auth = await authenticateApiToken(store, url.searchParams.get("token"));
       return auth === undefined ? json({ error: "no such token" }, 401) : json({ auth });
+    }
+    if (path === "/oauth-clients" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = (body.value ?? {}) as { clientName?: unknown; redirectUris?: unknown; scope?: unknown };
+      const registered = await registerOAuthClient(store, input);
+      return registered.ok ? json({ client: registered.client }, 201) : json({ error: registered.message }, 400);
+    }
+    if (path === "/oauth-clients" && request.method === "GET") {
+      const client = await oauthClientOf(store, url.searchParams.get("clientId") ?? "");
+      return client === undefined ? json({ error: "no such client" }, 404) : json({ client });
+    }
+    if (path === "/oauth-codes" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = (body.value ?? {}) as {
+        clientId?: unknown;
+        userId?: unknown;
+        email?: unknown;
+        redirectUri?: unknown;
+        access?: unknown;
+        tokenScope?: unknown;
+        disputeIds?: unknown;
+        codeChallenge?: unknown;
+        nowMs?: unknown;
+      };
+      if (typeof input.clientId !== "string" || typeof input.userId !== "string" || typeof input.email !== "string" || typeof input.redirectUri !== "string" || typeof input.codeChallenge !== "string") {
+        return json({ error: "the authorization request is incomplete" }, 400);
+      }
+      const client = await oauthClientOf(store, input.clientId);
+      if (client === undefined) return json({ error: "no such client" }, 404);
+      const issued = await issueAuthorizationCode(store, {
+        client,
+        user: { id: input.userId, email: input.email },
+        redirectUri: input.redirectUri,
+        access: input.access === "read-write" ? "read-write" : "read-only",
+        tokenScope: input.tokenScope === "chosen" ? "chosen" : "all",
+        disputeIds: Array.isArray(input.disputeIds) ? input.disputeIds.filter((id): id is string => typeof id === "string") : [],
+        codeChallenge: input.codeChallenge,
+        nowMs: typeof input.nowMs === "number" && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now(),
+      });
+      return issued.ok ? json({ code: issued.code, record: issued.record }, 201) : json({ error: issued.message }, 400);
+    }
+    if (path === "/oauth-codes/consume" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = (body.value ?? {}) as { code?: unknown; clientId?: unknown; redirectUri?: unknown; codeVerifier?: unknown; nowMs?: unknown };
+      const consumed = await this.serializedIdem(() =>
+        consumeAuthorizationCode(store, {
+          code: typeof input.code === "string" ? input.code : "",
+          clientId: typeof input.clientId === "string" ? input.clientId : "",
+          redirectUri: typeof input.redirectUri === "string" ? input.redirectUri : "",
+          codeVerifier: typeof input.codeVerifier === "string" ? input.codeVerifier : "",
+          nowMs: typeof input.nowMs === "number" && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now(),
+        }),
+      );
+      return consumed.ok ? json({ record: consumed.record }) : json({ error: consumed.message }, 400);
     }
     if (path === "/account" && request.method === "GET") {
       const user = await accountUser(store, url.searchParams.get("email") ?? "");
@@ -1842,6 +1921,20 @@ export class DisputeObject extends DurableObject<AppEnv> {
         return json({ error: `you can only pay your own share as the ${senderParty.toLowerCase()} of this dispute; nothing was charged` }, 403);
       }
       const state = await this.stateNow();
+      if (state.fee !== QUOTED && shareFor(state, senderParty) === 0 && canPay(state, senderParty, "PersonSession")) {
+        const applied = await this.applyPayEvent(senderParty);
+        if (!applied.ok) {
+          return json(
+            { accepted: false, error: "Your share of the fee is $0 under the clause allocation, so there is no payment to take, and recording the $0 share was refused. Nothing was charged.", state: this.partyStateView(applied.state) },
+            409,
+          );
+        }
+        return json({
+          accepted: true,
+          payment: { intentId: "zero-share", disputeId, party: senderParty, amountCents: 0, currency: PAYMENT_CURRENCY, status: "succeeded", redirectUrl: "" },
+          state: this.partyStateView(applied.state),
+        });
+      }
       const verdict = await createCheckoutFor(store, disputeId, state, senderParty);
       if (!verdict.ok) return json({ accepted: false, error: verdict.message, state: this.partyStateView(state) }, verdict.status);
       return json({ accepted: true, payment: verdict.checkout, state: this.partyStateView(state) });
@@ -3640,7 +3733,207 @@ async function withIdempotencyOnce(
   return new Response(text, { status: answer.status, headers: { ...headers, ...rate } });
 }
 
+const oauthError = (error: string, description: string, status: number): Response =>
+  new Response(JSON.stringify({ error, error_description: description }), { status, headers: { ...headers, "content-type": "application/json" } });
+
+const oauthClientFor = async (env: AppEnv, clientId: string): Promise<OAuthClientRecord | undefined> => {
+  const lookup = new URL("http://registry/oauth-clients");
+  lookup.searchParams.set("clientId", clientId);
+  const answer = await registryCall(env, lookup.pathname + lookup.search);
+  if (!answer.ok) return undefined;
+  return ((await answer.json()) as { client?: OAuthClientRecord }).client;
+};
+
+async function handleMcp(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  const auth = await authOfRequest(request, env);
+  const challenge = `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource", scope="${MCP_SCOPES.join(" ")}"`;
+  if (auth === undefined) {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "A valid bearer token is required. Sign in with OAuth (see /.well-known/oauth-protected-resource) or use the demo token; nothing was revealed or changed." } }), {
+      status: 401,
+      headers: { ...headers, "content-type": "application/json", "www-authenticate": challenge },
+    });
+  }
+  const presented = (request.headers.get("authorization") ?? "").slice("Bearer ".length).trim();
+  const callApi = async (call: McpApiCall): Promise<{ status: number; body: unknown }> => {
+    const target = new URL(call.path, url.origin);
+    const answer = await partyApi(
+      new Request(target, {
+        method: call.method,
+        headers: {
+          authorization: `Bearer ${presented}`,
+          ...((request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")) ? { "cf-connecting-ip": request.headers.get("cf-connecting-ip") ?? (request.headers.get("x-forwarded-for") ?? "").split(",")[0]?.trim() ?? "" } : {}),
+          ...(call.method === "POST" ? { "content-type": "application/json", "idempotency-key": call.idempotencyKey ?? crypto.randomUUID() } : {}),
+        },
+        body: call.method === "POST" ? JSON.stringify(call.body ?? {}) : undefined,
+      }),
+      env,
+      target,
+    );
+    const body: unknown = await answer.json().catch(() => ({ error: { code: "api_unreadable", message: "The API answer was not JSON." } }));
+    return { status: answer.status, body };
+  };
+  const server = createMcpServer(callApi);
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  try {
+    return await transport.handleRequest(request, {
+      authInfo: {
+        token: presented,
+        clientId: auth.tokenId,
+        scopes: auth.access === "read-write" ? [...MCP_SCOPES] : [MCP_SCOPES[0]],
+      },
+    });
+  } finally {
+    await server.close().catch(() => undefined);
+  }
+}
+
+async function handleOAuth(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  const origin = url.origin;
+  if (url.pathname === "/oauth/register") {
+    if (request.method !== "POST") return oauthError("method_not_allowed", "Registration is a POST.", 405);
+    const registerIp = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+    const registerRateAnswer = await registryCall(env, "/apirate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tokenId: `oauth-register:${registerIp}`, nowMs: Date.now() }) });
+    const registerRate = (await registerRateAnswer.json().catch(() => ({ ok: true }))) as { ok?: boolean };
+    if (registerRate.ok === false) return oauthError("rate_limited", "Too many assistant registrations from here for now. Nothing was registered.", 429);
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_BYTES) return oauthError("invalid_client_metadata", "The registration body is too large.", 413);
+    let input: { client_name?: unknown; clientName?: unknown; redirect_uris?: unknown; redirectUris?: unknown; scope?: unknown } = {};
+    try {
+      input = JSON.parse(raw) as typeof input;
+    } catch {
+      return oauthError("invalid_client_metadata", "The registration body is not JSON.", 400);
+    }
+    const answer = await registryCall(env, "/oauth-clients", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientName: input.clientName ?? input.client_name, redirectUris: input.redirectUris ?? input.redirect_uris, scope: input.scope }),
+    });
+    const body = (await answer.json()) as { client?: OAuthClientRecord; error?: string };
+    if (!answer.ok || body.client === undefined) return oauthError("invalid_client_metadata", body.error ?? "The client could not be registered.", answer.status === 200 ? 400 : answer.status);
+    return json(
+      {
+        client_id: body.client.clientId,
+        client_name: body.client.clientName,
+        redirect_uris: body.client.redirectUris,
+        grant_types: ["authorization_code"],
+        response_types: ["code"],
+        scope: body.client.scope,
+        token_endpoint_auth_method: "none",
+      },
+      201,
+    );
+  }
+  if (url.pathname === "/oauth/authorize") {
+    if (request.method !== "GET") return oauthError("method_not_allowed", "Authorization is a GET.", 405);
+    const params = url.searchParams;
+    const clientId = params.get("client_id") ?? "";
+    const redirectUri = params.get("redirect_uri") ?? "";
+    const codeChallenge = params.get("code_challenge") ?? "";
+    if (params.get("response_type") !== "code" || clientId === "" || redirectUri === "" || !isValidCodeChallenge(codeChallenge) || params.get("code_challenge_method") !== "S256") {
+      return oauthError("invalid_request", "An authorization request needs response_type=code, a client_id, a redirect_uri and a PKCE S256 code_challenge.", 400);
+    }
+    const client = await oauthClientFor(env, clientId);
+    if (client === undefined || !client.redirectUris.includes(redirectUri)) {
+      return oauthError("invalid_request", "This client or redirect URI is not registered. Register the assistant first; nothing was approved.", 400);
+    }
+    const scopes = parseRequestedScopes(params.get("scope"));
+    if (!scopes.ok) return oauthError("invalid_scope", scopes.message, 400);
+    return new Response(null, { status: 302, headers: { location: `/#mcp-authorize?${url.search.slice(1)}` } });
+  }
+  if (url.pathname === "/oauth/token") {
+    if (request.method !== "POST") return oauthError("method_not_allowed", "The token endpoint is a POST.", 405);
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_BYTES) return oauthError("invalid_request", "The token request is too large.", 413);
+    let form: URLSearchParams;
+    const contentType = request.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      try {
+        form = new URLSearchParams(JSON.parse(raw) as Record<string, string>);
+      } catch {
+        return oauthError("invalid_request", "The token request is not JSON.", 400);
+      }
+    } else {
+      form = new URLSearchParams(raw);
+    }
+    if (form.get("grant_type") !== "authorization_code") return oauthError("unsupported_grant_type", "Only the authorization_code grant is offered; a token is revoked in the web app like any other.", 400);
+    const clientId = form.get("client_id") ?? "";
+    const consumed = await registryCall(env, "/oauth-codes/consume", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: form.get("code") ?? "", clientId, redirectUri: form.get("redirect_uri") ?? "", codeVerifier: form.get("code_verifier") ?? "", nowMs: Date.now() }),
+    });
+    const consumedBody = (await consumed.json()) as { record?: { userId: string; email: string; access: "read-only" | "read-write"; scope: "all" | "chosen"; disputeIds: readonly string[]; grantedScope: string }; error?: string };
+    if (!consumed.ok || consumedBody.record === undefined) return oauthError("invalid_grant", consumedBody.error ?? "The authorization code could not be used. No token was issued.", 400);
+    const record = consumedBody.record;
+    const client = await oauthClientFor(env, clientId);
+    const created = await registryCall(env, "/apitokens", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        userId: record.userId,
+        email: record.email,
+        tokenInput: { name: `MCP assistant (${(client?.clientName ?? clientId).slice(0, 84)})`, access: record.access, scope: record.scope, disputeIds: record.disputeIds },
+      }),
+    });
+    const createdBody = (await created.json()) as { token?: string; error?: string };
+    if (!created.ok || createdBody.token === undefined) return oauthError("server_error", createdBody.error ?? "The token could not be created.", 500);
+    return json({ access_token: createdBody.token, token_type: "Bearer", scope: record.grantedScope || grantedScopeOf(record.access) });
+  }
+  return oauthError("not_found", "No such OAuth endpoint.", 404);
+}
+
+const clientIpOf = (request: Request): string =>
+  request.headers.get("cf-connecting-ip")?.trim() || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+
+const clauseRateTokenIdOf = async (request: Request): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(clientIpOf(request)));
+  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `clause-api:${hex.slice(0, 32)}`;
+};
+
+async function handleClause(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  const rateAnswer = await registryCall(env, "/apirate", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tokenId: await clauseRateTokenIdOf(request), nowMs: Date.now() }),
+  });
+  const rateVerdict = (await rateAnswer.json()) as { ok: boolean; limit: number; remaining: number; resetAtMs: number };
+  const rate = rateHeadersOf(rateVerdict);
+  if (request.method !== "GET") {
+    return apiError("method_not_allowed", "The clause endpoint is a read-only GET. Nothing was returned.", 405, undefined, rate);
+  }
+  if (!rateVerdict.ok) {
+    return apiError("rate_limited", "This address is rate-limited for the clause endpoint for now; the rate-limit headers say when it resets. Nothing was returned.", 429, undefined, rate);
+  }
+  const parsed = parseClauseOptions(Object.fromEntries(url.searchParams));
+  if (!parsed.ok) {
+    return apiError("invalid_clause_options", parsed.message, 400, "A clause sets the mode, the cost penalty, the fee allocation, the model and review", rate);
+  }
+  const rulesAnswer = await registryCall(env, "/rules");
+  const rulesBody = (await rulesAnswer.json().catch(() => ({}))) as {
+    version?: number;
+    versions?: readonly { readonly number: number; readonly textHash: number; readonly text?: string }[];
+  };
+  const version = rulesBody.version;
+  const entry = version === undefined ? undefined : rulesBody.versions?.find((item) => item.number === version);
+  if (!rulesAnswer.ok || version === undefined || entry === undefined) {
+    return apiError("rules_unavailable", "The published Platform Rules in force could not be read, so no clause referring to them is returned.", 502, "A published Rules version never changes, and earlier versions stay readable", rate);
+  }
+  if (typeof entry.text === "string" && rulesTextHash(entry.text) !== entry.textHash) {
+    return apiError("rules_integrity", "The Rules text served for the published version does not match its published hash, so no clause referring to that version is returned.", 502, "A published Rules version never changes, and earlier versions stay readable", rate);
+  }
+  const body = clauseApiBody(parsed, { rulesVersion: version, rulesTextHash: entry.textHash, rulesUrl: `${url.origin}/api/rules?version=${version}` });
+  const etag = clauseCacheTag(body);
+  const cacheHeaders = { ...rate, "cache-control": "public, max-age=300", etag };
+  if (request.headers.get("if-none-match")?.trim() === etag) {
+    return new Response(null, { status: 304, headers: { ...headers, ...cacheHeaders } });
+  }
+  return new Response(JSON.stringify(body), { status: 200, headers: { ...headers, ...cacheHeaders } });
+}
+
 async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  if (url.pathname === "/v1/clause") return handleClause(request, env, url);
   if (url.pathname === "/v1/openapi.json" && request.method === "GET") return json(partyApiOpenApi());
   if (url.pathname === "/v1/demo-token" && request.method === "GET") {
     const named = demoTokenFor(url.searchParams.get("user") ?? url.searchParams.get("demoUser") ?? url.searchParams.get("demoId") ?? "");
@@ -4117,6 +4410,26 @@ export default {
       return json({ id: id.toString(), state }, 201);
     }
     const localOnly = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+    if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      return json({ resource: `${url.origin}/mcp`, authorization_servers: [url.origin], scopes_supported: [...MCP_SCOPES], bearer_methods_supported: ["header"] });
+    }
+    if (url.pathname === "/.well-known/oauth-authorization-server") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      return json({
+        issuer: url.origin,
+        authorization_endpoint: `${url.origin}/oauth/authorize`,
+        token_endpoint: `${url.origin}/oauth/token`,
+        registration_endpoint: `${url.origin}/oauth/register`,
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code"],
+        code_challenge_methods_supported: ["S256"],
+        scopes_supported: [...MCP_SCOPES],
+        token_endpoint_auth_methods_supported: ["none"],
+      });
+    }
+    if (url.pathname === "/mcp") return handleMcp(request, env, url);
+    if (url.pathname.startsWith("/oauth/")) return handleOAuth(request, env, url);
     if (url.pathname.startsWith("/v1/")) return partyApi(request, env, url);
     if (
       url.pathname === "/api/auth/signup" ||
@@ -4212,6 +4525,89 @@ export default {
       try { input = JSON.parse(raw); } catch { return json({ error: "not JSON" }, 400); }
       const answer = await registryCall(env, "/apitokens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ userId: user.id, email: user.email, tokenInput: input }) });
       return answer;
+    }
+    if (url.pathname === "/api/mcp/approve") {
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user === undefined) return json({ error: "sign in required" }, 401);
+      if (!user.emailVerified) return json({ error: "Verify your email before approving an assistant. Nothing was approved." }, 403);
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      let input: Record<string, unknown>;
+      try {
+        input = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return json({ error: "not JSON" }, 400);
+      }
+      const clientId = typeof input.clientId === "string" ? input.clientId : "";
+      const redirectUri = typeof input.redirectUri === "string" ? input.redirectUri : "";
+      const codeChallenge = typeof input.codeChallenge === "string" ? input.codeChallenge : "";
+      const client = await oauthClientFor(env, clientId);
+      if (client === undefined) return json({ error: "This assistant is not registered. Nothing was approved." }, 400);
+      const access = input.access === "read-write" ? "read-write" : input.access === "read-only" ? "read-only" : "";
+      const tokenScope = input.tokenScope === "chosen" ? "chosen" : input.tokenScope === "all" ? "all" : "";
+      const disputeIds = Array.isArray(input.disputeIds) ? input.disputeIds.filter((id): id is string => typeof id === "string") : [];
+      if (access === "" || tokenScope === "" || (tokenScope === "chosen" && (disputeIds.length === 0 || disputeIds.length > 100 || !disputeIds.every((id) => DISPUTE_ID.test(id)))) || input.codeChallengeMethod !== "S256") {
+        return json({ error: "Choose read-only or read-write, all your disputes or chosen dispute ids, and send the assistant's PKCE challenge. Nothing was approved." }, 400);
+      }
+      const requestedScopes = parseRequestedScopes(typeof input.scope === "string" ? input.scope : null);
+      if (!requestedScopes.ok || (access === "read-write" && !requestedScopes.scopes.includes(MCP_SCOPE_WRITE))) {
+        return json({ error: "The assistant did not ask for read-write access in this request, so approve read-only or nothing. Nothing was approved." }, 400);
+      }
+      if (tokenScope === "chosen") {
+        for (const chosenId of disputeIds) {
+          const filed = await registryLookup(env, chosenId);
+          let theirs = filed !== undefined && (filed.claimantUserId === user.id || (filed.respondentEmail !== undefined && filed.respondentEmail.toLowerCase() === user.email.toLowerCase()));
+          if (!theirs) {
+            const pendingLookup = new URL("http://registry/api-pending");
+            pendingLookup.searchParams.set("id", chosenId);
+            const pendingAnswer = await registryCall(env, pendingLookup.pathname + pendingLookup.search);
+            const pending = pendingAnswer.ok ? ((await pendingAnswer.json()) as { pending?: { userId?: string } }).pending : undefined;
+            theirs = pending !== undefined && pending.userId === user.id;
+          }
+          if (!theirs) return json({ error: "One of the chosen disputes is not yours, so the assistant could not act on it. Choose only your disputes. Nothing was approved." }, 400);
+        }
+      }
+      const issued = await registryCall(env, "/oauth-codes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ clientId, userId: user.id, email: user.email, redirectUri, access, tokenScope, disputeIds, codeChallenge, nowMs: Date.now() }),
+      });
+      const issuedBody = (await issued.json()) as { code?: string; error?: string };
+      if (!issued.ok || issuedBody.code === undefined) return json({ error: issuedBody.error ?? "The assistant could not be approved." }, issued.status === 200 ? 400 : issued.status);
+      const separator = redirectUri.includes("?") ? "&" : "?";
+      const state = typeof input.state === "string" ? input.state : "";
+      return json({ redirectUrl: `${redirectUri}${separator}code=${encodeURIComponent(issuedBody.code)}${state === "" ? "" : `&state=${encodeURIComponent(state)}`}` });
+    }
+    if (url.pathname === "/api/mcp/deny") {
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user === undefined) return json({ error: "sign in required" }, 401);
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      let input: Record<string, unknown>;
+      try {
+        input = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return json({ error: "not JSON" }, 400);
+      }
+      const clientId = typeof input.clientId === "string" ? input.clientId : "";
+      const redirectUri = typeof input.redirectUri === "string" ? input.redirectUri : "";
+      const client = await oauthClientFor(env, clientId);
+      if (client === undefined || !client.redirectUris.includes(redirectUri)) {
+        return json({ error: "This assistant or redirect URI is not registered, so there is nowhere safe to send the denial. Nothing was approved or sent." }, 400);
+      }
+      const separator = redirectUri.includes("?") ? "&" : "?";
+      const state = typeof input.state === "string" ? input.state : "";
+      return json({ redirectUrl: `${redirectUri}${separator}error=access_denied${state === "" ? "" : `&state=${encodeURIComponent(state)}`}` });
+    }
+    if (url.pathname === "/api/mcp/client-info") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user === undefined) return json({ error: "sign in required" }, 401);
+      const client = await oauthClientFor(env, url.searchParams.get("clientId") ?? "");
+      if (client === undefined) return json({ error: "no such client" }, 404);
+      return json({ clientName: client.clientName, redirectUris: client.redirectUris, scope: client.scope });
     }
     const tokenRevokeMatch = /^\/api\/tokens\/([^/]+)\/revoke$/.exec(url.pathname);
     if (tokenRevokeMatch) {
@@ -4666,6 +5062,7 @@ export default {
         rulesVersion: preState.rulesVersion,
         servedDay: preState.today,
         respondentShare: preState.fee === QUOTED ? undefined : shareFor(preState, "Respondent"),
+        clauseSettings: `${preState.terms.mode === "ModeD" ? "Mode D" : "Mode B"}, ${preState.terms.costPenalty ? "cost penalty on" : "no cost penalty"}, fee allocation ${preState.terms.claimantPercent}% claimant / ${100 - preState.terms.claimantPercent}% respondent, model ${preState.terms.model.tag === "Pick" ? preState.terms.model.provider : "the default model (none named)"}, human review ${preState.terms.review === "ReviewAlways" ? "always required" : preState.terms.review === "ReviewOff" ? "off under the clause" : "as the Platform Rules require"}`,
         servedAtMs: Date.now(),
       });
       await registryRecordNotice(env, entry);
@@ -4732,7 +5129,7 @@ export default {
       } else {
         event = { type: "goAheadWithout" };
         refused =
-          "the rules do not allow going ahead without the respondent now: the joining deadline must have passed on proof of service under a clause, with the claimant's share paid. Nothing was recorded.";
+          "the rules do not allow going ahead without the respondent now: the joining deadline must have passed on proof of service under a clause, with the claimant's share paid and a positive amount actually paid by a party. Nothing was recorded.";
       }
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/events`, {

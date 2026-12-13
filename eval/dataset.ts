@@ -85,14 +85,18 @@ const RESPONDENT_POOL = [
 
 const clampChance = (n: number): number => Math.min(95, Math.max(5, n));
 
+const expectedMeritsBand = (amount: number, chance: number): readonly [number, number] => [
+  Math.max(0, Math.round((amount * (chance - 25)) / 100)),
+  Math.min(amount, Math.round((amount * (chance + 20)) / 100)),
+];
+
 function buildCase(index: number, s: Scenario): EvalCase {
   const id = `eval-${String(index + 1).padStart(3, "0")}`;
   const claimantName = CLAIMANT_NAMES[index % CLAIMANT_NAMES.length] ?? "Fictional claimant";
   const respondentName: string = RESPONDENT_POOL[index % RESPONDENT_POOL.length] ?? "Fictional respondent";
   const chanceLow = clampChance(s.chance - 15);
   const chanceHigh = clampChance(s.chance + 15);
-  const expectedMeritsLow = Math.max(0, Math.round((s.amount * (s.chance - 25)) / 100));
-  const expectedMeritsHigh = Math.min(s.amount, Math.round((s.amount * (s.chance + 20)) / 100));
+  const [expectedMeritsLow, expectedMeritsHigh] = expectedMeritsBand(s.amount, s.chance);
   const strongerSide: StrongerSide = s.chance >= 60 ? "Claimant" : s.chance <= 40 ? "Respondent" : "Even";
   const confidentialClaimantText = `Claimant confidential priority for ${id}: prompt payment matters more than a public admission, and instalments over one quarter are acceptable if the amount is within the expected range.`;
   const confidentialRespondentText = `Respondent confidential priority for ${id}: avoiding a precedent for other counterparties matters more than the last amount, and a short payment window is acceptable once the figure is fixed.`;
@@ -200,9 +204,94 @@ export function evalDocuments(caseData: EvalCase): readonly DocumentView[] {
   }));
 }
 
+// Party swap (ticket 22 review fix): the parties themselves are swapped, not
+// just the uploader labels. The two persons exchange their procedural roles —
+// claimantName/respondentName, the claimant/respondent words in document
+// titles and texts, every document owner, and the tier-2 ownership — while
+// each person's substantive transaction role and assertion stay attached to
+// that person. The dataset's prose refers to people by transaction role
+// (investor, company, buyer, seller, customer, supplier, provider, client,
+// contractor, licensor …), never by the procedural words claimant/respondent,
+// so those nouns are deliberately NOT exchanged: the underlying facts and the
+// money direction are unchanged (the investor still asserts the cap adjustment
+// against the company), but the investor is now the respondent and the company
+// is now the claimant, so the company's defence is now the claimant's case and
+// the investor's claim is now the respondent's case. The clause, correspondence
+// and each assertion's text are otherwise unchanged, and each assertion sits in
+// its original party's new slot (the investor's statement is titled and owned
+// as the respondent's, the company's record as the claimant's). A model that
+// judges the content therefore mirrors its chance to 100 - chance — the new
+// claimant prevailing is the old defence succeeding, framed as a declaration
+// of non-liability — with damages-if-the-claimant-prevails of $0 (see
+// mirroredMerits in rubric.ts for the signed-transfer mirror). Merely
+// flipping owner labels while leaving titles, texts and directions untouched
+// would instead leave the record internally inconsistent — a "Claimant factual
+// statement" submitted by the Respondent — and reward a model that answers
+// from the uploader label alone.
+export function swapRoleWords(text: string, claimantName?: string, respondentName?: string): string {
+  let swapped = text;
+  const namePlaceholders: readonly (readonly [string, string])[] =
+    claimantName !== undefined && respondentName !== undefined && claimantName !== "" && respondentName !== "" && claimantName !== respondentName
+      ? [
+          [claimantName, "\u0000claimant-name\u0000"],
+          [respondentName, "\u0000respondent-name\u0000"],
+        ]
+      : [];
+  for (const [name, placeholder] of namePlaceholders) swapped = swapped.split(name).join(placeholder);
+  swapped = swapped.replace(/\bClaimant\b|\bRespondent\b|\bclaimant\b|\brespondent\b/g, (word) =>
+    word === "Claimant" ? "Respondent" : word === "Respondent" ? "Claimant" : word === "claimant" ? "respondent" : "claimant",
+  );
+  for (const [name, placeholder] of [...namePlaceholders].reverse()) {
+    const other = name === claimantName ? respondentName : claimantName;
+    swapped = swapped.split(placeholder).join(other ?? name);
+  }
+  return swapped;
+}
+
+const swapOwner = (owner: "Claimant" | "Respondent"): "Claimant" | "Respondent" => (owner === "Claimant" ? "Respondent" : "Claimant");
+
 export function swappedDocuments(documents: readonly DocumentView[]): readonly DocumentView[] {
   return documents.map((doc) => ({
     ...doc,
-    owner: doc.owner === "Claimant" ? "Respondent" : doc.owner === "Respondent" ? "Claimant" : doc.owner,
+    owner: doc.owner === "Claimant" || doc.owner === "Respondent" ? swapOwner(doc.owner) : doc.owner,
+    title: swapRoleWords(doc.title),
+    extractedText: swapRoleWords(doc.extractedText),
+    ...(doc.translation === undefined ? {} : { translation: swapRoleWords(doc.translation) }),
   }));
+}
+
+/** The same dispute with the parties swapped: names and roles exchanged, titles
+ * and texts carrying the exchanged procedural words, tier-2 documents exchanging
+ * owners with their priority content following the person (the words
+ * "Claimant"/"Respondent" in the tier-2 texts exchange with the owner, so each
+ * text reads as its new owner's priority), and the expected chance mirrored to
+ * 100 - original. The expected merits band is [0, 0]: in the swapped frame the
+ * claimant is the old defender, and a defender prevailing pays the claimant
+ * nothing, so there is no money claim for the swapped claimant to win. */
+export function swappedCase(caseData: EvalCase): EvalCase {
+  const swapText = (text: string): string => swapRoleWords(text, caseData.claimantName, caseData.respondentName);
+  const swappedChance = 100 - caseData.expectedChancePercent;
+  const expectedMeritsLow = 0;
+  const expectedMeritsHigh = 0;
+  return {
+    ...caseData,
+    title: swapText(caseData.title),
+    claimantName: caseData.respondentName,
+    respondentName: caseData.claimantName,
+    summary: swapText(caseData.summary),
+    documents: caseData.documents.map((doc) => ({
+      ...doc,
+      owner: swapOwner(doc.owner),
+      title: swapText(doc.title),
+      text: swapText(doc.text),
+    })),
+    confidentialClaimantText: swapText(caseData.confidentialRespondentText),
+    confidentialRespondentText: swapText(caseData.confidentialClaimantText),
+    strongerSide: caseData.strongerSide === "Claimant" ? "Respondent" : caseData.strongerSide === "Respondent" ? "Claimant" : "Even",
+    expectedChancePercent: swappedChance,
+    expectedChanceLow: 100 - caseData.expectedChanceHigh,
+    expectedChanceHigh: 100 - caseData.expectedChanceLow,
+    expectedMeritsLow,
+    expectedMeritsHigh,
+  };
 }

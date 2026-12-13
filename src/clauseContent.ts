@@ -129,3 +129,15 @@ export const PLATFORM_RULES_VERSIONS: readonly PublishedRules[] = [
 export function rulesTextForVersion(version: number): string | undefined {
   return PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
 }
+
+/**
+ * The text served for one published version: the text stored at publish time wins as-is; where nothing was
+ * stored, the bundled text is served only where its hash is the version's published textHash. A bundled text
+ * whose hash differs — a legacy hash-only seed, or a later edit to this file — is never served beside that
+ * version's hash, so a published version can never change by editing this source.
+ */
+export function rulesTextToServe(stored: string | undefined, bundled: string | undefined, textHash: number): string | undefined {
+  if (stored !== undefined) return stored;
+  if (bundled !== undefined && rulesTextHash(bundled) === textHash) return bundled;
+  return undefined;
+}

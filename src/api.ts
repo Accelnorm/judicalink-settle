@@ -79,6 +79,40 @@ export async function createApiToken(input: { readonly name: string; readonly ac
   return outcome as { readonly token: string; readonly record: ApiTokenView };
 }
 
+/** Approves an MCP assistant (ticket 33): issues a single-use authorization code for the assistant's redirect URI, scoped exactly as the person chose; the code is exchanged at /oauth/token for that same scoped token as any other. */
+export async function approveMcpAssistant(input: {
+  readonly clientId: string;
+  readonly redirectUri: string;
+  readonly state?: string;
+  readonly codeChallenge: string;
+  readonly scope?: string;
+  readonly access: "read-only" | "read-write";
+  readonly tokenScope: "all" | "chosen";
+  readonly disputeIds?: readonly string[];
+}): Promise<string> {
+  const outcome = await call("/api/mcp/approve", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+  const redirectUrl = (outcome as { redirectUrl?: unknown }).redirectUrl;
+  if (typeof redirectUrl !== "string") throw new Error("The server answered without a redirect for the assistant. Nothing was approved.");
+  return redirectUrl;
+}
+
+/** Denies an MCP assistant (ticket 33): the server validates the client's registered redirect URI before answering, so the page never navigates to an unchecked address from its own URL. */
+export async function denyMcpAssistant(input: { readonly clientId: string; readonly redirectUri: string; readonly state?: string }): Promise<string> {
+  const outcome = await call("/api/mcp/deny", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+  const redirectUrl = (outcome as { redirectUrl?: unknown }).redirectUrl;
+  if (typeof redirectUrl !== "string") throw new Error("The server answered without a safe redirect for the denial. Nothing was sent.");
+  return redirectUrl;
+}
+
+/** The registered name and redirect URIs of an MCP assistant, shown on the approval screen signed in. */
+export async function loadMcpClientInfo(clientId: string): Promise<{ readonly clientName: string; readonly redirectUris: readonly string[] } | undefined> {
+  const response = await fetch(`/api/mcp/client-info?clientId=${encodeURIComponent(clientId)}`, { credentials: "same-origin" });
+  if (!response.ok) return undefined;
+  const body: unknown = await response.json();
+  if (!isRecord(body) || typeof body.clientName !== "string" || !Array.isArray(body.redirectUris)) return undefined;
+  return { clientName: body.clientName, redirectUris: body.redirectUris.filter((uri): uri is string => typeof uri === "string") };
+}
+
 /** Revokes one of the signed-in person's tokens. */
 export async function revokeApiToken(id: string): Promise<void> {
   await call(`/api/tokens/${id}/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
@@ -584,6 +618,7 @@ export interface PaymentCheckout {
   readonly currency: string;
   readonly status: string;
   readonly redirectUrl: string;
+  readonly state?: Dispute;
 }
 
 const checkoutOf = (body: unknown): PaymentCheckout => {
@@ -608,6 +643,7 @@ const checkoutOf = (body: unknown): PaymentCheckout => {
     currency: payment.currency,
     status: payment.status,
     redirectUrl: payment.redirectUrl,
+    state: isRecord(body) && body.state !== undefined ? stateOf(body) : undefined,
   };
 };
 
