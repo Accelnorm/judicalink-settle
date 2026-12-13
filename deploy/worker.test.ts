@@ -2213,7 +2213,12 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
   const sampledDelivered = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
   expect(sampledDelivered.body.run?.stage).toBe("done");
   expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: sampledVersion, reviewedByPerson: true });
-  expect((yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposalBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
+  const sampledBytes = (yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposalBytes;
+  expect(sampledBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
+  expect(sampledBytes).not.toContain("Cash tight.");
+  expect(sampledBytes).not.toContain("Terms flexible.");
+  expect(sampledDelivered.body.run?.dealTerms).not.toContain("Cash tight.");
+  expect(sampledDelivered.body.run?.dealTerms).not.toContain("Terms flexible.");
 
   const bothOff = yield* fileAndJoin("t10d", 60000);
   yield* submitShared(bothOff.id, bothOff.claimantCookie, bothOff.respondentCookie, "Cash tight.", "Terms flexible.");
