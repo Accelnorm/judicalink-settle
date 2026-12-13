@@ -31,23 +31,23 @@ type Holding = Documents | Archive
 type UnsealReason = JointRequest | TribunalOrder
 type SealState = NoSeal | Sealed | Unsealed({ reason: UnsealReason })
 type Chain = Ethereum | Solana
-type Anchor = { chain: Chain, party: Actor, tx: int, hash: int }
-type Entry = Deleted({ what: Holding, day: int }) | KeepAsked({ party: Actor }) | SealAnchored({ hash: int })
-  | Timestamped({ hash: int, first: int, second: int }) | ChainAnchored({ chain: Chain, party: Actor, tx: int })
+type Anchor = { chain: Chain, party: Actor, tx: str, hash: str }
+type Entry = Deleted({ what: Holding, day: int }) | KeepAsked({ party: Actor }) | SealAnchored({ hash: str })
+  | Timestamped({ hash: str, first: str, second: str }) | ChainAnchored({ chain: Chain, party: Actor, tx: str })
   | SealReleased({ reason: UnsealReason })
 type Effect = DeleteDocuments | DeleteRecords
 type Records = {
   demo: bool, started: bool, closed: bool, accepted: bool, costPenalty: bool,
   since: int, today: int,
   docsHeld: bool, recordsHeld: bool, keepAsks: Set[Actor],
-  seal: SealState, sealHash: int, tsaFirst: int, tsaSecond: int, anchors: List[Anchor], unsealAsks: Set[Actor],
+  seal: SealState, sealHash: str, tsaFirst: str, tsaSecond: str, anchors: List[Anchor], unsealAsks: Set[Actor],
   log: List[Entry]
 }
 type Outcome = { state: Records, out: List[Effect] }
 pure val initial: Records = {
   demo: false, started: false, closed: false, accepted: false, costPenalty: false,
   since: 0, today: 0, docsHeld: true, recordsHeld: true, keepAsks: Set(),
-  seal: NoSeal, sealHash: 0, tsaFirst: 0, tsaSecond: 0, anchors: List(), unsealAsks: Set(), log: List()
+  seal: NoSeal, sealHash: "", tsaFirst: "", tsaSecond: "", anchors: List(), unsealAsks: Set(), log: List()
 }
 pure val dayValues = Set(0, 1, 6, 7, 8, 89, 90, 91, 2554, 2555, 2556)
 pure def bothKeep(r: Records): bool = bothParties(r.keepAsks)
@@ -136,16 +136,25 @@ pure def stepEveryDeletionIsLogged(before: Records, after: Records, out: List[Ef
 ### A sealed record exists only when the clause opted in and the proposal was not accepted
 
 The platform seals with the two timestamp tokens it obtained for the hash
-(the rule below).
+(the rule below). The hash is the SHA-256 of the sealed record together
+with a random salt kept beside the seal, the two authorities are the
+names of the timestamping authorities from which tokens were obtained and
+verified against that hash before sealing, and `tokensVerified` records
+that both verifications passed at the boundary. A guessed proposal text
+cannot be confirmed against the public hash without the salt.
 
 ```quint
-pure def canSeal(r: Records, by: Actor, hash: int, tsa1: int, tsa2: int): bool =
-  by == Platform and r.closed and r.costPenalty and not(r.accepted) and r.seal == NoSeal and r.recordsHeld and tsa1 != tsa2
-pure def seal(r: Records, by: Actor, hash: int, tsa1: int, tsa2: int): Records =
+pure val hashValues = Set("aa11", "bb22")
+pure val tsa1Values = Set("DigiCert", "FreeTSA")
+pure val tsa2Values = Set("Sectigo", "FreeTSA")
+pure def canSeal(r: Records, by: Actor, hash: str, tsa1: str, tsa2: str, tokensVerified: bool): bool =
+  by == Platform and r.closed and r.costPenalty and not(r.accepted) and r.seal == NoSeal and r.recordsHeld and hash != "" and tsa1 != "" and tsa2 != "" and tsa1 != tsa2 and tokensVerified
+pure def seal(r: Records, by: Actor, hash: str, tsa1: str, tsa2: str, tokensVerified: bool): Records =
   { ...r, seal: Sealed, sealHash: hash, tsaFirst: tsa1, tsaSecond: tsa2,
     log: r.log.append(SealAnchored({ hash: hash })).append(Timestamped({ hash: hash, first: tsa1, second: tsa2 })) }
 pure def alwaysSealOnlyWithCostPenalty(r: Records): bool = r.seal != NoSeal implies (r.costPenalty and r.closed and not(r.accepted))
 pure def sometimesSealed(r: Records): bool = r.seal == Sealed
+pure val eval_witness_sometimesSealed = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true))
 ```
 
 ### Its hash is in the audit log
@@ -161,7 +170,12 @@ an RFC 3161 timestamp token for that hash from two independent
 timestamping authorities, so trusting the platform, or any one authority,
 is not needed to show the record existed unchanged at that time. Only the
 hash leaves the platform. The tokens are kept with the seal and verified
-again when it is released.
+again when it is released: imprint, echoed nonce, and the authority's
+CMS signature against the certificate the token carries, whose subject
+must name that authority. Chaining that certificate to the authority's
+public root is the owner's live trust-anchor setup (ticket 19, Blocked
+on owner); until it is pinned, a token's signature proves the token was
+signed by the key of the certificate it carries, naming that authority.
 
 ```quint
 pure def alwaysSealTimestampedTwice(r: Records): bool =
@@ -179,36 +193,57 @@ pays for it in its own wallet. The platform holds no wallet and pays no
 fees. The transaction carries the salted hash and nothing else: no
 platform name and no dispute id. The platform records the anchor only after
 its own read-only query shows the transaction finalized with exactly the
-seal's hash, and checks it again when the seal is released.
+seal's hash, and checks it again when the seal is released. The anchor is
+credited to the party only where that same query shows the transaction
+was sent by the wallet address bound to that party when the anchor was
+built (`signerVerified`): an address bound at a successful build stands
+for that party on that chain — correctable only until that party's
+first anchor on the chain is recorded, and never nameable by the other
+party — so a transaction is credited only to the party its sending
+wallet is bound to.
 
 ```quint
-pure def canRecordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: int, txHash: int, finalized: bool): bool =
-  by == Platform and isParty(party) and r.seal == Sealed and r.recordsHeld and finalized and txHash == r.sealHash
-pure def recordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: int, txHash: int, finalized: bool): Records =
+pure val txValues = Set("txaa11", "txbb22")
+pure val txHashValues = Set("aa11", "bb22")
+pure def canRecordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signerVerified: bool): bool =
+  by == Platform and isParty(party) and r.seal == Sealed and r.recordsHeld and finalized and tx != "" and txHash == r.sealHash and signerVerified
+pure def recordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signerVerified: bool): Records =
   { ...r, anchors: r.anchors.append({ chain: chain, party: party, tx: tx, hash: txHash }),
     log: r.log.append(ChainAnchored({ chain: chain, party: party, tx: tx })) }
 pure def alwaysAnchorsCarryTheSealHash(r: Records): bool =
   (r.seal == NoSeal implies r.anchors == List())
     and r.anchors.every(a => a.hash == r.sealHash and isParty(a.party))
 pure def sometimesAnchoredOnChain(r: Records): bool = r.anchors != List()
+pure val eval_witness_sometimesAnchoredOnChain = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true), ("recordAnchor", Platform, Claimant, Ethereum, "txaa11", "aa11", true, true))
 ```
 
 ### It is released only on a joint request or a tribunal's order after the merits
 
 Design doc §15, item 3, assumed in ticket 19. The operator records a
-tribunal's order only when the order says the merits are decided.
+tribunal's order only when the order says the merits are decided. Before
+either release the shell re-verifies both stored timestamp tokens against
+the seal hash and re-checks every recorded anchor by its own read-only
+query; `tokensVerified` and `anchorsVerified` record that both checks
+passed (the second holds vacuously where no anchor was recorded, and
+where a recorded anchor's chain could not be reached at the re-check or
+the transaction has aged out of the node's lookup window — it was
+verified finalized when recorded — so anchoring never blocks a release
+by being absent or unreachable; an anchor that is reached and found
+unfinalized, or carrying other data, does refuse the release until it
+stands right).
 
 ```quint
 pure def canAskToUnseal(r: Records, by: Actor): bool = isParty(by) and r.seal == Sealed
 pure def askToUnseal(r: Records, by: Actor): Records = { ...r, unsealAsks: r.unsealAsks.union(Set(by)) }
-pure def canUnsealJointly(r: Records, by: Actor): bool = by == Platform and r.seal == Sealed and bothParties(r.unsealAsks)
-pure def unsealJointly(r: Records, by: Actor): Records = { ...r, seal: Unsealed({ reason: JointRequest }), log: r.log.append(SealReleased({ reason: JointRequest })) }
-pure def canUnsealByOrder(r: Records, by: Actor, meritsDecided: bool): bool = by == Operator and r.seal == Sealed and meritsDecided
-pure def unsealByOrder(r: Records, by: Actor, meritsDecided: bool): Records =
+pure def canUnsealJointly(r: Records, by: Actor, tokensVerified: bool, anchorsVerified: bool): bool = by == Platform and r.seal == Sealed and bothParties(r.unsealAsks) and tokensVerified and anchorsVerified
+pure def unsealJointly(r: Records, by: Actor, tokensVerified: bool, anchorsVerified: bool): Records = { ...r, seal: Unsealed({ reason: JointRequest }), log: r.log.append(SealReleased({ reason: JointRequest })) }
+pure def canUnsealByOrder(r: Records, by: Actor, meritsDecided: bool, tokensVerified: bool, anchorsVerified: bool): bool = by == Operator and r.seal == Sealed and meritsDecided and tokensVerified and anchorsVerified
+pure def unsealByOrder(r: Records, by: Actor, meritsDecided: bool, tokensVerified: bool, anchorsVerified: bool): Records =
   { ...r, seal: Unsealed({ reason: TribunalOrder }), log: r.log.append(SealReleased({ reason: TribunalOrder })) }
 pure def alwaysJointReleaseHadBothAsks(r: Records): bool =
   r.seal == Unsealed({ reason: JointRequest }) implies bothParties(r.unsealAsks)
 pure def stepOnlyTheseReleaseTheSeal(before: Records, after: Records): bool =
   (before.seal == Sealed and after.seal != Sealed) implies (after.seal == Unsealed({ reason: JointRequest }) or after.seal == Unsealed({ reason: TribunalOrder }))
 pure def sometimesUnsealedByOrder(r: Records): bool = r.seal == Unsealed({ reason: TribunalOrder })
+pure val eval_witness_sometimesUnsealedByOrder = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true), ("unsealByOrder", Operator, true, true, true))
 ```

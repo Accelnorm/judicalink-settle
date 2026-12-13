@@ -1546,6 +1546,127 @@ export async function assignRosterAfterStrikes(id: string, neutral?: number): Pr
   return rosterActionOf(body);
 }
 
+/** The cost-penalty seal as a party sees it: the public salted hash, the two timestamping authorities, recorded anchors and release asks. Never the sealed proposal or its salt. */
+export interface SealedRecordView {
+  readonly exists: boolean;
+  readonly released: boolean;
+  readonly releaseReason: string | undefined;
+  readonly hashHex: string;
+  readonly tsaAuthorities: readonly string[];
+  readonly tokenGenTimesMs: readonly number[];
+  readonly devFakeTsa: boolean;
+  readonly anchors: readonly { readonly chain: string; readonly party: string; readonly tx: string; readonly hash: string }[];
+  readonly unsealAsks: readonly string[];
+  readonly proposalBytes: string | undefined;
+}
+
+const sealedViewOf = (value: unknown): SealedRecordView | undefined => {
+  if (!isRecord(value) || typeof value.exists !== "boolean" || typeof value.hashHex !== "string") return undefined;
+  const anchorsRaw = Array.isArray(value.anchors) ? value.anchors : [];
+  const anchors = anchorsRaw
+    .filter((item): item is Record<string, unknown> => isRecord(item))
+    .map((item) => ({
+      chain: typeof item.chain === "string" ? item.chain : "",
+      party: typeof item.party === "string" ? item.party : "",
+      tx: typeof item.tx === "string" ? item.tx : "",
+      hash: typeof item.hash === "string" ? item.hash : "",
+    }));
+  return {
+    exists: value.exists,
+    released: value.released === true,
+    releaseReason: typeof value.releaseReason === "string" ? value.releaseReason : undefined,
+    hashHex: value.hashHex,
+    tsaAuthorities: Array.isArray(value.tsaAuthorities) ? (value.tsaAuthorities.filter((item) => typeof item === "string") as string[]) : [],
+    tokenGenTimesMs: Array.isArray(value.tokenGenTimesMs)
+      ? (value.tokenGenTimesMs.filter((item) => typeof item === "number") as number[])
+      : [],
+    devFakeTsa: value.devFakeTsa === true,
+    anchors,
+    unsealAsks: Array.isArray(value.unsealAsks) ? (value.unsealAsks.filter((item) => typeof item === "string") as string[]) : [],
+    proposalBytes: typeof value.proposalBytes === "string" ? value.proposalBytes : undefined,
+  };
+};
+
+const sealedBodyOf = (body: unknown): SealedRecordView | undefined =>
+  isRecord(body) ? sealedViewOf(body.sealed) : undefined;
+
+/** This dispute's sealed-record view, as the signed-in party: the salted hash is public, the sealed proposal is not in it. */
+export async function loadSealedRecord(id: string): Promise<SealedRecordView> {
+  const view = sealedBodyOf(await call(`/api/disputes/${id}/sealed-record`));
+  if (view === undefined) throw new Error("The server answered something that is not a sealed record");
+  return view;
+}
+
+/** One built anchor transaction as the server built it for this party's own wallet to sign: the salted hash and nothing else. */
+export interface AnchorBuildView {
+  readonly tx: unknown;
+  readonly walletRoutes: readonly string[];
+  readonly suggestion: string;
+}
+
+/** Builds this party's anchor transaction on one chain, naming the wallet address it will be sent from (stored server-side for the signer check at record time): the platform builds it, the party signs and pays in its own wallet, and the platform pays nothing. */
+export async function buildChainAnchor(id: string, chain: "Ethereum" | "Solana", fromAddress?: string): Promise<AnchorBuildView> {
+  const body = await call(`/api/disputes/${id}/sealed-record/anchor-build`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(
+      fromAddress === undefined || fromAddress === ""
+        ? { chain }
+        : chain === "Ethereum"
+          ? { chain, ethereumFromAddress: fromAddress }
+          : { chain, solanaFromPubkey: fromAddress },
+    ),
+  });
+  if (!isRecord(body) || body.tx === undefined) throw new Error("The server answered something that is not a built anchor transaction");
+  return {
+    tx: body.tx,
+    walletRoutes: Array.isArray(body.walletRoutes) ? (body.walletRoutes.filter((item) => typeof item === "string") as string[]) : [],
+    suggestion: typeof body.suggestion === "string" ? body.suggestion : "",
+  };
+}
+
+/** The dev fake wallet's answer: a fake transaction id, the way the fake payment checkout confirms a test payment. No real transaction is signed or sent. */
+export async function fakeWalletAnchor(id: string, chain: "Ethereum" | "Solana", ethereumFromAddress?: string): Promise<string> {
+  const body = await call(`/api/disputes/${id}/sealed-record/fake-wallet`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(ethereumFromAddress === undefined ? { chain } : { chain, ethereumFromAddress }),
+  });
+  if (!isRecord(body) || typeof body.txId !== "string") throw new Error("The server answered something that is not a fake wallet transaction");
+  return body.txId;
+}
+
+/** Records one party's anchor transaction id, naming the wallet address it was built for: the server records it only once its own read-only query shows it finalized, carrying exactly the seal hash, and sent by that wallet. */
+export async function recordChainAnchor(id: string, chain: "Ethereum" | "Solana", txId: string, signer?: string): Promise<SealedRecordView> {
+  const view = sealedBodyOf(
+    await call(`/api/disputes/${id}/sealed-record/anchor-record`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(signer === undefined || signer === "" ? { chain, txId } : { chain, txId, signer }),
+    }),
+  );
+  if (view === undefined) throw new Error("The server answered something that is not a sealed record");
+  return view;
+}
+
+/** What an unseal ask answers: the seal view after the ask, and the released proposal bytes where both parties' asks released it. */
+export interface AskUnsealResult {
+  readonly sealed: SealedRecordView;
+  readonly releasedProposalBytes: string | undefined;
+}
+
+/** Asks, as the signed-in party, to release the sealed record: it is released only once both parties have asked (or a tribunal orders it after the merits). */
+export async function askToUnseal(id: string): Promise<AskUnsealResult> {
+  const body = await call(`/api/disputes/${id}/sealed-record/ask-unseal`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  const sealed = sealedBodyOf(body);
+  if (sealed === undefined) throw new Error("The server answered something that is not a sealed record");
+  return { sealed, releasedProposalBytes: isRecord(body) && typeof body.releasedProposalBytes === "string" ? body.releasedProposalBytes : undefined };
+}
+
 /** The demo run kept for this dispute, if one was started; a dispute with no run answers undefined. */
 export async function loadDemoRun(id: string): Promise<DemoRun | undefined> {
   const response = await fetch(`/api/disputes/${id}/demo-run`);

@@ -1,4 +1,4 @@
-// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/providers.md, "Story: Switch a provider on for customer data"
+// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
 // Document storage and text extraction at the outside-world boundary: each dispute's documents sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days, logging only what was deleted and the day.
 import {
   DEMO_DAYS,
@@ -6,6 +6,7 @@ import {
   initial as recordsInitial,
   step as recordsStep,
   type Entry as RecordsEntry,
+  type Event as RecordsEvent,
   type Records,
 } from "../gen/records.ts";
 import type { Actor, Tier } from "../gen/submissions.ts";
@@ -290,6 +291,7 @@ const REAL_CONTRACT_KEY = "realContract";
 const REAL_SUBMISSIONS_KEY = "realSubmissions";
 const INDEX_STORAGE_KEY = "documentIndex";
 const RECORDS_STORAGE_KEY = "records";
+const SEALED_RECORD_KEY = "sealedRecord";
 const documentKey = (id: number) => `document:${id}`;
 const privateLimitKey = (owner: Actor) => `privateLimit:${owner}`;
 
@@ -347,6 +349,45 @@ export class EncryptedDocumentStore {
 
   private async saveRecords(records: Records): Promise<void> {
     await this.adapter.put(RECORDS_STORAGE_KEY, JSON.stringify(records));
+  }
+
+  /** This dispute's records-machine state, as the seal boundary in src/sealed.ts reads and applies it. */
+  async recordsState(): Promise<Records> {
+    return this.records();
+  }
+
+  /**
+   * Applies one records-machine event as `by` where the generated guard allows it, saving the resulting state;
+   * where it does not, the state is returned unchanged and nothing is saved. This is the one path the seal
+   * steps (close, seal, recordAnchor, askToUnseal, unseal) take through the records machine.
+   */
+  async applyRecordsEvent(event: RecordsEvent, by: Actor): Promise<Records> {
+    const records = await this.records();
+    if (!recordsEnabled(records, event, by)) return records;
+    const next = recordsStep(records, event, by).state;
+    await this.saveRecords(next);
+    return next;
+  }
+
+  /** Stores the sealed-record payload encrypted under this dispute's key, beside the records machine, never in its audit log. */
+  async putSealedRecord(value: unknown): Promise<void> {
+    await this.adapter.put(SEALED_RECORD_KEY, await this.encryptJson(value));
+  }
+
+  /** The sealed-record payload stored beside the seal, decrypted for this dispute only; undefined where none stands. */
+  async sealedRecord<T>(): Promise<T | undefined> {
+    const raw = await this.adapter.get(SEALED_RECORD_KEY);
+    if (raw === undefined) return undefined;
+    try {
+      return await this.decryptJson<T>(raw);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Removes the sealed-record payload, for unwinding a seal attempt the records machine refused. */
+  async deleteSealedRecord(): Promise<void> {
+    await this.adapter.delete(SEALED_RECORD_KEY);
   }
 
   /** The content-free deletion log: what was deleted and the day, never any of the deleted content. */

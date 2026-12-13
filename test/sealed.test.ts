@@ -1,0 +1,592 @@
+// spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"; spec/records.md, "Its hash is in the audit log"; spec/records.md, "The seal is timestamped by two independent authorities"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"; spec/dispute.md, "Story: Rounds, deadlines and release"
+// The sealed record at the boundary (src/sealed.ts): a cost-penalty clause seals the rejected final
+// proposal behind a salted hash timestamped by two authorities, anchors it on-chain only through a
+// party's own wallet and only once finalized with exactly that hash, and releases it only on a joint
+// request or a tribunal's order after the merits, after re-verifying the tokens and every anchor.
+// Timestamp authorities, RPC readers and wallets are fakes at their network boundaries with recorded
+// responses; no live timestamp, RPC or wallet call is made and nothing but the hash is sent anywhere.
+import { describe, expect, it } from "vitest";
+import { defaultTerms } from "../gen/clause.ts";
+import {
+  acknowledge,
+  clock,
+  deliver,
+  draft,
+  file,
+  giveFailureNotice,
+  initial as disputeInitial,
+  join,
+  pay,
+  recordService,
+  sign,
+  startRun,
+  type Dispute,
+} from "../gen/dispute.ts";
+import { EncryptedDocumentStore, memoryAdapter, type StorageAdapter } from "../src/documents.ts";
+import { sampleFiling } from "../src/lifecycle.ts";
+import {
+  BrowserInjectedWallet,
+  FakeEthereumWallet,
+  FakeSolanaWallet,
+  HttpChainAnchorReader,
+  HttpTimestampAuthority,
+  LocalFakeChainAnchorReader,
+  LocalFakeTimestampAuthority,
+  RecordedChainAnchorReader,
+  SOLANA_MEMO_PROGRAM_ID,
+  WalletStandardSolanaWallet,
+  askToUnsealRecord,
+  base58Decode,
+  base58Encode,
+  buildAnchorTransaction,
+  buildEthereumAnchorTransaction,
+  buildSolanaMemoInstruction,
+  buildSolanaMemoTransaction,
+  buildTimestampTokenBytes,
+  mintSignedTimestampToken,
+  recordAnchorVerified,
+  saltedHashHex,
+  sealRejectedProposal,
+  sealedRecordView,
+  timestampRequestImprintHex,
+  timestampRequestNonceHex,
+  unsealByTribunalOrder,
+  unsealJointly,
+  verifySealForRelease,
+  verifyTimestampToken,
+  type ChainAnchorReader,
+  type SealedRecordPayload,
+  type WalletStandardWalletLike,
+} from "../src/sealed.ts";
+
+const PROPOSAL_BYTES = `{"version":1,"merits":5000,"dealTerms":"SECRET-PROPOSAL-TEXT pay in full"}`;
+const SALT = "00112233445566778899aabbccddeeff";
+const ETH_FROM = "0x1111111111111111111111111111111111111111";
+const GEN_TIME_MS = 1_700_000_000_000;
+
+const filingWith = (costPenalty: boolean) => ({ ...sampleFiling, terms: { ...defaultTerms, costPenalty } });
+
+const delivered = (costPenalty: boolean): Dispute => {
+  let state = file(disputeInitial, "Claimant", filingWith(costPenalty));
+  state = pay(state, "Claimant");
+  state = recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)");
+  state = acknowledge(state, "Respondent");
+  state = pay(state, "Respondent");
+  state = join(state, "Respondent");
+  state = startRun(state, "Platform");
+  state = draft(state, "Platform", 5, [1], 5);
+  return deliver(state, "Platform");
+};
+
+const releasedByNotice = (costPenalty: boolean): Dispute => giveFailureNotice(delivered(costPenalty), "Claimant");
+const releasedByDeadline = (costPenalty: boolean): Dispute => clock(delivered(costPenalty), "Platform", 31);
+
+const settled = (): Dispute => {
+  let state = sign(delivered(true), "Claimant", true);
+  state = sign(state, "Respondent", true);
+  return state;
+};
+
+const fakeAuthorities = (): readonly [LocalFakeTimestampAuthority, LocalFakeTimestampAuthority] => [
+  new LocalFakeTimestampAuthority("LocalFakeTSA1", () => GEN_TIME_MS),
+  new LocalFakeTimestampAuthority("LocalFakeTSA2", () => GEN_TIME_MS + 1000),
+];
+
+const newStore = (): { store: EncryptedDocumentStore; adapter: StorageAdapter } => {
+  const adapter = memoryAdapter();
+  return { store: new EncryptedDocumentStore(adapter), adapter };
+};
+
+describe("the sealed record of a rejected proposal", () => {
+  // spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"; spec/records.md, "Its hash is in the audit log"; spec/records.md, "The seal is timestamped by two independent authorities"
+  it("seals on rejection under a cost-penalty clause, anchoring the salted hash and both authorities in the audit log, and sends only the hash to the authorities", async () => {
+    const { store } = newStore();
+    const authorities = fakeAuthorities();
+    const outcome = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities, saltHex: SALT });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const expectedHash = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    expect(outcome.hashHex).toBe(expectedHash);
+    expect(outcome.state.seal).toEqual({ tag: "Sealed" });
+    expect(outcome.state.log).toContainEqual({ tag: "SealAnchored", hash: expectedHash });
+    expect(outcome.state.log).toContainEqual({ tag: "Timestamped", hash: expectedHash, first: "LocalFakeTSA1", second: "LocalFakeTSA2" });
+    expect(authorities[0].requests).toEqual([expectedHash]);
+    expect(authorities[1].requests).toEqual([expectedHash]);
+    const payload = await store.sealedRecord<SealedRecordPayload>();
+    expect(payload?.saltHex).toBe(SALT);
+    expect(payload?.tokens[0].authority).toBe("LocalFakeTSA1");
+    expect(payload?.tokens[1].authority).toBe("LocalFakeTSA2");
+    for (const token of payload?.tokens ?? []) expect(await verifyTimestampToken(token, expectedHash)).toBe(true);
+    const guessedHash = await saltedHashHex(PROPOSAL_BYTES, "ffffffffffffffffffffffffffffffff");
+    expect(guessedHash).not.toBe(expectedHash);
+    const unsalted = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    expect(unsalted).toBe(expectedHash);
+    const shaOnly = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(PROPOSAL_BYTES))), (b) => b.toString(16).padStart(2, "0")).join("");
+    expect(shaOnly).not.toBe(expectedHash);
+    const view = await sealedRecordView(store);
+    expect(view.exists).toBe(true);
+    expect(view.hashHex).toBe(expectedHash);
+    expect(view.tsaAuthorities).toEqual(["LocalFakeTSA1", "LocalFakeTSA2"]);
+    expect(JSON.stringify(view)).not.toContain("SECRET-PROPOSAL-TEXT");
+    expect(JSON.stringify(view)).not.toContain(SALT);
+    expect(JSON.stringify(view)).not.toContain(payload?.tokens[0].tokenBase64);
+  });
+
+  // spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"
+  it("seals when the deadline passes without acceptance", async () => {
+    const { store } = newStore();
+    const outcome = await sealRejectedProposal({
+      store,
+      dispute: releasedByDeadline(true),
+      proposalBytes: PROPOSAL_BYTES,
+      day: 31,
+      authorities: fakeAuthorities(),
+      saltHex: SALT,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.state.closed).toBe(true);
+    expect(outcome.state.accepted).toBe(false);
+    expect(outcome.state.costPenalty).toBe(true);
+  });
+
+  // spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"
+  it("creates no sealed record where the clause did not opt in, and asks no authority for a timestamp", async () => {
+    const { store } = newStore();
+    const authorities = fakeAuthorities();
+    const outcome = await sealRejectedProposal({ store, dispute: releasedByNotice(false), proposalBytes: PROPOSAL_BYTES, day: 31, authorities, saltHex: SALT });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.reason).toBe("no-cost-penalty");
+    expect(outcome.state.seal).toEqual({ tag: "NoSeal" });
+    expect(outcome.state.log.some((entry) => entry.tag === "SealAnchored")).toBe(false);
+    expect(authorities[0].requests).toEqual([]);
+    expect(authorities[1].requests).toEqual([]);
+    expect(await store.sealedRecord()).toBeUndefined();
+  });
+
+  // spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"
+  it("creates no sealed record where the proposal was accepted, and none while the dispute is still open", async () => {
+    const acceptedStore = newStore().store;
+    const authorities = fakeAuthorities();
+    const acceptedOutcome = await sealRejectedProposal({ store: acceptedStore, dispute: settled(), proposalBytes: PROPOSAL_BYTES, day: 31, authorities, saltHex: SALT });
+    expect(acceptedOutcome.ok).toBe(false);
+    if (!acceptedOutcome.ok) expect(acceptedOutcome.reason).toBe("accepted");
+    expect(authorities[0].requests).toEqual([]);
+
+    const openStore = newStore().store;
+    const openOutcome = await sealRejectedProposal({ store: openStore, dispute: delivered(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities, saltHex: SALT });
+    expect(openOutcome.ok).toBe(false);
+    if (!openOutcome.ok) expect(openOutcome.reason).toBe("not-closed");
+    expect(authorities[0].requests).toEqual([]);
+  });
+
+  // spec/records.md, "The seal is timestamped by two independent authorities"
+  it("needs two different authorities, and refuses to seal where an authority returns no granted token for the hash", async () => {
+    const { store } = newStore();
+    const sameA = new LocalFakeTimestampAuthority("SameTSA", () => GEN_TIME_MS);
+    const sameB = new LocalFakeTimestampAuthority("SameTSA", () => GEN_TIME_MS);
+    const sameOutcome = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: [sameA, sameB], saltHex: SALT });
+    expect(sameOutcome.ok).toBe(false);
+    if (!sameOutcome.ok) expect(sameOutcome.reason).toBe("same-authority");
+    expect(sameA.requests).toEqual([]);
+    expect(sameB.requests).toEqual([]);
+
+    const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    const wrongTokenBytes = buildTimestampTokenBytes(new Uint8Array(32).fill(7), GEN_TIME_MS, new TextEncoder().encode("recorded-signature"));
+    const wrongAuthority = new HttpTimestampAuthority("RecordedTSA", "https://tsa.example.test/tsa", async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => wrongTokenBytes.slice().buffer as ArrayBuffer,
+    }));
+    const goodAuthority = new LocalFakeTimestampAuthority("LocalFakeTSA2", () => GEN_TIME_MS);
+    const failedOutcome = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: [wrongAuthority, goodAuthority], saltHex: SALT });
+    expect(failedOutcome.ok).toBe(false);
+    if (!failedOutcome.ok) expect(failedOutcome.reason).toBe("timestamp-failed");
+    expect(hashHex).toMatch(/^[0-9a-f]{64}$/);
+    expect(await sealedRecordView(store)).toMatchObject({ exists: false });
+    expect(await store.sealedRecord()).toBeUndefined();
+  });
+
+  // spec/records.md, "The seal is timestamped by two independent authorities"
+  it("sends an RFC 3161 request carrying only the imprint hash, and reads recorded granted responses back to the same hash", async () => {
+    const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    const hashBytes = Uint8Array.from(Buffer.from(hashHex, "hex"));
+    const pair = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, false, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
+    const seen: { url: string; body: Uint8Array; contentType: string | undefined }[] = [];
+    const authority = new HttpTimestampAuthority("RecordedTSA", "https://tsa.example.test/tsa", async (url, init) => {
+      seen.push({ url, body: Uint8Array.from(init.body), contentType: init.headers["content-type"] });
+      const nonceHex = timestampRequestNonceHex(init.body) ?? "";
+      const minted = await mintSignedTimestampToken({
+        hashBytes,
+        genTimeMs: GEN_TIME_MS,
+        authorityName: "RecordedTSA",
+        privateKey: pair.privateKey,
+        publicSpki: spki,
+        nonceBytes: Uint8Array.from(Buffer.from(nonceHex, "hex")),
+      });
+      return { ok: true, status: 200, arrayBuffer: async () => minted.slice().buffer as ArrayBuffer };
+    });
+    const token = await authority.requestTimestamp(hashHex);
+    expect(token?.authority).toBe("RecordedTSA");
+    expect(token?.imprintHashHex).toBe(hashHex);
+    expect(token?.genTimeMs).toBe(GEN_TIME_MS);
+    expect(token !== undefined && (await verifyTimestampToken(token, hashHex))).toBe(true);
+    expect(token !== undefined && (await verifyTimestampToken(token, "0".repeat(64)))).toBe(false);
+    if (token !== undefined) {
+      const tamperedBytes = Buffer.from(token.tokenBase64, "base64");
+      tamperedBytes[tamperedBytes.length - 20] = (tamperedBytes[tamperedBytes.length - 20] ?? 0) ^ 0xff;
+      expect(await verifyTimestampToken({ ...token, tokenBase64: tamperedBytes.toString("base64") }, hashHex)).toBe(false);
+    }
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.contentType).toBe("application/timestamp-query");
+    expect(timestampRequestImprintHex(seen[0]?.body ?? new Uint8Array())).toBe(hashHex);
+    const requestText = new TextDecoder().decode(seen[0]?.body);
+    expect(requestText).not.toContain("SECRET-PROPOSAL-TEXT");
+    expect(requestText).not.toContain("dispute");
+    expect(requestText).not.toContain("Judicalink");
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("builds an Ethereum self-send and a Solana Memo carrying only the seal hash, and records each anchor only once its own query shows it finalized with that hash", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const hashHex = sealed.hashHex;
+
+    const ethBuild = await buildAnchorTransaction(store, { party: "Claimant", chain: "Ethereum", ethereumFromAddress: ETH_FROM });
+    expect(ethBuild.ok).toBe(true);
+    if (ethBuild.ok) {
+      expect(ethBuild.tx).toEqual({ chain: "Ethereum", from: ETH_FROM, to: ETH_FROM, value: "0x0", data: `0x${hashHex}` });
+      expect(JSON.stringify(ethBuild.tx)).not.toContain("Judicalink");
+      expect(JSON.stringify(ethBuild.tx)).not.toContain("SECRET-PROPOSAL-TEXT");
+      expect(ethBuild.walletRoutes).toContain("injected wallet");
+      expect(ethBuild.walletRoutes).toContain("WalletConnect");
+      expect(ethBuild.suggestion).toContain("fresh wallet");
+    }
+    const solBuild = await buildAnchorTransaction(store, { party: "Respondent", chain: "Solana" });
+    expect(solBuild.ok).toBe(true);
+    if (solBuild.ok) {
+      expect(solBuild.tx).toMatchObject({ chain: "Solana", programId: SOLANA_MEMO_PROGRAM_ID, dataText: hashHex });
+      expect(JSON.stringify(solBuild.tx)).not.toContain("Judicalink");
+      expect(solBuild.walletRoutes).toContain("wallet-standard wallet");
+      expect(solBuild.walletRoutes).toContain("Mobile Wallet Adapter");
+    }
+    expect(buildEthereumAnchorTransaction({ hashHex, fromAddress: "not-an-address" })).toBeUndefined();
+    expect(buildSolanaMemoInstruction("zz")).toBeUndefined();
+
+    const fakeReader = new LocalFakeChainAnchorReader();
+    const ethTx = buildEthereumAnchorTransaction({ hashHex, fromAddress: ETH_FROM });
+    const solIx = buildSolanaMemoInstruction(hashHex);
+    if (ethTx === undefined || solIx === undefined) throw new Error("anchor builds failed");
+    const ethTxId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    const solFrom = base58Encode(new Uint8Array(32).fill(5));
+    const solTxId = await new FakeSolanaWallet("wallet-standard", fakeReader, solFrom).send(solIx);
+    const ethRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, fakeReader);
+    expect(ethRecorded.ok).toBe(true);
+    const solRecorded = await recordAnchorVerified(store, { party: "Respondent", chain: "Solana", txId: solTxId, expectedSigner: solFrom }, fakeReader);
+    expect(solRecorded.ok).toBe(true);
+    const view = await sealedRecordView(store);
+    expect(view.anchors).toContainEqual({ chain: "Ethereum", party: "Claimant", tx: ethTxId, hash: hashHex });
+    expect(view.anchors).toContainEqual({ chain: "Solana", party: "Respondent", tx: solTxId, hash: hashHex });
+    expect(view.log).toContainEqual({ tag: "ChainAnchored", chain: "Ethereum", party: "Claimant", tx: ethTxId });
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("records no anchor from recorded RPC responses that are unfinalized or carry other data, by the platform's own read-only query", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const hashHex = sealed.hashHex;
+    const ethTxId = `0x${"ab".repeat(32)}`;
+    const solTxId = base58Encode(new Uint8Array(32).fill(9));
+
+    const rpcFor = (inputHex: string, txBlock: string, finalizedBlock: string) =>
+      new HttpChainAnchorReader(
+        "https://eth.example.test/rpc",
+        "https://sol.example.test/rpc",
+        async (url, init) => {
+          const body = JSON.parse(init.body) as { method?: string };
+          const result =
+            body.method === "eth_getTransactionByHash"
+              ? { from: ETH_FROM, input: inputHex, blockNumber: txBlock }
+              : body.method === "eth_getBlockByNumber"
+                ? { number: finalizedBlock }
+                : body.method === "getSignatureStatuses"
+                  ? { value: [{ confirmationStatus: "finalized" }] }
+                  : body.method === "getTransaction"
+                    ? {
+                        transaction: {
+                          message: {
+                            accountKeys: [base58Encode(new Uint8Array(32).fill(3)), SOLANA_MEMO_PROGRAM_ID],
+                            instructions: [{ programIdIndex: 1, accounts: [], data: base58Encode(new TextEncoder().encode(hashHex)) }],
+                          },
+                        },
+                      }
+                    : null;
+          void url;
+          return { ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };
+        },
+      );
+
+    const unfinalized = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, rpcFor(`0x${hashHex}`, "0x10", "0x05"));
+    expect(unfinalized.ok).toBe(false);
+    if (!unfinalized.ok) expect(unfinalized.reason).toBe("not-finalized");
+
+    const wrongData = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, rpcFor(`0x${"00".repeat(32)}`, "0x10", "0x12"));
+    expect(wrongData.ok).toBe(false);
+    if (!wrongData.ok) expect(wrongData.reason).toBe("data-mismatch");
+
+    const goodEth = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, rpcFor(`0x${hashHex}`, "0x10", "0x12"));
+    expect(goodEth.ok).toBe(true);
+
+    const goodSol = await recordAnchorVerified(
+      store,
+      { party: "Respondent", chain: "Solana", txId: solTxId, expectedSigner: base58Encode(new Uint8Array(32).fill(3)) },
+      rpcFor(`0x${hashHex}`, "0x10", "0x12"),
+    );
+    expect(goodSol.ok).toBe(true);
+    const view = await sealedRecordView(store);
+    expect(view.anchors.filter((anchor) => anchor.chain === "Ethereum")).toHaveLength(1);
+    expect(view.anchors.filter((anchor) => anchor.chain === "Solana")).toHaveLength(1);
+  });
+
+  // spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+  it("releases only on both parties' joint request, returning the sealed bytes after re-verification, and never on one party's ask", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    const reader: ChainAnchorReader = new RecordedChainAnchorReader({});
+
+    const early = await unsealJointly(store, reader);
+    expect(early.ok).toBe(false);
+
+    const firstAsk = await askToUnsealRecord(store, "Claimant");
+    expect(firstAsk.ok).toBe(true);
+    const oneAsk = await unsealJointly(store, reader);
+    expect(oneAsk.ok).toBe(false);
+    if (!oneAsk.ok) expect(oneAsk.reason).toBe("not-ready");
+
+    const secondAsk = await askToUnsealRecord(store, "Respondent");
+    expect(secondAsk.ok).toBe(true);
+    const released = await unsealJointly(store, reader);
+    expect(released.ok).toBe(true);
+    if (released.ok) {
+      expect(released.reason).toBe("JointRequest");
+      expect(released.proposalBytes).toBe(PROPOSAL_BYTES);
+      expect(released.state.log).toContainEqual({ tag: "SealReleased", reason: "JointRequest" });
+    }
+    const view = await sealedRecordView(store);
+    expect(view.released).toBe(true);
+    expect(view.releaseReason).toBe("JointRequest");
+    expect(view.proposalBytes).toBe(PROPOSAL_BYTES);
+  });
+
+  // spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+  it("releases on a tribunal's order only after the merits are decided, and anchoring's absence never blocks it", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByDeadline(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    const reader: ChainAnchorReader = new RecordedChainAnchorReader({});
+
+    const beforeMerits = await unsealByTribunalOrder(store, reader, false);
+    expect(beforeMerits.ok).toBe(false);
+    if (!beforeMerits.ok) expect(beforeMerits.reason).toBe("merits-not-decided");
+    expect((await sealedRecordView(store)).released).toBe(false);
+
+    const released = await unsealByTribunalOrder(store, reader, true);
+    expect(released.ok).toBe(true);
+    if (released.ok) {
+      expect(released.reason).toBe("TribunalOrder");
+      expect(released.proposalBytes).toBe(PROPOSAL_BYTES);
+      expect(released.state.log).toContainEqual({ tag: "SealReleased", reason: "TribunalOrder" });
+    }
+    expect((await sealedRecordView(store)).proposalBytes).toBe(PROPOSAL_BYTES);
+  });
+
+  // spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("never lets anchoring block a release: an anchor whose chain cannot be reached at re-check does not refuse it, and records nothing while unreachable", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const unavailableReader: ChainAnchorReader = {
+      ethereumStatus: async () => ({ finalized: false, data: undefined, unavailable: true }),
+      solanaStatus: async () => ({ finalized: false, data: undefined, unavailable: true }),
+    };
+    const txId = `0x${"cd".repeat(32)}`;
+    const notRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, unavailableReader);
+    expect(notRecorded.ok).toBe(false);
+    if (!notRecorded.ok) expect(notRecorded.reason).toBe("rpc-unavailable");
+
+    const fakeReader = new LocalFakeChainAnchorReader();
+    const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const fakeTxId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: fakeTxId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
+    await askToUnsealRecord(store, "Claimant");
+    await askToUnsealRecord(store, "Respondent");
+    const released = await unsealJointly(store, unavailableReader);
+    expect(released.ok).toBe(true);
+  });
+
+  // spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"; spec/records.md, "The seal is timestamped by two independent authorities"
+  it("re-checks every recorded anchor and both timestamp tokens at release, and releases nothing where either no longer verifies", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const hashHex = sealed.hashHex;
+    const fakeReader = new LocalFakeChainAnchorReader();
+    const ethTx = buildEthereumAnchorTransaction({ hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const txId = await new FakeEthereumWallet("wallet-connect", fakeReader).send(ethTx);
+    expect((await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
+    await askToUnsealRecord(store, "Claimant");
+    await askToUnsealRecord(store, "Respondent");
+
+    const staleReader = new RecordedChainAnchorReader({ ethereum: { [txId]: { finalized: false, data: `0x${hashHex}` } } });
+    const staleVerification = await verifySealForRelease(store, staleReader);
+    expect(staleVerification.tokensVerified).toBe(true);
+    expect(staleVerification.anchorsVerified).toBe(false);
+    const staleRelease = await unsealJointly(store, staleReader);
+    expect(staleRelease.ok).toBe(false);
+    if (!staleRelease.ok) expect(staleRelease.reason).toBe("anchors-unverified");
+    expect((await sealedRecordView(store)).released).toBe(false);
+
+    const payload = await store.sealedRecord<SealedRecordPayload>();
+    if (payload === undefined) throw new Error("payload missing");
+    await store.putSealedRecord({ ...payload, proposalBytes: `${PROPOSAL_BYTES} tampered` });
+    const tamperedVerification = await verifySealForRelease(store, fakeReader);
+    expect(tamperedVerification.tokensVerified).toBe(false);
+    const tamperedRelease = await unsealJointly(store, fakeReader);
+    expect(tamperedRelease.ok).toBe(false);
+    if (!tamperedRelease.ok) expect(tamperedRelease.reason).toBe("tokens-unverified");
+    expect((await sealedRecordView(store)).released).toBe(false);
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("credits an anchor to the wallet that sent it, never to whoever records it first", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const txId = `0x${"ef".repeat(32)}`;
+    const reader = new RecordedChainAnchorReader({ ethereum: { [txId]: { finalized: true, data: `0x${sealed.hashHex}`, signer: ETH_FROM } } });
+    const wrongClaim = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: "0x2222222222222222222222222222222222222222" }, reader);
+    expect(wrongClaim.ok).toBe(false);
+    if (!wrongClaim.ok) expect(wrongClaim.reason).toBe("signer-mismatch");
+    expect((await sealedRecordView(store)).anchors).toEqual([]);
+    const rightClaim = await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, reader);
+    expect(rightClaim.ok).toBe(true);
+    expect((await sealedRecordView(store)).anchors).toContainEqual({ chain: "Ethereum", party: "Respondent", tx: txId, hash: sealed.hashHex });
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("signs through the party's own wallet clients: an injected Ethereum wallet and a wallet-standard Solana wallet", async () => {
+    expect(base58Decode(SOLANA_MEMO_PROGRAM_ID)?.length).toBe(32);
+    const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    const ethTx = buildEthereumAnchorTransaction({ hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const sentEth: unknown[] = [];
+    const injected = new BrowserInjectedWallet({
+      request: async ({ method, params }) => {
+        if (method === "eth_requestAccounts") return [ETH_FROM];
+        if (method === "eth_sendTransaction") {
+          sentEth.push(params);
+          return `0x${"9a".repeat(32)}`;
+        }
+        return undefined;
+      },
+    });
+    expect(await injected.send(ethTx)).toBe(`0x${"9a".repeat(32)}`);
+    expect(sentEth).toEqual([[{ from: ETH_FROM, to: ETH_FROM, value: "0x0", data: `0x${hashHex}` }]]);
+
+    const solPubkey = base58Encode(new Uint8Array(32).fill(5));
+    const blockhash = base58Encode(new Uint8Array(32).fill(6));
+    const serialized = buildSolanaMemoTransaction({ feePayerPubkey: solPubkey, dataText: hashHex, recentBlockhash: blockhash });
+    expect(serialized).toBeDefined();
+    expect(new TextDecoder().decode(serialized)).toContain(hashHex);
+    const memoBytes = base58Decode(SOLANA_MEMO_PROGRAM_ID) ?? new Uint8Array(0);
+    expect(Array.from(serialized ?? []).some((_, index) => memoBytes.every((byte, offset) => serialized?.[index + offset] === byte))).toBe(true);
+
+    const signature = new Uint8Array(64).fill(11);
+    const seenTransactions: Uint8Array[] = [];
+    const wallet: WalletStandardWalletLike = {
+      name: "FakeStandardWallet",
+      features: {
+        "standard:connect": {
+          connect: async () => ({ accounts: [{ address: solPubkey }] }),
+        },
+        "solana:signAndSendTransaction": {
+          signAndSendTransaction: async (inputs: readonly { readonly transaction: Uint8Array }[]) => {
+            seenTransactions.push(inputs[0]?.transaction ?? new Uint8Array(0));
+            return [signature];
+          },
+        },
+      },
+      accounts: [{ address: solPubkey }],
+    };
+    const solanaWallet = new WalletStandardSolanaWallet(wallet, "https://sol.example.test/rpc", async (_url, body) => ({
+      ok: true,
+      json: async () => {
+        expect(JSON.parse(body).method).toBe("getLatestBlockhash");
+        return { result: { value: { blockhash } } };
+      },
+    }));
+    const ix = buildSolanaMemoInstruction(hashHex);
+    if (ix === undefined) throw new Error("memo build failed");
+    expect(await solanaWallet.send(ix)).toBe(base58Encode(signature));
+    expect(solanaWallet.address).toBe(solPubkey);
+    expect(seenTransactions).toHaveLength(1);
+    expect(new TextDecoder().decode(seenTransactions[0])).toContain(hashHex);
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+  it("treats a transaction aged out of the node's lookup window as unshowable, never as a failed anchor that locks the seal", async () => {
+    const nullReader = new HttpChainAnchorReader("https://eth.example.test/rpc", "https://sol.example.test/rpc", async () => ({
+      ok: true,
+      json: async () => ({ jsonrpc: "2.0", id: 1, result: null }),
+    }));
+    expect(await nullReader.ethereumStatus(`0x${"ab".repeat(32)}`)).toMatchObject({ finalized: false, unavailable: true });
+    expect(await nullReader.solanaStatus(base58Encode(new Uint8Array(32).fill(4)))).toMatchObject({ finalized: false, unavailable: true });
+
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const fakeReader = new LocalFakeChainAnchorReader();
+    const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const txId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
+    await askToUnsealRecord(store, "Claimant");
+    await askToUnsealRecord(store, "Respondent");
+    const released = await unsealJointly(store, nullReader);
+    expect(released.ok).toBe(true);
+  });
+
+  // spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"; spec/records.md, "Its hash is in the audit log"
+  it("seals exactly once when two attempts race, and the winning payload survives for release", async () => {
+    const { store } = newStore();
+    const dispute = releasedByNotice(true);
+    const attempt = (saltHex: string) =>
+      sealRejectedProposal({ store, dispute, proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex });
+    const [first, second] = await Promise.all([attempt(SALT), attempt("ffeeddccbbaa99887766554433221100")]);
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect([first.already, second.already].filter(Boolean)).toHaveLength(1);
+    expect(first.hashHex).toBe(second.hashHex);
+    const payload = await store.sealedRecord<SealedRecordPayload>();
+    expect(payload?.hashHex).toBe(first.hashHex);
+    const verification = await verifySealForRelease(store, new RecordedChainAnchorReader({}));
+    expect(verification.tokensVerified).toBe(true);
+    expect((await sealedRecordView(store)).hashHex).toBe(first.hashHex);
+  });
+});
