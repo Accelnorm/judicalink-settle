@@ -85,12 +85,13 @@ A party may withdraw its own tier 1 or tier 2 document or argument only
 while submissions are open (the dispute is filed and not closed, the same
 window as submitting; reaching the round deadline closes the dispute),
 no round is drafting over the record, and no proposal version cites or
-quotes the document. Only the owner may withdraw it: the other party's
-document is answered as not found, so its existence and tier are never
-confirmed. A private limit is not a document and cannot be withdrawn
-this way; a person sets or changes it. A withdrawal is recorded in the
-submission log as a withdrawn entry, read under the same tier scoping as
-every other entry.
+quotes the document. Only the owner may withdraw it. A private limit is
+not a document and cannot be withdrawn this way; a person sets or changes
+it. Answering another party's document as not found, so its existence
+and tier are never confirmed, and recording a withdrawn entry in the
+submission log, read under the same tier scoping as every other entry,
+are outside-world behaviour of the shell, tested at the boundary; the
+guard below decides only whether withdrawal is allowed.
 
 ```quint
 type Withdrawal = { docs: List[Doc], id: int, by: Actor, open: bool, drafting: bool, citedOrQuoted: Set[int] }
@@ -100,6 +101,12 @@ pure def canWithdrawSubmission(w: Withdrawal): bool =
 pure def withdrawnDocs(w: Withdrawal): List[Doc] = w.docs.select(x => x.id != w.id)
 pure def lawWithdrawnIdIsGone(w: Withdrawal): bool =
   canWithdrawSubmission(w) implies withdrawnDocs(w).every(x => x.id != w.id)
+pure def lawNonOwnerNeverWithdraws(w: Withdrawal): bool =
+  w.docs.every(x => x.id != w.id or x.owner != w.by) implies not(canWithdrawSubmission(w))
+pure def lawCitedOrQuotedNeverWithdraws(w: Withdrawal): bool =
+  w.citedOrQuoted.contains(w.id) implies not(canWithdrawSubmission(w))
+pure def lawClosedOrDraftingNeverWithdraws(w: Withdrawal): bool =
+  (not(w.open) or w.drafting) implies not(canWithdrawSubmission(w))
 pure val wValues = Set(
   { docs: List(), id: 1, by: Claimant, open: true, drafting: false, citedOrQuoted: Set() },
   { docs: List({ id: 1, owner: Claimant, tier: Shared }), id: 1, by: Claimant, open: true, drafting: false, citedOrQuoted: Set() },
