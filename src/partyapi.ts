@@ -19,25 +19,26 @@ import {
   canStartRun,
   canWithdrawCrossCheck,
   isClosed,
-  tokenMay,
+  tokenActAllowed,
   type Dispute,
   type Entry,
 } from "../gen/dispute.ts";
-import type { Actor } from "../gen/submissions.ts";
+import { canSetPrivateLimit, type Actor } from "../gen/submissions.ts";
 import type { ProposalContent } from "./proposal.ts";
 import type { SubmissionView } from "./submissions.ts";
 
 export type Party = Extract<Actor, "Claimant" | "Respondent">;
 
-export const BINDING_API_ACTIONS: ReadonlySet<string> = new Set(["acknowledge", "agree", "pay", "sign", "adopt", "setPrivateLimit", "consentModeD"]);
+export const BINDING_API_ACTIONS: ReadonlySet<string> = new Set(["acknowledge", "agree", "pay", "sign", "adopt", "setPrivateLimit"]);
 
 export const isTier3Limit = (tier: unknown): boolean =>
   tier === "Tier3PrivateLimit" || tier === "PrivateLimit" || tier === "tier3" || tier === "Tier3";
 
 export function isBindingApiAction(action: string, body?: Record<string, unknown> | null): boolean {
-  if (action === "submit") return body !== null && body !== undefined && isTier3Limit(body.tier);
+  if (action === "submit") return body !== null && body !== undefined && isTier3Limit(body.tier) && canSetPrivateLimit("ApiToken", "Claimant") === false;
   if (action === "setPrivateLimit") return true;
-  return tokenMay(action === "consentModeD" ? "consentModeD" : action, "ApiToken") === false;
+  const kind = action === "consentModeD" ? "adopt" : action;
+  return tokenActAllowed({ kind, channel: "ApiToken", creator: "Claimant", actor: "Claimant", audited: true }) === false;
 }
 
 export function allowedActionsFor(state: Dispute, party: Party): string[] {
@@ -57,7 +58,7 @@ export function allowedActionsFor(state: Dispute, party: Party): string[] {
 }
 
 export interface HumanStep {
-  readonly kind: "acknowledge-notice" | "pay-fee" | "agree-process" | "set-private-limit" | "sign" | "consent-mode-d" | "file-dispute";
+  readonly kind: "acknowledge-notice" | "pay-fee" | "agree-process" | "set-private-limit" | "sign" | "adopt-award" | "file-dispute";
   readonly needed: string;
   readonly party: Party | "Neutral";
   readonly deadline: number | null;
@@ -89,7 +90,7 @@ export function humanStepsFor(
     steps.push({ kind: "sign", needed: "Sign the delivered proposal, stating authority to bind the company.", party, deadline: deadlineOf(), ...(state.demo ? { demoCompleted: true } : {}) });
   }
   if (state.terms.mode === "ModeD" && canAdopt(state, "Neutral", "PersonSession")) {
-    steps.push({ kind: "consent-mode-d", needed: "The assigned arbitrator adopts the Mode D award.", party: "Neutral", deadline: deadlineOf() });
+    steps.push({ kind: "adopt-award", needed: "The assigned arbitrator adopts the Mode D award.", party: "Neutral", deadline: deadlineOf() });
   }
   if (!state.demo && opts?.ownLimitGiven !== true && (state.phase === "Open" || state.phase === "Drafting" || state.phase === "Proposed")) {
     steps.push({ kind: "set-private-limit", needed: "Set or change this party's private limit (optional, tier 3).", party, deadline: deadlineOf() });
@@ -139,13 +140,15 @@ export function mergeEvents(
   log: readonly Entry[],
   tokenAudit: readonly TokenAuditEntry[],
   cursor: number,
+  viewerParty?: Party,
 ): { readonly events: ApiEvent[]; readonly nextCursor: number } {
+  const visibleAudit = viewerParty === undefined ? tokenAudit : tokenAudit.filter((entry) => entry.party === viewerParty);
   const tokenCaused = new Set<number>();
   for (const entry of tokenAudit) {
     for (let i = entry.beforeLogLength; i < entry.afterLogLength && i < log.length; i++) tokenCaused.add(i);
   }
   const byAnchor = new Map<number, TokenAuditEntry[]>();
-  for (const entry of tokenAudit) {
+  for (const entry of visibleAudit) {
     const list = byAnchor.get(entry.afterLogLength) ?? [];
     list.push(entry);
     byAnchor.set(entry.afterLogLength, list);
