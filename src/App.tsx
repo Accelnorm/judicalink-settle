@@ -39,6 +39,7 @@ import {
   discloseOutsideMaterial,
   respondToProposal,
   signProposal,
+  runCompanyCheck,
   loadSubmissions,
   approveReview,
   askReviewOff,
@@ -236,6 +237,7 @@ export function App() {
   const [roundsMessage, setRoundsMessage] = useState<string>();
   const [releaseNotices, setReleaseNotices] = useState<readonly ReleaseNotice[]>([]);
   const [authorityConfirmed, setAuthorityConfirmed] = useState(false);
+  const [companyLegalName, setCompanyLegalName] = useState("");
   const [signMessage, setSignMessage] = useState<string>();
   const [settlementAgreement, setSettlementAgreement] = useState<SettlementAgreementView>();
   const [awardView, setAwardView] = useState<AwardView>();
@@ -760,6 +762,35 @@ export function App() {
 
   const doDecideVerification = () =>
     doAwardStep(decideVerification, "Recorded: your verification decision stands in the audit log, so the award no longer waits on the company checks.");
+
+  const doRunMyCompanyCheck = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const party = myRole === "respondent" ? "Respondent" : "Claimant";
+      const answer = await runCompanyCheck(id, party, companyLegalName.trim() === "" ? undefined : companyLegalName);
+      changes.current += 1;
+      setDispute(answer.state);
+      setSignMessage(
+        answer.verification.passed
+          ? "Your company passed the registry check, recorded in the audit log. You can sign this version now."
+          : `Your company check did not pass, and the result is recorded in the audit log. ${answer.verification.fixMessage}`,
+      );
+    });
+
+  const doRunBothCompanyChecks = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const claimant = await runCompanyCheck(id, "Claimant");
+      const respondent = await runCompanyCheck(id, "Respondent");
+      changes.current += 1;
+      setDispute(respondent.state);
+      const describe = (label: string, passed: boolean, fixMessage: string) => (passed ? `${label} passed.` : `${label} did not pass: ${fixMessage}`);
+      setAwardMessage(
+        `Company checks recorded in the audit log. ${describe("The claimant's company", claimant.verification.passed, claimant.verification.fixMessage)} ${describe("The respondent's company", respondent.verification.passed, respondent.verification.fixMessage)}${claimant.verification.passed && respondent.verification.passed ? " The award no longer waits on verification." : " The award waits until both pass or you record your verification decision."}`,
+      );
+      setReviewDetail(await loadReviewDetail(id).catch(() => undefined));
+      await refreshReview();
+    });
 
   const doAdoptAward = () =>
     doAwardStep(
@@ -2026,9 +2057,26 @@ export function App() {
                 </div>
               )}
               {dispute.phase === "Delivered" && !dispute.respondentAbsent && !dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && !canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true) && (
-                <p data-testid="signing-blocked">
-                  You cannot sign this version yet: for an amount this large, your company&apos;s verification must pass before your signature counts, and the server refuses signatures until it has.
-                </p>
+                <div className="flex flex-col gap-2">
+                  <p data-testid="signing-blocked">
+                    You cannot sign this version yet: for an amount this large, your company&apos;s verification must pass before your signature counts, and the server refuses signatures until it has.
+                  </p>
+                  <label htmlFor="company-legal-name">
+                    Your company&apos;s exact legal name (as registered — set or correct it here if the name on file is wrong)
+                    <input
+                      id="company-legal-name"
+                      type="text"
+                      className="ml-2 rounded border px-2 py-1"
+                      value={companyLegalName}
+                      onChange={(e) => setCompanyLegalName(e.target.value)}
+                    />
+                  </label>
+                  <div>
+                    <button type="button" data-testid="run-company-check" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunMyCompanyCheck()}>
+                      Run my company check
+                    </button>
+                  </div>
+                </div>
               )}
               {dispute.phase === "Delivered" && dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && (
                 <p data-testid="signed-waiting">You have signed version {dispute.current.version}, stating your authority. It binds only when the other party signs the same version.</p>
@@ -2292,9 +2340,29 @@ export function App() {
                           </button>
                         )}
                         {!(dispute.verified.includes("Claimant") && dispute.verified.includes("Respondent")) && (
-                          <button type="button" data-testid="decide-verification" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.verificationDecided} onClick={() => void doDecideVerification()}>
-                            Record my verification decision
-                          </button>
+                          <>
+                            <button type="button" data-testid="run-company-checks" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunBothCompanyChecks()}>
+                              Run both companies&apos; checks
+                            </button>
+                            <button
+                            type="button"
+                            data-testid="decide-verification"
+                            className="rounded border px-3 py-1 disabled:opacity-40"
+                            disabled={
+                              busy ||
+                              dispute.verificationDecided ||
+                              !((!dispute.verified.includes("Claimant") &&
+                                dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Claimant" && entry.passed === false)) ||
+                                (!dispute.verified.includes("Respondent") &&
+                                  dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Respondent" && entry.passed === false))) ||
+                                !dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Claimant") ||
+                                !dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Respondent")
+                            }
+                            onClick={() => void doDecideVerification()}
+                          >
+                              Record my verification decision
+                            </button>
+                          </>
                         )}
                         <button type="button" data-testid="adopt-award" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAdoptAward()}>
                           Adopt as my own award and sign it

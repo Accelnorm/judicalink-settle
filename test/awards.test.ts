@@ -123,7 +123,7 @@ describe("Mode D award adoption", () => {
     expect(disclosed.outsideMaterialDisclosed).toBe(true);
     expect(disclosed.log).toContainEqual({ tag: "DisclosureEntry" });
     expect(canAdopt(disclosed, "Neutral")).toBe(false);
-    expect(canDecideVerification(disclosed, "Neutral")).toBe(true);
+    expect(canDecideVerification(disclosed, "Neutral")).toBe(false);
     const verified = verifiedBoth(disclosed);
     expect(canAdopt(verified, "Neutral")).toBe(true);
     const awarded = adopt(verified, "Neutral");
@@ -180,6 +180,11 @@ describe("Mode D award adoption", () => {
     expect(state.current.respondentAbsent).toBe(true);
     state = discloseOutsideMaterial(state, "Neutral");
     expect(canAdopt(state, "Neutral")).toBe(false);
+    expect(canDecideVerification(state, "Neutral")).toBe(false);
+    state = verifyCompany(state, "Platform", "Respondent", false);
+    expect(canDecideVerification(state, "Neutral")).toBe(false);
+    state = verifyCompany(state, "Platform", "Claimant", true);
+    expect(canDecideVerification(state, "Neutral")).toBe(true);
     state = decideVerification(state, "Neutral");
     expect(state.verificationDecided).toBe(true);
     expect(state.log).toContainEqual({ tag: "VerificationDecidedEntry" });
@@ -260,6 +265,9 @@ describe("Mode D award adoption", () => {
     state = startRun(state, "Platform");
     state = draft(state, "Platform", 7000, [1], 7000);
     state = discloseOutsideMaterial(state, "Neutral");
+    expect(canDecideVerification(state, "Neutral")).toBe(false);
+    state = verifyCompany(state, "Platform", "Respondent", false);
+    state = verifyCompany(state, "Platform", "Claimant", true);
     state = decideVerification(state, "Neutral");
     expect(canAdopt(state, "Neutral")).toBe(false);
     state = confirmPersonalDecision(state, "Neutral");

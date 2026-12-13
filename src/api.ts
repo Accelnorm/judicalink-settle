@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"
 // The page's client of the Worker in deploy/worker.ts. What comes back is read through the generated parseState.
 import { shownAs } from "../gen/citations.ts";
 import type { CheckResult } from "../gen/citations.ts";
@@ -1223,6 +1223,48 @@ export async function signProposal(id: string): Promise<SigningResult> {
     throw new Error("The server answered something that is not a settlement agreement");
   }
   return { state: stateOf(body), signature, agreement: agreement ?? null };
+}
+
+/** One company check's answer, as the registry boundary returned it: pass or fail, how to fix a failure, and which company was checked. */
+export interface CompanyCheckView {
+  readonly party: "Claimant" | "Respondent";
+  readonly status: "passed" | "failed" | "unresolved";
+  readonly passed: boolean;
+  readonly reason: string;
+  readonly fixMessage: string;
+  readonly companyName: string;
+}
+
+/** What a company check back answers: the state it recorded, and the check's result. */
+export interface CompanyCheckResult {
+  readonly state: Dispute;
+  readonly verification: CompanyCheckView;
+}
+
+const companyCheckOf = (value: unknown): CompanyCheckView | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    (value.party !== "Claimant" && value.party !== "Respondent") ||
+    (value.status !== "passed" && value.status !== "failed" && value.status !== "unresolved") ||
+    typeof value.passed !== "boolean" ||
+    typeof value.reason !== "string" ||
+    typeof value.fixMessage !== "string"
+  ) {
+    return undefined;
+  }
+  return { party: value.party, status: value.status, passed: value.passed, reason: value.reason, fixMessage: value.fixMessage, companyName: typeof value.companyName === "string" ? value.companyName : "" };
+};
+
+/** Runs the platform's company check: a party on their own company (setting or correcting their company's legal name with it when given), the assigned Mode D arbitrator on either party's; the result is recorded in the audit log either way. */
+export async function runCompanyCheck(id: string, party: "Claimant" | "Respondent", companyName?: string): Promise<CompanyCheckResult> {
+  const body = await call(`/api/disputes/${id}/company-verification`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(companyName === undefined || companyName.trim() === "" ? { party } : { party, companyName: companyName.trim() }),
+  });
+  const verification = companyCheckOf((body as { verification?: unknown } | null)?.verification);
+  if (verification === undefined) throw new Error("The server answered something that is not a company check result");
+  return { state: stateOf(body), verification };
 }
 
 /** The signed settlement agreement for this dispute, as either party downloads it once settled. */
