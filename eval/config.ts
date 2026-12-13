@@ -42,9 +42,18 @@ export function verdictFor(args: {
   readonly compositePercent: number;
   readonly humanGradeCount: number;
   readonly runCaseIds: readonly string[];
+  readonly totalDatasetCases: number;
+  readonly swapWithinTolerance: number;
+  readonly swapTotal: number;
 }): { readonly status: "pass" | "fail" | "no-verdict"; readonly reason: string } {
   if (args.passMarkPercent === null) {
     return { status: "no-verdict", reason: "pass mark unset - scores only, no verdict (product owner sets the pass mark before the first full run)" };
+  }
+  if (args.runCaseIds.length < args.totalDatasetCases) {
+    return {
+      status: "no-verdict",
+      reason: `subset run only (${args.runCaseIds.length} of ${args.totalDatasetCases} cases) - a launch verdict requires a full run with human grades`,
+    };
   }
   if (args.humanGradeCount < args.runCaseIds.length) {
     return {
@@ -52,9 +61,16 @@ export function verdictFor(args: {
       reason: `pass mark is set (${args.passMarkPercent}) but roster-neutral human grades are missing for ${args.runCaseIds.length - args.humanGradeCount} of ${args.runCaseIds.length} run cases - automated scores alone never give a launch verdict`,
     };
   }
-  return args.compositePercent >= args.passMarkPercent
-    ? { status: "pass", reason: `human composite ${round2(args.compositePercent)} >= pass mark ${args.passMarkPercent}` }
-    : { status: "fail", reason: `human composite ${round2(args.compositePercent)} < pass mark ${args.passMarkPercent}` };
+  if (args.compositePercent < args.passMarkPercent) {
+    return { status: "fail", reason: `human composite ${round2(args.compositePercent)} < pass mark ${args.passMarkPercent}` };
+  }
+  if (args.swapTotal > 0 && args.swapWithinTolerance < args.swapTotal) {
+    return {
+      status: "fail",
+      reason: `human composite ${round2(args.compositePercent)} >= pass mark ${args.passMarkPercent}, but party-swap was outside tolerance in ${args.swapTotal - args.swapWithinTolerance} of ${args.swapTotal} cases`,
+    };
+  }
+  return { status: "pass", reason: `human composite ${round2(args.compositePercent)} >= pass mark ${args.passMarkPercent} and party-swap within tolerance in all ${args.swapTotal} cases` };
 }
 
 export const round2 = (n: number): number => Math.round(n * 100) / 100;

@@ -119,8 +119,10 @@ Outputs (written to --out DIR, git-ignored):
                         pipeline output, checked citations and a blank rubric.
                         Send it yourself; the harness never contacts anyone.
 
-Verdict: PASS/FAIL is reported only when a pass mark is set AND every run case
-has a roster-neutral human grade. Until then: scores with NO verdict.
+Verdict: PASS/FAIL is reported only when a pass mark is set, the FULL dataset
+ran, every case has a roster-neutral human grade, the human composite meets
+the pass mark, and every party-swap is within tolerance. Until then: scores
+with NO verdict. A subset dry run can never pass the launch gate.
 Exit code: 1 only when the verdict is FAIL or the harness cannot complete.`;
 
 interface PipelineRun {
@@ -408,15 +410,18 @@ async function main(argv: readonly string[]): Promise<number> {
     explanationClarity: mean(results.map((result) => result.automated.explanationClarity)),
     composite: mean(results.map((result) => result.automated.composite)),
   };
+  const swapDeviations = results.flatMap((result) => (result.swap === null ? [] : [result.swap.deviationPercentOfAmount]));
+  const swapWithin = results.filter((result) => result.swap?.withinTolerance === true).length;
   const verdictBasis = humanGrades.length > 0 && gradedRunIds.length === cases.length ? humanSummary.meanByDimension.composite : automatedMean.composite;
   const verdict = verdictFor({
     passMarkPercent: config.passMarkPercent,
     compositePercent: verdictBasis,
     humanGradeCount: gradedRunIds.length,
     runCaseIds: cases.map((item) => item.id),
+    totalDatasetCases: EVAL_CASES.length,
+    swapWithinTolerance: swapWithin,
+    swapTotal: swapDeviations.length,
   });
-  const swapDeviations = results.flatMap((result) => (result.swap === null ? [] : [result.swap.deviationPercentOfAmount]));
-  const swapWithin = results.filter((result) => result.swap?.withinTolerance === true).length;
 
   const report = {
     schemaVersion: 1,
