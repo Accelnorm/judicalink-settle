@@ -216,7 +216,8 @@ Solana addresses exact — so the model compares them as exact strings.
 `alwaysOneSignerPerPartyAndChain` and
 `alwaysSignerBoundToAtMostOneParty` are the binding invariants:
 one wallet per party per chain, and no wallet bound to both parties
-on one chain. Rebinding the same address is always allowed; binding
+on one chain. Rebinding the same address is allowed whenever binding
+is allowed at all (while the record stands sealed and held); binding
 a different address is refused once that party has a recorded anchor
 on the chain, and refused in every case where the other party's
 binding already names that address.
