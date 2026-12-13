@@ -11,6 +11,7 @@ import {
   alwaysAwardRestsOnEvidence,
   alwaysCaliforniaAwardConfirmed,
   canAdopt,
+  canApprove,
   canConfirmPersonalDecision,
   canDecideVerification,
   canDiscloseOutsideMaterial,
@@ -28,6 +29,7 @@ import {
   recordDisclosuresShown,
   recordService,
   assignNeutral,
+  sendBack,
   startRun,
   verifyCompany,
   type Dispute,
@@ -133,6 +135,11 @@ describe("Mode D award adoption", () => {
     expect(alwaysAwardAdoptedByANamedArbitrator(awarded)).toBe(true);
     expect(alwaysAwardRestsOnEvidence(awarded)).toBe(true);
     expect(reviewQueueEntry({ disputeId: "d-gate", state: disclosed, stage: "awaiting-review", sampleDrawn: false })?.reason).toBe("Mode D: awaiting the arbitrator's adoption");
+    expect(canApprove(disclosed, "Neutral", false)).toBe(false);
+    const redrafted = draft(sendBack(disclosed, "Neutral"), "Platform", 6000, [1], 6000);
+    expect(redrafted.current.version).toBe(2);
+    expect(redrafted.outsideMaterialDisclosed).toBe(false);
+    expect(awaitingAdoption(redrafted)).toBe(true);
     expect(reviewQueueEntry({ disputeId: "d-gate", state: awarded, stage: "awaiting-review", sampleDrawn: false })).toBeUndefined();
     expect(reviewStatusOf(awarded, "done", false)).toBe("approved");
   });
@@ -219,8 +226,8 @@ describe("Mode D award adoption", () => {
       nowMs: 1_700_000_000_000,
     });
     const awarded = adopt(disclosed, "Neutral");
-    expect(await buildAwardDocument({ disputeId: "dispute-award-1", state: proposed, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature })).toBeUndefined();
-    expect(await buildAwardDocument({ disputeId: "dispute-award-1", state: awarded, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature: undefined })).toBeUndefined();
+    expect(await buildAwardDocument({ disputeId: "dispute-award-1", state: proposed, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature, outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"] })).toBeUndefined();
+    expect(await buildAwardDocument({ disputeId: "dispute-award-1", state: awarded, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature: undefined, outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"] })).toBeUndefined();
     const award = await buildAwardDocument({
       disputeId: "dispute-award-1",
       state: awarded,
@@ -228,13 +235,16 @@ describe("Mode D award adoption", () => {
       documentHash: hash,
       arbitratorName: "Mara Ellison (fictional dev neutral)",
       signature,
+      outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"],
     });
     expect(award?.seat).toBe("New York (the default seat)");
     expect(award?.arbitratorName).toBe("Mara Ellison (fictional dev neutral)");
     expect(award?.text).toContain("adopt it as my own reasoned award");
     expect(award?.text).toContain(ARBITRATOR_ADOPTION_STATEMENT);
     expect(award?.text).toContain("Evidence cited: 1.");
-    expect(award?.text).toContain("disclosed to the parties before the arbitrator relied on it");
+    expect(award?.outsideMaterial).toEqual(["Jacob & Youngs, Inc. v. Kent"]);
+    expect(award?.text).toContain("- Jacob & Youngs, Inc. v. Kent");
+    expect(award?.text).toContain("disclosed to the parties the AI-generated material from outside the shared record");
     expect(award?.respondentAbsent).toBe(false);
   });
 
@@ -265,7 +275,7 @@ describe("Mode D award adoption", () => {
     });
     const awarded = adopt(state, "Neutral");
     const unconfirmed = { ...awarded, personalDecisionConfirmed: false };
-    expect(await buildAwardDocument({ disputeId: "dispute-award-2", state: unconfirmed, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature })).toBeUndefined();
+    expect(await buildAwardDocument({ disputeId: "dispute-award-2", state: unconfirmed, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature, outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"] })).toBeUndefined();
     const award = await buildAwardDocument({
       disputeId: "dispute-award-2",
       state: awarded,
@@ -273,6 +283,7 @@ describe("Mode D award adoption", () => {
       documentHash: hash,
       arbitratorName: "Mara Ellison (fictional dev neutral)",
       signature,
+      outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"],
     });
     expect(award?.seat).toBe("California (seat or governing law)");
     expect(award?.respondentAbsent).toBe(true);

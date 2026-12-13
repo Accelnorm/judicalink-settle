@@ -22,9 +22,9 @@ export function shouldDrawSample(state: Dispute): boolean {
   return !state.demo && state.phase === "Proposed" && !state.approved && state.amount < REVIEW_FLOOR && !reviewTurnedOff(state);
 }
 
-/** Whether this Mode D draft waits for the assigned arbitrator to adopt it as their own award. */
+/** Whether this Mode D draft waits for the assigned arbitrator to adopt it as their own award. Approval never clears it: in Mode D only adoption does. */
 export function awaitingAdoption(state: Dispute): boolean {
-  return state.terms.mode === "ModeD" && state.phase === "Proposed" && !state.approved && !state.demo;
+  return state.terms.mode === "ModeD" && state.phase === "Proposed" && !state.demo;
 }
 
 /** Why a proposal waits for a reviewer, in the spec's own terms, or undefined when no review is required. */
@@ -47,8 +47,9 @@ export function reviewStatusOf(state: Dispute, stage: string | undefined, sentBa
   if (stage === "held-for-reviewer") return "held-for-reviewer";
   if (state.phase === "Awarded") return "approved";
   if (state.phase === "Delivered") return state.approved ? "delivered-reviewed" : "delivered-unreviewed";
+  if (state.phase === "Proposed" && awaitingAdoption(state)) return "awaiting-review";
   if (state.phase === "Proposed" && state.approved) return "approved";
-  if (state.phase === "Proposed" && (reviewRequired(state) || awaitingAdoption(state))) return "awaiting-review";
+  if (state.phase === "Proposed" && reviewRequired(state)) return "awaiting-review";
   if (sentBack && state.phase === "Drafting") return "sent-back";
   if (state.phase === "Proposed") return "not-required";
   return "in-progress";
@@ -102,7 +103,7 @@ export function reviewQueueEntry(args: {
       flagged: state.flagged,
     };
   }
-  if (state.phase !== "Proposed" || state.approved || (!reviewRequired(state) && !awaitingAdoption(state))) return undefined;
+  if (state.phase !== "Proposed" || (state.approved && !awaitingAdoption(state)) || (!reviewRequired(state) && !awaitingAdoption(state))) return undefined;
   return {
     disputeId: args.disputeId,
     version: state.current.version,

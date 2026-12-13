@@ -1244,6 +1244,7 @@ export interface AwardView {
   readonly neutralId: number;
   readonly seat: string;
   readonly respondentAbsent: boolean;
+  readonly outsideMaterial: readonly string[];
   readonly text: string;
   readonly hash: string;
 }
@@ -1274,6 +1275,7 @@ const awardOf = (value: unknown): AwardView | undefined => {
     neutralId: value.neutralId,
     seat: value.seat,
     respondentAbsent: value.respondentAbsent === true,
+    outsideMaterial: Array.isArray(value.outsideMaterial) ? (value.outsideMaterial.filter((item) => typeof item === "string") as string[]) : [],
     text: value.text,
     hash: value.hash,
   };
@@ -1321,6 +1323,30 @@ export async function decideVerification(id: string): Promise<AwardActionResult>
 /** Adopts the AI-drafted award as the arbitrator's own reasoned award and signs it, as the assigned arbitrator. */
 export async function adoptAward(id: string): Promise<AwardActionResult> {
   return awardStep(id, "adopt");
+}
+
+/** The arbitrator's outside-material disclosure for this award version, as a party reads it before adoption. */
+export interface AwardDisclosureView {
+  readonly version: number;
+  readonly items: readonly string[];
+  readonly arbitratorEmail: string;
+  readonly disclosedAtMs: number;
+}
+
+/** The disclosure record for this dispute's current award version, or null where none stands yet. */
+export async function loadAwardDisclosure(id: string): Promise<AwardDisclosureView | null> {
+  const body = await call(`/api/disputes/${id}/award-disclosure`);
+  const raw = (body as { disclosure?: unknown } | null)?.disclosure;
+  if (raw === null || raw === undefined) return null;
+  if (!isRecord(raw) || typeof raw.version !== "number" || !Array.isArray(raw.items)) {
+    throw new Error("The server answered something that is not an award disclosure");
+  }
+  return {
+    version: raw.version,
+    items: raw.items.filter((item): item is string => typeof item === "string"),
+    arbitratorEmail: typeof raw.arbitratorEmail === "string" ? raw.arbitratorEmail : "",
+    disclosedAtMs: typeof raw.disclosedAtMs === "number" ? raw.disclosedAtMs : 0,
+  };
 }
 
 /** One neutral as a party sees them on the roster: pass/fail and disclosures only, never affiliations. */

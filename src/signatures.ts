@@ -328,6 +328,7 @@ export interface ArbitratorAward {
   readonly neutralId: number;
   readonly seat: string;
   readonly respondentAbsent: boolean;
+  readonly outsideMaterial: readonly string[];
   readonly text: string;
   readonly hash: string;
 }
@@ -347,6 +348,7 @@ export async function buildAwardDocument(input: {
   readonly documentHash: string;
   readonly arbitratorName: string;
   readonly signature: AwardSignatureRecord | undefined;
+  readonly outsideMaterial: readonly string[];
 }): Promise<ArbitratorAward | undefined> {
   const { state } = input;
   if (state.phase !== "Awarded" || state.terms.mode !== "ModeD" || state.current.version <= 0) return undefined;
@@ -378,7 +380,11 @@ export async function buildAwardDocument(input: {
     `Cross-check: ${proposal.crossCheckRan ? (proposal.escalated ? "a second model checked this draft and the gap between the two merits numbers escalated it to a human reviewer" : "a second model checked this draft without escalating it") : "no second-model cross-check ran on this draft"}.`,
     "",
     "AI use and disclosures:",
-    "The AI drafted this award from the shared record. AI-generated material from outside the record was disclosed to the parties before the arbitrator relied on it (recorded in the dispute's audit log).",
+    "The AI drafted this award. Before adopting it, the arbitrator disclosed to the parties the AI-generated material from outside the shared record that the draft relies on:",
+    ...(input.outsideMaterial.length > 0
+      ? input.outsideMaterial.map((item) => `- ${item}`)
+      : ["- No AI-generated material from outside the shared record was identified in this draft; the disclosure recorded that check."]),
+    "That disclosure was served to each party to read before adoption and is quoted here from the disclosure record for this award version.",
     ...(state.california
       ? ["California (SB 574): the arbitrator confirmed they decide personally; the award is their own decision, not delegated to AI."]
       : []),
@@ -398,6 +404,7 @@ export async function buildAwardDocument(input: {
     neutralId: state.neutral,
     seat,
     respondentAbsent: state.respondentAbsent,
+    outsideMaterial: [...input.outsideMaterial],
     text,
     hash: await sha256Hex(text),
   };

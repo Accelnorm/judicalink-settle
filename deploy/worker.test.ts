@@ -3117,6 +3117,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
     accepted?: boolean;
     state?: Dispute;
     award?: { text?: string; hash?: string; arbitratorName?: string; seat?: string; respondentAbsent?: boolean } | null;
+    disclosure?: { version?: number; items?: string[] } | null;
     proposal?: unknown;
     proposalBytes?: string;
     selection?: { disclosed?: number[]; chosen?: number };
@@ -3229,6 +3230,18 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   expect(disclosed.status).toBe(200);
   expect(disclosed.body.state?.outsideMaterialDisclosed).toBe(true);
   expect(disclosed.body.state?.log).toContainEqual({ tag: "DisclosureEntry" });
+  for (const cookie of [nyClaimant, nyRespondent]) {
+    const partyDisclosure = yield* callA(`${base}/api/disputes/${nyId}/award-disclosure`, { headers: { cookie } });
+    expect(partyDisclosure.status).toBe(200);
+    expect(partyDisclosure.body.disclosure?.version).toBe(1);
+    expect((partyDisclosure.body.disclosure?.items ?? []).length).toBeGreaterThan(0);
+    expect(partyDisclosure.body.disclosure?.items?.join(" ")).toContain("Jacob");
+  }
+  const approveAttempt = yield* post(`/api/disputes/${nyId}/review/approve`, {}, reviewerCookie);
+  expect(approveAttempt.status).toBe(409);
+  expect(approveAttempt.body.error).toContain("not approved for delivery");
+  expect(approveAttempt.body.state?.phase).toBe("Proposed");
+  expect(approveAttempt.body.state?.approved).toBe(false);
   const unverifiedAdopt = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
   expect(unverifiedAdopt.status).toBe(409);
   expect(unverifiedAdopt.body.error).toContain("verification");
@@ -3242,6 +3255,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   expect(adopted.body.award?.seat).toBe("New York (the default seat)");
   expect(adopted.body.award?.text).toContain("adopt it as my own reasoned award");
   expect(adopted.body.award?.text).toContain("Evidence cited:");
+  expect(adopted.body.award?.text).toContain("Jacob");
   const claimantAward = yield* callA(`${base}/api/disputes/${nyId}/award`, { headers: { cookie: nyClaimant } });
   const respondentAward = yield* callA(`${base}/api/disputes/${nyId}/award`, { headers: { cookie: nyRespondent } });
   expect(claimantAward.body.award?.hash).toBe(respondentAward.body.award?.hash);

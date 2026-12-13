@@ -32,6 +32,7 @@ import {
   loadReleaseNotices,
   loadSettlementAgreement,
   loadAward,
+  loadAwardDisclosure,
   adoptAward,
   confirmPersonalDecision,
   decideVerification,
@@ -80,6 +81,7 @@ import {
   type RespondentNotice,
   type SettlementAgreementView,
   type AwardView,
+  type AwardDisclosureView,
   type DevInboxEntry,
   type SessionUser,
   type SubmissionKindName,
@@ -237,6 +239,7 @@ export function App() {
   const [signMessage, setSignMessage] = useState<string>();
   const [settlementAgreement, setSettlementAgreement] = useState<SettlementAgreementView>();
   const [awardView, setAwardView] = useState<AwardView>();
+  const [awardDisclosure, setAwardDisclosure] = useState<AwardDisclosureView | null>();
   const [awardMessage, setAwardMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
@@ -768,6 +771,12 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       setAwardView(await loadAward(id));
+    });
+
+  const doLoadAwardDisclosure = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setAwardDisclosure(await loadAwardDisclosure(id));
     });
 
   const applyRosterAnswer = (answer: { roster?: RosterView; state?: Dispute }, message: string) => {
@@ -1972,6 +1981,26 @@ export function App() {
                   {dispute.terms.mode === "ModeD" ? ", and the arbitrator decides on the evidence — never a default award." : ", binds nobody in Mode B, and cannot be signed into a settlement."}
                 </p>
               )}
+              {dispute.terms.mode === "ModeD" && dispute.outsideMaterialDisclosed && (
+                <div className="flex flex-col gap-2">
+                  <p>AI-generated material from outside the shared record was disclosed to you before the arbitrator adopts the award:</p>
+                  {awardDisclosure === undefined ? (
+                    <button type="button" data-testid="load-award-disclosure" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadAwardDisclosure()}>
+                      Show the disclosed material
+                    </button>
+                  ) : awardDisclosure === null ? (
+                    <p>No disclosure record stands yet for this version.</p>
+                  ) : (
+                    <ul className="list-disc pl-6" data-testid="award-disclosure">
+                      {awardDisclosure.items.length > 0 ? (
+                        awardDisclosure.items.map((item) => <li key={item}>{item}</li>)
+                      ) : (
+                        <li>No AI-generated material from outside the shared record was identified in this draft.</li>
+                      )}
+                    </ul>
+                  )}
+                </div>
+              )}
               {dispute.phase === "Delivered" && !dispute.respondentAbsent && canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true) && (
                 <div className="flex flex-col gap-2">
                   <label className="flex items-start gap-2">
@@ -2229,9 +2258,15 @@ export function App() {
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
-                      Approve{reviewEditDealTerms.trim() !== "" || reviewEditReasoning.trim() !== "" ? " with my edits" : ""}
-                    </button>
+                    {dispute?.terms.mode === "ModeD" ? (
+                      <p data-testid="mode-d-no-approve">
+                        In Mode D this draft is not approved for delivery: adopt it as your own award with the Mode D steps below, or send it back.
+                      </p>
+                    ) : (
+                      <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
+                        Approve{reviewEditDealTerms.trim() !== "" || reviewEditReasoning.trim() !== "" ? " with my edits" : ""}
+                      </button>
+                    )}
                     <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doSendBackReview()}>
                       Send back to the run
                     </button>

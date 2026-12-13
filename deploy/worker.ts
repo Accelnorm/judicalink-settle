@@ -190,6 +190,7 @@ const LIVE_PROPOSAL_KEY = "liveProposal";
 const REVIEW_KEY = "reviewRecord";
 const ROSTER_KEY = "rosterSelection";
 const ROSTER_RECORD_KEY = "rosterRecord";
+const AWARD_DISCLOSURE_KEY = "awardDisclosure";
 const REVIEWER_EMAIL_HEADER = "x-reviewer-email";
 
 const headers = {
@@ -251,6 +252,14 @@ interface StoredProposal {
   bytes: string;
   hash: string;
   version: number;
+}
+
+/** The arbitrator's outside-material disclosure for one award version: the AI-generated items from outside the shared record the draft relies on, served to each party to read before adoption. */
+interface StoredAwardDisclosure {
+  version: number;
+  items: string[];
+  arbitratorEmail: string;
+  disclosedAtMs: number;
 }
 
 /** The shell's review record for one proposal version: the AI original bytes preserved, any reviewer edit beside them, and the recorded sample outcome (never the draw). */
@@ -1505,10 +1514,23 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ agreement });
   }
 
+  private readAwardDisclosure(): StoredAwardDisclosure | undefined {
+    const raw = this.ctx.storage.kv.get<string>(AWARD_DISCLOSURE_KEY);
+    if (raw === undefined) return undefined;
+    try {
+      const parsed = JSON.parse(raw) as StoredAwardDisclosure;
+      return typeof parsed.version === "number" && Array.isArray(parsed.items) && typeof parsed.arbitratorEmail === "string" ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** The signed award built from this dispute's awarded record alone, or undefined where no award stands. */
   private async awardFor(state: Dispute): Promise<ArbitratorAward | undefined> {
     const stored = this.readLiveProposal();
     if (stored === undefined || stored.version !== state.current.version || !this.proposalDeliveredFor(state, stored.version)) return undefined;
+    const disclosure = this.readAwardDisclosure();
+    if (disclosure === undefined || disclosure.version !== state.current.version) return undefined;
     const profile = profileById(state.neutral);
     const signature = await awardSignatureFor(kvAdapter(this.ctx.storage.kv), {
       disputeId: this.ctx.id.toString(),
@@ -1522,6 +1544,21 @@ export class DisputeObject extends DurableObject<AppEnv> {
       documentHash: stored.hash,
       arbitratorName: profile?.name ?? signature?.arbitratorEmail ?? "the assigned arbitrator",
       signature,
+      outsideMaterial: disclosure.items,
+    });
+  }
+
+  /** The outside-material disclosure for this award version, as either party reads it before adoption. */
+  private async awardDisclosureView(request: Request): Promise<Response> {
+    if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "the award disclosure is for a party of this dispute" }, 403);
+    const state = await this.stateNow();
+    const disclosure = this.readAwardDisclosure();
+    return json({
+      disclosure: disclosure !== undefined && disclosure.version === state.current.version ? disclosure : null,
+      state: this.partyStateView(state),
     });
   }
 
@@ -1577,9 +1614,23 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (!canDiscloseOutsideMaterial(state, "Neutral")) {
         return refused("Outside material is disclosed by the assigned arbitrator while the AI-drafted award is proposed, before they rely on it; nothing was changed.");
       }
+      const stored = this.readLiveProposal();
+      if (stored === undefined || stored.version !== state.current.version) {
+        return refused("No stored AI-drafted award stands to disclose material from; nothing was changed.");
+      }
+      const content = JSON.parse(stored.bytes) as ProposalContent;
+      const items = content.citations.map((citation) => citation.citation);
       const applied = await this.apply({ type: "discloseOutsideMaterial" }, neutralSender);
       if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
-      return this.reviewAnswer(applied.state, run);
+      const profile = profileById(state.neutral);
+      const record: StoredAwardDisclosure = {
+        version: state.current.version,
+        items,
+        arbitratorEmail: profile?.devReviewerEmail ?? reviewerEmail,
+        disclosedAtMs: Date.now(),
+      };
+      this.ctx.storage.kv.put(AWARD_DISCLOSURE_KEY, JSON.stringify(record));
+      return this.reviewAnswer(applied.state, run, 200, { disclosure: record });
     }
     if (action === "confirm-personal-decision") {
       if (!state.california) return refused("The personal-decision confirmation is for a California seat or governing law; this dispute's seat is New York by default. Nothing was changed.");
@@ -1603,6 +1654,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     if (!state.outsideMaterialDisclosed) {
       return refused("AI-generated material from outside the record must be disclosed to the parties before the arbitrator relies on it: disclose it first, then adopt. No award was issued.");
+    }
+    const disclosureRecord = this.readAwardDisclosure();
+    if (disclosureRecord === undefined || disclosureRecord.version !== state.current.version) {
+      return refused("The outside-material disclosure on record is not for this award version: disclose this version's material to the parties first, then adopt. No award was issued.");
     }
     if (state.california && !state.personalDecisionConfirmed) {
       return refused("California SB 574: a California Mode D award needs the arbitrator's own confirmation that they decide personally before adoption. Confirm first; no award was issued.");
@@ -2230,7 +2285,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
           if (!("error" in sampledState)) current = sampledState.state;
         }
       }
-      if (!canApprove(current, "Neutral", true)) return this.reviewAnswer(current, run, 409, { error: "The rules do not allow approving this proposal now; nothing was delivered." });
+      const heldModeD = current.terms.mode === "ModeD";
+      if (!heldModeD && !canApprove(current, "Neutral", true)) return this.reviewAnswer(current, run, 409, { error: "The rules do not allow approving this proposal now; nothing was delivered." });
       const store = this.documentStore();
       const limits = await store.privateLimits();
       const limitsSignal = proposalSignalFor(limits.claimant, limits.respondent, merits.merits);
@@ -2247,13 +2303,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
         crossCheckRan: current.current.crossCheckRan,
         escalated: current.current.escalated,
       });
-      const editedContent = withReviewEdit(originalContent, edit, label);
+      const editedContent = withReviewEdit(originalContent, edit, heldModeD ? reviewLabelFor(false) : label);
       const originalBytes = canonicalProposalBytes(originalContent);
       const originalHash = await proposalHash(originalBytes);
       const editedBytes = canonicalProposalBytes(editedContent);
       const editedHash = await proposalHash(editedBytes);
-      const applied = await this.apply({ type: "approve", edited: true }, neutralSender);
-      if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
+      let appliedState = current;
+      if (!heldModeD) {
+        const approved = await this.apply({ type: "approve", edited: true }, neutralSender);
+        if ("error" in approved) return this.reviewAnswer(approved.state, run, approved.status, { error: approved.error });
+        appliedState = approved.state;
+      }
       this.ctx.storage.kv.put(LIVE_PROPOSAL_KEY, JSON.stringify({ bytes: editedBytes, hash: editedHash, version: editedContent.version } satisfies StoredProposal));
       const previous = this.readReview();
       this.saveReview({
@@ -2268,7 +2328,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         assignedReviewerEmail: previous?.assignedReviewerEmail,
         reviewerEmail: reviewerEmail !== "" ? reviewerEmail : previous?.reviewerEmail,
         edited: true,
-        outcome: "approved",
+        outcome: heldModeD ? "award-draft" : "approved",
       });
       const next: StoredLiveRun = {
         ...run,
@@ -2283,17 +2343,19 @@ export class DisputeObject extends DurableObject<AppEnv> {
         proposalVersion: editedContent.version,
       };
       this.saveLiveRun(next);
-      return this.reviewAnswer(applied.state, next);
+      return this.reviewAnswer(appliedState, next);
     }
 
     if (!canApprove(state, "Neutral", edited)) {
       return this.reviewAnswer(state, run, 409, {
         error:
-          state.neutral < 0
-            ? "No neutral is assigned yet: assign a neutral first (through roster selection), then approve. Nothing was changed and nothing was delivered."
-            : state.approved
-              ? "This proposal was already approved by a reviewer; it is delivered by the run's delivery step. Nothing was changed."
-              : "The rules do not allow approving this proposal now; nothing was changed and nothing was delivered.",
+          state.terms.mode === "ModeD"
+            ? "In Mode D this draft is not approved for delivery: the arbitrator adopts it as their own award through the award steps below, and only adoption issues an award. Nothing was changed and nothing was delivered."
+            : state.neutral < 0
+              ? "No neutral is assigned yet: assign a neutral first (through roster selection), then approve. Nothing was changed and nothing was delivered."
+              : state.approved
+                ? "This proposal was already approved by a reviewer; it is delivered by the run's delivery step. Nothing was changed."
+                : "The rules do not allow approving this proposal now; nothing was changed and nothing was delivered.",
       });
     }
     if (this.assignedMismatch(reviewerEmail)) {
@@ -2424,6 +2486,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (signingRoute !== null) return this.signing(request);
     const agreementRoute = /^\/api\/disputes\/[^/]+\/settlement-agreement$/.exec(new URL(request.url).pathname);
     if (agreementRoute !== null) return this.settlementAgreement(request);
+    const awardDisclosureRoute = /^\/api\/disputes\/[^/]+\/award-disclosure$/.exec(new URL(request.url).pathname);
+    if (awardDisclosureRoute !== null) return this.awardDisclosureView(request);
     const awardRoute = /^\/api\/disputes\/[^/]+\/award(?:\/(disclose-outside-material|confirm-personal-decision|decide-verification|adopt))?$/.exec(new URL(request.url).pathname);
     if (awardRoute !== null) {
       return awardRoute[1] !== undefined ? this.awardAction(request, awardRoute[1] ?? "") : this.awardDocument(request);
@@ -3211,6 +3275,28 @@ export default {
         }
       }
       return answer;
+    }
+    const awardDisclosureMatch = /^\/api\/disputes\/([^/]+)\/award-disclosure$/.exec(url.pathname);
+    if (awardDisclosureMatch) {
+      const id = awardDisclosureMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; the award disclosure is for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      return stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/award-disclosure`, {
+          method: "GET",
+          headers: { [ACTING_AS]: gate.party },
+        }),
+      );
     }
     const awardMatch = /^\/api\/disputes\/([^/]+)\/award(?:\/(disclose-outside-material|confirm-personal-decision|decide-verification|adopt))?$/.exec(url.pathname);
     if (awardMatch) {
