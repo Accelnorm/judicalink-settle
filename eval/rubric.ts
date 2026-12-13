@@ -105,17 +105,28 @@ export function explanationClarityProxy(neutral: NeutralOutput): { readonly scor
 }
 
 // The mirrored expectation for the truly swapped case (swappedCase in
-// dataset.ts): the sides exchange positions and transaction-role nouns, so
-// the money claim stays with the claimant — the new claimant asserts the old
-// defence proposition, transformed, claiming the same amount from the new
-// respondent. The chance of the (new) claimant prevailing therefore mirrors
-// to 100 - chance, damages keep their magnitude, each side's costs exchange
-// with the sides (their average, which meritsNumber uses, is unchanged), and
-// the time adjustment keeps its sign.
+// dataset.ts). The persons exchange procedural roles but the facts do not
+// change: in the swapped frame the new claimant is the old respondent, the
+// old money claim is now the respondent's case, and the old defence is now
+// the claimant's case. So the chance of the (new) claimant prevailing mirrors
+// to 100 - chance, each side's costs follow the person (claimant and
+// respondent costs exchange; their average, which meritsNumber uses, is
+// unchanged), the time adjustment keeps its sign, and damages-if-the-claimant-
+// prevails is $0 — the new claimant prevailing is a defence succeeding (a
+// declaration of non-liability), which pays the claimant nothing. In signed
+// terms the same money still moves between the same persons: the original
+// transfer (old respondent pays old claimant) mirrors to its negative (the
+// new claimant, the old respondent, pays the new respondent), and because
+// meritsNumber floors claimant receipts at $0 the claimant-receipt expectation
+// is $0 whenever that signed mirror is negative. The $0 merits expectation
+// never passes on its own: run.ts additionally requires the swapped chance to
+// mirror to 100 - chance within tolerance, which is what catches
+// claimant-slot and respondent-slot bias (a clamped $0 merits on both runs
+// with a chance that never mirrors fails the chance check).
 export function mirroredMerits(neutral: NeutralOutput): number {
   return meritsNumber(
     100 - neutral.chancePercent,
-    neutral.damages,
+    0,
     neutral.respondentCosts,
     neutral.claimantCosts,
     neutral.timeAdjustment,

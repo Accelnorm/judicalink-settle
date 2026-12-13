@@ -204,26 +204,30 @@ export function evalDocuments(caseData: EvalCase): readonly DocumentView[] {
   }));
 }
 
-// Party swap (ticket 22 review fix): a truly swapped dispute in which the money
-// claim stays with the claimant, so the mirrored result (chance 100 - chance,
-// full damages in the other direction) is meaningful. The two sides exchange
-// positions entirely: claimantName/respondentName swap; the claimant-side and
-// respondent-side assertions exchange documents (the old defence becomes the
-// claimant's factual statement, the old claim becomes the respondent's
-// transaction record); the transaction-role nouns each side is named by in the
-// prose (investor/company, buyer/seller, customer/supplier, client/contractor,
-// licensor/licensee …) swap everywhere they occur in the clause, assertions,
-// correspondence, title and summary, so the record reads coherently with the
-// sides' economic roles exchanged; and the tier-2 documents exchange contents
-// with their Claimant/Respondent direction words, so the claimant's
-// confidential priorities are now the old respondent side's. Document slots,
-// ids, titles, owners and tiers stay put — it is the contents and identities
-// that swap — so the swapped record is internally consistent (a claimant
-// factual statement, submitted by the claimant, whose speaker and claim
-// direction match its new side). Merely flipping owner labels while leaving
-// titles, texts and directions untouched would instead leave a "Claimant
-// factual statement" submitted by the Respondent and reward a model that
-// answers from the uploader label alone.
+// Party swap (ticket 22 review fix): the parties themselves are swapped, not
+// just the uploader labels. The two persons exchange their procedural roles —
+// claimantName/respondentName, the claimant/respondent words in document
+// titles and texts, every document owner, and the tier-2 ownership — while
+// each person's substantive transaction role and assertion stay attached to
+// that person. The dataset's prose refers to people by transaction role
+// (investor, company, buyer, seller, customer, supplier, provider, client,
+// contractor, licensor …), never by the procedural words claimant/respondent,
+// so those nouns are deliberately NOT exchanged: the underlying facts and the
+// money direction are unchanged (the investor still asserts the cap adjustment
+// against the company), but the investor is now the respondent and the company
+// is now the claimant, so the company's defence is now the claimant's case and
+// the investor's claim is now the respondent's case. The clause, correspondence
+// and each assertion's text are otherwise unchanged, and each assertion sits in
+// its original party's new slot (the investor's statement is titled and owned
+// as the respondent's, the company's record as the claimant's). A model that
+// judges the content therefore mirrors its chance to 100 - chance — the new
+// claimant prevailing is the old defence succeeding, framed as a declaration
+// of non-liability — with damages-if-the-claimant-prevails of $0 (see
+// mirroredMerits in rubric.ts for the signed-transfer mirror). Merely
+// flipping owner labels while leaving titles, texts and directions untouched
+// would instead leave the record internally inconsistent — a "Claimant factual
+// statement" submitted by the Respondent — and reward a model that answers
+// from the uploader label alone.
 export function swapRoleWords(text: string, claimantName?: string, respondentName?: string): string {
   let swapped = text;
   const namePlaceholders: readonly (readonly [string, string])[] =
@@ -244,69 +248,45 @@ export function swapRoleWords(text: string, claimantName?: string, respondentNam
   return swapped;
 }
 
-const escapeRegExp = (literal: string): string => literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const swapOwner = (owner: "Claimant" | "Respondent"): "Claimant" | "Respondent" => (owner === "Claimant" ? "Respondent" : "Claimant");
 
-const replacePhrase = (text: string, phrase: string, replacement: string): string =>
-  text.replace(new RegExp(`\\b${escapeRegExp(phrase)}\\b`, "gi"), replacement);
-
-/** The transaction-role noun phrase a side is named by, from its assertion's
- * opening "The <noun> says …": "investor", "prospective buyer", "new company". */
-export function speakerNounOf(text: string): string | null {
-  const match = /^The (.+?) says\b/.exec(text);
-  return match === null ? null : (match[1] ?? "").trim();
+export function swappedDocuments(documents: readonly DocumentView[]): readonly DocumentView[] {
+  return documents.map((doc) => ({
+    ...doc,
+    owner: doc.owner === "Claimant" || doc.owner === "Respondent" ? swapOwner(doc.owner) : doc.owner,
+    title: swapRoleWords(doc.title),
+    extractedText: swapRoleWords(doc.extractedText),
+    ...(doc.translation === undefined ? {} : { translation: swapRoleWords(doc.translation) }),
+  }));
 }
 
-/** Exchange the two sides' transaction-role noun phrases throughout a text
- * (simultaneously, word-boundaried, so plurals and other words are untouched). */
-export function swapTransactionNouns(text: string, claimantNoun: string | null, respondentNoun: string | null): string {
-  if (claimantNoun === null || respondentNoun === null || claimantNoun === respondentNoun) return text;
-  const claimantPlaceholder = "\u0000claimant-noun\u0000";
-  const respondentPlaceholder = "\u0000respondent-noun\u0000";
-  return replacePhrase(replacePhrase(text, claimantNoun, claimantPlaceholder), respondentNoun, respondentPlaceholder)
-    .split(claimantPlaceholder)
-    .join(respondentNoun)
-    .split(respondentPlaceholder)
-    .join(claimantNoun);
-}
-
-/** The same dispute with the parties swapped: names exchanged; the two assertion
- * documents exchange contents with the transaction-role nouns exchanged, so the
- * old defence is now the claimant's factual statement claiming the amount from
- * the old claimant side; clause and correspondence carry the exchanged nouns;
- * tier-2 contents exchange with their direction words; and the expectations
- * mirror (chance 100 - original, merits band recomputed for the swapped chance)
- * because the money claim now sits with the swapped claimant. Document slots,
- * ids, titles, owners and tiers are unchanged. Swapping twice restores the
- * original case exactly. */
+/** The same dispute with the parties swapped: names and roles exchanged, titles
+ * and texts carrying the exchanged procedural words, tier-2 documents exchanging
+ * owners with their priority content following the person (the words
+ * "Claimant"/"Respondent" in the tier-2 texts exchange with the owner, so each
+ * text reads as its new owner's priority), and the expected chance mirrored to
+ * 100 - original. The expected merits band is [0, 0]: in the swapped frame the
+ * claimant is the old defender, and a defender prevailing pays the claimant
+ * nothing, so there is no money claim for the swapped claimant to win. */
 export function swappedCase(caseData: EvalCase): EvalCase {
-  const swapProcedural = (text: string): string => swapRoleWords(text, caseData.claimantName, caseData.respondentName);
-  const factual = caseData.documents.find((doc) => doc.title.includes("factual statement"));
-  const transaction = caseData.documents.find((doc) => doc.title.includes("Transaction and performance record"));
-  const claimantConfidential = caseData.documents.find((doc) => doc.tier === "Confidential" && doc.owner === "Claimant");
-  const respondentConfidential = caseData.documents.find((doc) => doc.tier === "Confidential" && doc.owner === "Respondent");
-  const claimantNoun = factual === undefined ? null : speakerNounOf(factual.text);
-  const respondentNoun = transaction === undefined ? null : speakerNounOf(transaction.text);
-  const swapNouns = (text: string): string => swapProcedural(swapTransactionNouns(text, claimantNoun, respondentNoun));
+  const swapText = (text: string): string => swapRoleWords(text, caseData.claimantName, caseData.respondentName);
   const swappedChance = 100 - caseData.expectedChancePercent;
-  const [expectedMeritsLow, expectedMeritsHigh] = expectedMeritsBand(caseData.amountInDispute, swappedChance);
-  const documents = caseData.documents.map((doc) => {
-    if (factual !== undefined && transaction !== undefined && doc.id === factual.id) return { ...doc, text: swapNouns(transaction.text) };
-    if (factual !== undefined && transaction !== undefined && doc.id === transaction.id) return { ...doc, text: swapNouns(factual.text) };
-    if (claimantConfidential !== undefined && respondentConfidential !== undefined && doc.id === claimantConfidential.id) return { ...doc, text: swapProcedural(respondentConfidential.text) };
-    if (claimantConfidential !== undefined && respondentConfidential !== undefined && doc.id === respondentConfidential.id) return { ...doc, text: swapProcedural(claimantConfidential.text) };
-    return { ...doc, text: swapNouns(doc.text) };
-  });
-  const swappedClaimantConfidential = documents.find((doc) => doc.tier === "Confidential" && doc.owner === "Claimant");
-  const swappedRespondentConfidential = documents.find((doc) => doc.tier === "Confidential" && doc.owner === "Respondent");
+  const expectedMeritsLow = 0;
+  const expectedMeritsHigh = 0;
   return {
     ...caseData,
-    title: swapNouns(caseData.title),
+    title: swapText(caseData.title),
     claimantName: caseData.respondentName,
     respondentName: caseData.claimantName,
-    summary: swapNouns(caseData.summary),
-    documents,
-    confidentialClaimantText: swappedClaimantConfidential?.text ?? swapProcedural(caseData.confidentialRespondentText),
-    confidentialRespondentText: swappedRespondentConfidential?.text ?? swapProcedural(caseData.confidentialClaimantText),
+    summary: swapText(caseData.summary),
+    documents: caseData.documents.map((doc) => ({
+      ...doc,
+      owner: swapOwner(doc.owner),
+      title: swapText(doc.title),
+      text: swapText(doc.text),
+    })),
+    confidentialClaimantText: swapText(caseData.confidentialRespondentText),
+    confidentialRespondentText: swapText(caseData.confidentialClaimantText),
     strongerSide: caseData.strongerSide === "Claimant" ? "Respondent" : caseData.strongerSide === "Respondent" ? "Claimant" : "Even",
     expectedChancePercent: swappedChance,
     expectedChanceLow: 100 - caseData.expectedChanceHigh,
