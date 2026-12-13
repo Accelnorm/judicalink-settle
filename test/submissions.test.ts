@@ -1,4 +1,4 @@
-// spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "An advocate sees the shared record, plus its own party's confidential material only when arguing deal terms"; spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"
+// spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "An advocate sees the shared record, plus its own party's confidential material only when arguing deal terms"; spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"; spec/submissions.md, "A party withdraws its own submission only while the record is still open"
 // Three-tier submissions at the real boundary (src/submissions.ts over the encrypted per-dispute store): scoped
 // party and neutral views, a scoped content-free audit log, advocate and merits builders that cannot take a tier 3
 // path, and the limits signal that is tier 3's only way out. Every canary below is invented for these tests.
@@ -19,6 +19,7 @@ import {
   submitSubmission,
   submissionAuditEntries,
   viewSubmissionsFor,
+  withdrawSubmission,
   type Party,
 } from "../src/submissions.ts";
 import { PRIVILEGE_WARNING_TEXT } from "../src/uploads.ts";
@@ -261,5 +262,22 @@ describe("three-tier submissions", () => {
     expect(await mismatchStore.listDocuments()).toEqual([]);
     expect(parseSubmissionInput({ tier: "Tier3PrivateLimit", kind: "document", title: "Nope", privilegeWarningSeen: true }).ok).toBe(false);
     expect(parseSubmissionInput({ tier: "Tier3PrivateLimit", amount: 5, text: "no document in tier 3", privilegeWarningSeen: true }).ok).toBe(false);
+  });
+
+  // spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "A party withdraws its own submission only while the record is still open"
+  it("withdraws only the owner's own uncited submission while submissions are open, records it, and never confirms the other side's tier 2", async () => {
+    const { store, adapter } = await seeded();
+    expect(await withdrawSubmission(store, adapter, "Claimant", 4, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
+    expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 2, 3, 4]);
+    const withdrawn = await withdrawSubmission(store, adapter, "Claimant", 2, { submissionsOpen: true, citedIds: [] });
+    expect(withdrawn).toMatchObject({ ok: true, view: { id: 2, owner: "Claimant", tier: "Tier2Confidential" }, entry: { submissionId: 2, owner: "Claimant", tier: "Tier2Confidential", withdrawn: true } });
+    expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 3, 4]);
+    const claimantLog = scopedSubmissionLogFor(await submissionAuditEntries(adapter), "Claimant");
+    expect(claimantLog.some((entry) => entry.submissionId === 2 && entry.withdrawn === true)).toBe(true);
+    expect(await withdrawSubmission(store, adapter, "Respondent", 3, { submissionsOpen: true, citedIds: [3] })).toMatchObject({ ok: false, reason: "already-cited" });
+    expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 3, 4]);
+    expect(await withdrawSubmission(store, adapter, "Claimant", 1, { submissionsOpen: false, citedIds: [] })).toMatchObject({ ok: false, reason: "not-open" });
+    expect(await withdrawSubmission(store, adapter, "Claimant", 1, { submissionsOpen: true, citedIds: [], runInFlight: true })).toMatchObject({ ok: false, reason: "run-in-flight" });
+    expect(await withdrawSubmission(store, adapter, "Claimant", 99, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
   });
 });

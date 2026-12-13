@@ -1,12 +1,14 @@
-// spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "An advocate sees the shared record, plus its own party's confidential material only when arguing deal terms"; spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"
+// spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "An advocate sees the shared record, plus its own party's confidential material only when arguing deal terms"; spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "Both parties learn only whether the proposal falls within both limits"; spec/submissions.md, "A party withdraws its own submission only while the record is still open"
 // Real party submissions at the outside-world boundary: tier 1 and tier 2 documents and arguments stored encrypted
 // per dispute, tier 3 private limits stored encrypted and readable only by this dispute's own code for the signal,
 // a content-free submission audit log scoped per viewer, and model inputs built only from the generated definitions.
 import {
   advocateInput,
+  canWithdrawSubmission,
   declassifyProposalSignal,
   meritsInput,
   viewOf,
+  withdrawnDocs,
   type Actor,
   type AdvocateInput,
   type Doc,
@@ -50,6 +52,7 @@ export interface SubmissionView {
   readonly kind: SubmissionKind;
   readonly title?: string;
   readonly text?: string;
+  readonly translation?: string;
   readonly extraction?: "extracted" | "unavailable";
   readonly language?: string;
   readonly given?: boolean;
@@ -62,6 +65,7 @@ export interface SubmissionAuditEntry {
   readonly owner: Party;
   readonly tier: SubmissionTier;
   readonly kind: SubmissionKind;
+  readonly withdrawn?: boolean;
 }
 
 /** What one party tells the platform: a tier 1 or tier 2 document or argument, or a tier 3 private limit amount. */
@@ -175,6 +179,7 @@ const documentViewOf = (doc: DocumentView): SubmissionView => ({
   kind: doc.submissionKind ?? "document",
   title: doc.title,
   text: doc.extractedText,
+  ...(doc.translation === undefined ? {} : { translation: doc.translation }),
   extraction: doc.extraction,
   language: doc.language,
 });
@@ -215,7 +220,7 @@ export async function submissionAuditEntries(store: StorageAdapter): Promise<Sub
 
 const appendAuditEntry = async (
   store: StorageAdapter,
-  entry: { readonly submissionId?: number; readonly owner: Party; readonly tier: SubmissionTier; readonly kind: SubmissionKind },
+  entry: { readonly submissionId?: number; readonly owner: Party; readonly tier: SubmissionTier; readonly kind: SubmissionKind; readonly withdrawn?: boolean },
 ): Promise<SubmissionAuditEntry> => {
   const entries = await submissionAuditEntries(store);
   const full: SubmissionAuditEntry = { seq: entries.length + 1, submissionId: entry.submissionId ?? entries.length + 1, ...entry };
@@ -283,6 +288,54 @@ export async function submitSubmission(
   if (stored === undefined) return { ok: false, reason: "invalid", message: "The submission could not be stored. Nothing was stored." };
   const entry = await appendAuditEntry(adapter, { submissionId: stored.id, owner: actor, tier: input.tier, kind: input.kind });
   return { ok: true, view: documentViewOf(stored), entry };
+}
+
+export type WithdrawVerdict =
+  | { readonly ok: true; readonly view: SubmissionView; readonly entry: SubmissionAuditEntry }
+  | { readonly ok: false; readonly reason: "not-open" | "run-in-flight" | "not-found" | "already-cited"; readonly message: string };
+
+// spec/submissions.md, "A party withdraws its own submission only while the record is still open"
+/** Withdraws one of the acting party's own tier 1 or tier 2 documents while submissions are open, no run is under way over the record, and no proposal cites or quotes it, by the generated guard, recording a withdrawn entry in the submission log: another party's document is answered as not found, so its existence and tier are never confirmed. */
+export async function withdrawSubmission(
+  store: EncryptedDocumentStore,
+  adapter: StorageAdapter,
+  actor: Party,
+  id: number,
+  opts: { readonly submissionsOpen: boolean; readonly citedIds: readonly number[]; readonly runInFlight?: boolean },
+): Promise<WithdrawVerdict> {
+  if (!opts.submissionsOpen) {
+    return { ok: false, reason: "not-open", message: "Submissions are open for a filed dispute before it closes; withdrawal is no longer allowed. Nothing was withdrawn." };
+  }
+  const drafting = opts.runInFlight === true;
+  if (drafting) {
+    return { ok: false, reason: "run-in-flight", message: "A round is under way over this record, so withdrawing a submission could change material already in use. Withdrawal is allowed again once the round has drafted. Nothing was withdrawn." };
+  }
+  const documents = await store.listDocuments();
+  const withdrawal = {
+    docs: docsOf(documents),
+    id,
+    by: actor,
+    open: opts.submissionsOpen,
+    drafting,
+    citedOrQuoted: [...opts.citedIds],
+  };
+  if (!canWithdrawSubmission(withdrawal)) {
+    const found = documents.find((doc) => doc.id === id);
+    if (found === undefined || found.owner !== actor) {
+      return { ok: false, reason: "not-found", message: "There is no such submission of yours in this dispute. Nothing was withdrawn." };
+    }
+    return { ok: false, reason: "already-cited", message: "This document is cited or quoted by a proposal version, so it stays on the record while that version stands. Nothing was withdrawn." };
+  }
+  if (withdrawnDocs(withdrawal).some((doc) => doc.id === id)) {
+    return { ok: false, reason: "already-cited", message: "This document is cited or quoted by a proposal version, so it stays on the record while that version stands. Nothing was withdrawn." };
+  }
+  const removed = await store.removeDocument(id);
+  if (removed === undefined) {
+    return { ok: false, reason: "not-found", message: "There is no such submission of yours in this dispute. Nothing was withdrawn." };
+  }
+  const view = documentViewOf(removed);
+  const entry = await appendAuditEntry(adapter, { submissionId: removed.id, owner: actor, tier: view.tier, kind: view.kind, withdrawn: true });
+  return { ok: true, view, entry };
 }
 
 /** One advocate's request built by the generated builder from tier 1 and, for deal terms only, this side's own tier 2: no tier 3 parameter exists on this path. */
