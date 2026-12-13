@@ -520,9 +520,11 @@ describe("live Mode B proposal", () => {
     expect(absent.paid).toEqual(["Claimant"]);
     expect(feesPaid(absent)).toBe(true);
     expect(canPay(absent, "Respondent")).toBe(false);
-    expect(disclosuresSufficient(absent, true, false)).toBe(true);
+    expect(disclosuresSufficient(absent, true, false)).toBe(false);
     expect(disclosuresSufficient(absent, false, true)).toBe(false);
+    expect(disclosuresSufficient(absent, true, true)).toBe(true);
     expect(disclosuresSufficient(served, true, false)).toBe(false);
+    expect(disclosuresSufficient(served, false, true)).toBe(false);
     expect(disclosuresSufficient(served, true, true)).toBe(true);
     const drafted = draft(startRun(absent, "Platform"), "Platform", 5, [1], 5);
     expect(drafted.current.respondentAbsent).toBe(true);

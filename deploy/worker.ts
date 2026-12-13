@@ -680,10 +680,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     let record = this.rosterRecord();
     const partyView = (sel: RosterSelection, rec: RosterRecord) =>
       partyRosterView(sel, rec, (caller === "Claimant" || caller === "Respondent" ? caller : "Claimant") as "Claimant" | "Respondent");
-    const viewOf = (candidate: Dispute): Dispute =>
-      caller === "Operator" || caller === "Platform" ? candidate : this.partyStateView(candidate);
+    const viewOf = (candidate: Dispute): Dispute => this.partyStateView(candidate);
     if (request.method === "GET" && action === undefined) {
-      if (caller === "Operator") return json({ selection, roster: operatorRosterView(selection, record), state });
+      if (caller === "Operator") return json({ selection, roster: operatorRosterView(selection, record), state: viewOf(state) });
       if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "the roster is viewed by a party of this dispute or the operator" }, 403);
       return json({ selection, roster: partyView(selection, record), state: viewOf(state) });
     }
@@ -1071,7 +1070,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
     );
     if (result.ok) {
       await this.issueReleaseNotices(result.state).catch(() => undefined);
-      if (result.state.respondentAbsent) await this.reconcileDisclosuresShown().catch(() => undefined);
       return { state: result.state };
     }
     return { error: result.error, status: result.status, state: result.state ?? (await this.stateNow()) };
@@ -1087,30 +1085,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
       issuedAtMs: Date.now(),
     });
     await recordReleaseNotices(kvAdapter(this.ctx.storage.kv), entries);
-  }
-
-  private async reconcileDisclosuresShown(): Promise<void> {
-    const state = await this.stateNow();
-    if (!state.respondentAbsent || state.neutral >= 0) return;
-    const record = this.rosterRecord();
-    for (const idText of Object.keys(record.shown)) {
-      const neutral = Number(idText);
-      if (!Number.isSafeInteger(neutral) || neutral <= 0) continue;
-      const shown = record.shown[idText] ?? {};
-      if (!disclosuresSufficient(state, shown.Claimant === true, shown.Respondent === true)) continue;
-      const selection = this.rosterSelection();
-      if (selection.disclosed.includes(neutral) || !rosterCanDisclose(selection, "Platform", neutral)) continue;
-      if (state.log.some((entry) => entry.tag === "DisclosuresShownEntry" && entry.neutral === neutral)) continue;
-      const platform = actingAs("Platform");
-      if (platform === undefined) return;
-      const recorded = await this.apply({ type: "recordDisclosuresShown", neutral }, platform);
-      if ("error" in recorded) continue;
-      const freshSelection = this.rosterSelection();
-      if (rosterCanDisclose(freshSelection, "Platform", neutral)) {
-        this.saveRosterSelection(rosterStep(freshSelection, { type: "disclose", neutral }, "Platform"));
-      }
-      this.saveRosterRecord(this.rosterHistory(this.rosterRecord(), { action: "disclosuresShown", by: "Platform", neutral }));
-    }
   }
 
   private async applyPayEvent(party: Party): Promise<{ readonly ok: boolean; readonly state: Dispute }> {
@@ -1748,8 +1722,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
   }
 
-  private async queueState(): Promise<Response> {
+  private async queueState(request: Request): Promise<Response> {
     const state = await this.stateNow();
+    const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
+    if (this.reviewReadRefusal(state, reviewerEmail) !== undefined) return json({ entry: null });
     const run = this.readLiveRun();
     const record = this.readReview();
     return json({
@@ -1764,8 +1740,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
     });
   }
 
-  private async reviewDetail(): Promise<Response> {
+  private async reviewDetail(request: Request): Promise<Response> {
     const state = await this.stateNow();
+    const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
+    const refusal = this.reviewReadRefusal(state, reviewerEmail);
+    if (refusal !== undefined) return json({ error: refusal }, 403);
     const run = this.readLiveRun();
     const record = this.readReview();
     const entry =
@@ -1798,6 +1777,30 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return assigned !== undefined && assigned !== "" && reviewerEmail !== assigned;
   }
 
+  private reviewReadRefusal(state: Dispute, reviewerEmail: string): string | undefined {
+    if (state.neutral >= 0) {
+      if (this.assignedMismatch(reviewerEmail)) {
+        return "Only the assigned neutral's reviewer account may read this dispute's review material; nothing was revealed or changed.";
+      }
+      const assigned = this.readReview()?.assignedReviewerEmail;
+      if (assigned === undefined || assigned === "") {
+        const expected = this.neutralIdentity(state).neutralEmail ?? profileById(state.neutral)?.devReviewerEmail;
+        if (expected !== undefined && expected !== null && expected !== "" && reviewerEmail !== expected) {
+          return "Only the assigned neutral's reviewer account may read this dispute's review material; nothing was revealed or changed.";
+        }
+      }
+      return undefined;
+    }
+    const profile = DEV_ROSTER.find((item) => item.devReviewerEmail === reviewerEmail);
+    if (profile === undefined) return undefined;
+    const checks = state.log.filter((entry) => entry.tag === "ConflictCheckedEntry" && entry.neutral === profile.id);
+    const latest = checks[checks.length - 1];
+    if (latest !== undefined && latest.tag === "ConflictCheckedEntry" && !latest.passed) {
+      return "Your conflict check failed for this dispute, so its review material is not shown to you; nothing was revealed or changed.";
+    }
+    return undefined;
+  }
+
   private reviewAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200, extra: Record<string, unknown> = {}): Response {
     return json({ accepted: status === 200, state, run: run ?? null, review: this.reviewView(state, run), ...extra }, status);
   }
@@ -1821,6 +1824,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const run = this.readLiveRun();
 
     if (action === "assign") {
+      const assignRefusal = this.reviewReadRefusal(state, reviewerEmail);
+      if (assignRefusal !== undefined) return json({ error: assignRefusal }, 403);
       return this.reviewAnswer(state, run, 409, {
         error:
           state.neutral >= 0
@@ -1852,6 +1857,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (neutralSender === undefined || (neutralSender as string) !== "Neutral") {
       return json({ error: "a review decision is sent by the assigned neutral" }, 403);
     }
+    const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
+    if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
 
     if (action === "send-back") {
       if (run?.stage === "held-for-reviewer") {
@@ -2131,9 +2138,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     );
     if (rosterRoute !== null) return this.roster(request, rosterRoute[1]);
     const reviewStateRoute = /^\/api\/disputes\/[^/]+\/review-state$/.exec(new URL(request.url).pathname);
-    if (reviewStateRoute !== null) return request.method === "GET" ? this.queueState() : json({ error: "method not allowed" }, 405);
+    if (reviewStateRoute !== null) return request.method === "GET" ? this.queueState(request) : json({ error: "method not allowed" }, 405);
     const reviewDetailRoute = /^\/api\/disputes\/[^/]+\/review$/.exec(new URL(request.url).pathname);
-    if (reviewDetailRoute !== null) return request.method === "GET" ? this.reviewDetail() : json({ error: "method not allowed" }, 405);
+    if (reviewDetailRoute !== null) return request.method === "GET" ? this.reviewDetail(request) : json({ error: "method not allowed" }, 405);
     const reviewActionRoute = /^\/api\/disputes\/[^/]+\/review\/(assign|approve|send-back|flag|ask-off)$/.exec(new URL(request.url).pathname);
     if (reviewActionRoute !== null) return this.reviewAction(request, reviewActionRoute[1] ?? "");
     const liveProposal = /^\/api\/disputes\/[^/]+\/proposal$/.exec(new URL(request.url).pathname);
@@ -2168,7 +2175,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
         Effect.tap(({ state }) =>
           Effect.promise(async () => {
             await this.issueReleaseNotices(state).catch(() => undefined);
-            if (state.respondentAbsent) await this.reconcileDisclosuresShown().catch(() => undefined);
           }),
         ),
         Effect.map(({ state, out }) => json({ accepted: true, state: this.partyStateView(state), out })),
@@ -2218,7 +2224,9 @@ export default {
         try {
           const stub = env.DISPUTES.get(env.DISPUTES.idFromString(record.id));
           const answer = await stub.fetch(
-            new Request(`http://dispute/api/disputes/${record.id}/review-state`, { headers: { [ACTING_AS]: "Neutral" } }),
+            new Request(`http://dispute/api/disputes/${record.id}/review-state`, {
+              headers: { [ACTING_AS]: "Neutral", [REVIEWER_EMAIL_HEADER]: gate.user.email },
+            }),
           );
           if (!answer.ok) continue;
           const entry = ((await answer.json()) as { entry?: unknown }).entry;
@@ -3156,7 +3164,7 @@ export default {
           recordConflictCheck:
             "a filed dispute's roster conflict-check result is recorded only by the platform step of roster selection, after the check runs against both parties and their related entities; a direct recordConflictCheck event records nothing",
           recordDisclosuresShown:
-            "a filed dispute's disclosures-shown record is made only by roster selection once both parties have been shown the disclosures; a direct recordDisclosuresShown event records nothing",
+            "a filed dispute's disclosures-shown record is made only by roster selection once both parties have each viewed the disclosures, with no exception when the respondent is absent; a direct recordDisclosuresShown event records nothing",
           sample:
             "the random sample for a filed dispute is drawn server-side at draft time and recorded; a direct sample event records nothing and no party can set it",
           flag:
