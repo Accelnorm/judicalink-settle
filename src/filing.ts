@@ -1,8 +1,11 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/fees.md, "The fee tier is set by the amount in dispute"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/fees.md, "Mode D adds a fixed arbitrator fee for each tier"
 // What a filing form sends, read at the boundary and checked against the spec's own filing guard before any dispute
 // exists: the kind, both parties' places, the amount, the basis (the clause in an uploaded contract, identified, or no
-// clause, so the filing is an invitation), and the claimant's acknowledgement of the notice.
-import { defaultTerms } from "../gen/clause.ts";
+// clause, so the filing is an invitation), the claimant's acknowledgement of the notice, and for a clause filing the
+// clause's mode (Mode B by default, or Mode D) and whether the seat or governing law is California, whose Mode D
+// filing is refused here unless the California safeguards are declared (the arbitrator confirms they decide
+// personally and AI use is disclosed to the parties, recorded later by the arbitrator's own steps).
+import { defaultTerms, type Mode } from "../gen/clause.ts";
 import { canFile, initial as disputeInitial, isV1Kind, type DisputeKind, type Filing } from "../gen/dispute.ts";
 import { feeTier, perPartyFee, type FeeTier } from "../gen/fees.ts";
 import { NOTICE_TEXT } from "./uploads.ts";
@@ -20,6 +23,16 @@ export const CANDIDATE_JURISDICTIONS = [
 
 /** The refusal a non-US filing meets, naming the candidate jurisdictions for later. */
 export const NON_US_MESSAGE = `v1 is US-only: both parties must be in the US, and this filing was refused. Candidate jurisdictions for later are: ${CANDIDATE_JURISDICTIONS.join(", ")}.`;
+
+/** The default seat of a Mode D dispute: New York, unless the seat or governing law is California. */
+export const DEFAULT_SEAT = "New York";
+
+/** the seat or governing law labels a filing may carry at this boundary. */
+export const SEAT_LABELS = { newYork: "New York", california: "California" } as const;
+
+/** The refusal a California Mode D filing without the safeguards meets at filing (California SB 574). */
+export const CALIFORNIA_MODE_D_MESSAGE =
+  "Mode D with a California seat or California governing law is restricted under California SB 574: it is allowed only where the arbitrator confirms they decide personally and AI use is disclosed to the parties. Declare the California safeguards, or file in Mode B or with a New York seat or governing law. Nothing was filed.";
 
 const KINDS: readonly DisputeKind[] = ["Safe", "TermSheet", "Msa", "Saas", "Services", "Consumer", "Employment", "OtherKind"];
 
@@ -52,6 +65,9 @@ export interface AcceptedFiling {
   readonly contract?: ContractInput;
   readonly tier: FeeTier;
   readonly fee: number;
+  readonly mode: Mode;
+  readonly california: boolean;
+  readonly seat: string;
 }
 
 export type FilingVerdict = { readonly ok: true; readonly accepted: AcceptedFiling } | { readonly ok: false; readonly message: string };
@@ -165,18 +181,47 @@ export function parseFiling(
   if (underClause && clauseReference === undefined) {
     return { ok: false, message: "Identify the clause in the contract (its number or its words). Nothing was filed." };
   }
+  const modeRaw = body.mode;
+  const mode: Mode = modeRaw === undefined || modeRaw === "ModeB" ? "ModeB" : modeRaw === "ModeD" ? "ModeD" : "ModeB";
+  if (modeRaw !== undefined && modeRaw !== "ModeB" && modeRaw !== "ModeD") {
+    return { ok: false, message: "The clause's mode must be Mode B (a proposal binding on signature) or Mode D (an award adopted by a human arbitrator). Nothing was filed." };
+  }
+  if (!underClause && mode === "ModeD") {
+    return { ok: false, message: "Mode D is an option of the clause in the contract; a filing with no clause is an invitation and stays in Mode B. Nothing was filed." };
+  }
+  const seatOf = (field: string, label: string): string | { message: string } | undefined => {
+    const value = body[field];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string") return { message: `The ${label} does not look like a place. Nothing was filed.` };
+    const trimmed = value.trim();
+    if (trimmed === "") return undefined;
+    if (trimmed.length > 200) return { message: `The ${label} is too long. Nothing was filed.` };
+    const lower = trimmed.toLowerCase();
+    if (lower === "new york" || lower === "ny" || lower === "new york state") return SEAT_LABELS.newYork;
+    if (lower === "california" || lower === "ca") return SEAT_LABELS.california;
+    return { message: `v1's seat is New York by default, and a California seat or governing law is the restricted case; this filing's ${label} (${trimmed}) is not offered. Nothing was filed.` };
+  };
+  const seat = seatOf("seat", "seat");
+  if (seat !== undefined && typeof seat === "object") return { ok: false, message: seat.message };
+  const governingLaw = seatOf("governingLaw", "governing law");
+  if (governingLaw !== undefined && typeof governingLaw === "object") return { ok: false, message: governingLaw.message };
+  const california = body.california === true || seat === SEAT_LABELS.california || governingLaw === SEAT_LABELS.california;
+  const californiaSafeguards = body.californiaSafeguards === true;
+  if (california && mode === "ModeD" && !californiaSafeguards) {
+    return { ok: false, message: CALIFORNIA_MODE_D_MESSAGE };
+  }
   const filing: Filing = {
     kind,
     claimantInUs,
     respondentInUs,
     underClause,
-    terms: defaultTerms,
+    terms: { ...defaultTerms, mode },
     amount,
     emailVerified: context.emailVerified,
     noticeAcknowledged: true,
     rulesVersion: context.rulesVersion,
-    california: false,
-    californiaSafeguards: false,
+    california,
+    californiaSafeguards,
   };
   if (!canFile(disputeInitial, "Claimant", filing)) {
     return { ok: false, message: "The filing does not meet the Platform Rules in force. Nothing was filed." };
@@ -195,6 +240,9 @@ export function parseFiling(
       contract,
       tier: feeTier(amount),
       fee: perPartyFee(amount, filing.terms.mode === "ModeD"),
+      mode,
+      california,
+      seat: california ? SEAT_LABELS.california : SEAT_LABELS.newYork,
     },
   };
 }

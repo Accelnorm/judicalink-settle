@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: Human review before delivery"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"; spec/dispute.md, "Turning review off takes both parties or the clause"; spec/dispute.md, "Every delivered proposal says whether a person reviewed it"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"
+// spec/dispute.md, "Story: Human review before delivery"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"; spec/dispute.md, "Turning review off takes both parties or the clause"; spec/dispute.md, "Every delivered proposal says whether a person reviewed it"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"
 // The human-review gate at the outside-world boundary: the server-side sample draw for disputes under $50k (the spec's
 // `sample` event takes the drawn outcome as its input), when a proposal is waiting in the reviewer queue, and parsing
 // a reviewer's edits. The draw uses WebCrypto randomness server-side; the byte itself is never stored or shown.
@@ -22,9 +22,15 @@ export function shouldDrawSample(state: Dispute): boolean {
   return !state.demo && state.phase === "Proposed" && !state.approved && state.amount < REVIEW_FLOOR && !reviewTurnedOff(state);
 }
 
+/** Whether this Mode D draft waits for the assigned arbitrator to adopt it as their own award. */
+export function awaitingAdoption(state: Dispute): boolean {
+  return state.terms.mode === "ModeD" && state.phase === "Proposed" && !state.approved && !state.demo;
+}
+
 /** Why a proposal waits for a reviewer, in the spec's own terms, or undefined when no review is required. */
 export function reviewReason(state: Dispute): string | undefined {
   if (state.demo) return undefined;
+  if (awaitingAdoption(state)) return "Mode D: awaiting the arbitrator's adoption";
   if (state.current.escalated) return "cross-check escalated";
   if (state.flagged) return "flagged by a party";
   if (state.sampled) return "random sample";
@@ -39,9 +45,10 @@ export type ReviewStatus = "in-progress" | "not-required" | "awaiting-review" | 
 /** The status of a dispute's review gate from its machine state and run stage. */
 export function reviewStatusOf(state: Dispute, stage: string | undefined, sentBack: boolean): ReviewStatus {
   if (stage === "held-for-reviewer") return "held-for-reviewer";
+  if (state.phase === "Awarded") return "approved";
   if (state.phase === "Delivered") return state.approved ? "delivered-reviewed" : "delivered-unreviewed";
   if (state.phase === "Proposed" && state.approved) return "approved";
-  if (state.phase === "Proposed" && reviewRequired(state)) return "awaiting-review";
+  if (state.phase === "Proposed" && (reviewRequired(state) || awaitingAdoption(state))) return "awaiting-review";
   if (sentBack && state.phase === "Drafting") return "sent-back";
   if (state.phase === "Proposed") return "not-required";
   return "in-progress";
@@ -95,7 +102,7 @@ export function reviewQueueEntry(args: {
       flagged: state.flagged,
     };
   }
-  if (state.phase !== "Proposed" || state.approved || !reviewRequired(state)) return undefined;
+  if (state.phase !== "Proposed" || state.approved || (!reviewRequired(state) && !awaitingAdoption(state))) return undefined;
   return {
     disputeId: args.disputeId,
     version: state.current.version,
