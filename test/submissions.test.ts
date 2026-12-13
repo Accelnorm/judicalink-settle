@@ -275,6 +275,7 @@ describe("three-tier submissions", () => {
     expect(await withdrawSubmission(store, "Respondent", 3, { submissionsOpen: true, citedIds: [3] })).toMatchObject({ ok: false, reason: "already-cited" });
     expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 3, 4]);
     expect(await withdrawSubmission(store, "Claimant", 1, { submissionsOpen: false, citedIds: [] })).toMatchObject({ ok: false, reason: "not-open" });
+    expect(await withdrawSubmission(store, "Claimant", 1, { submissionsOpen: true, citedIds: [], runInFlight: true })).toMatchObject({ ok: false, reason: "run-in-flight" });
     expect(await withdrawSubmission(store, "Claimant", 99, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
   });
 });

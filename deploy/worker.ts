@@ -155,6 +155,7 @@ import {
   mergeEvents,
   parseRoundResponse,
   proposalApiView,
+  quotedDocumentIds,
   type Party as ApiParty,
   type TokenAuditEntry,
 } from "../src/partyapi.ts";
@@ -1354,7 +1355,27 @@ export class DisputeObject extends DurableObject<AppEnv> {
     for (const entry of state.log) {
       if (entry.tag === "ProposalEntry") for (const id of entry.evidence) citedIds.add(id);
     }
-    const verdict = await withdrawSubmissionRecord(this.documentStore(), party, submissionId, { submissionsOpen: true, citedIds: [...citedIds] });
+    const proposalTexts: string[] = [];
+    for (const stored of [this.readLiveProposal(), this.readDeliveredProposal()]) {
+      if (stored === undefined) continue;
+      try {
+        const content = JSON.parse(stored.bytes) as ProposalContent;
+        proposalTexts.push(content.merits.reasoning, content.dealTerms);
+      } catch {
+        // An unreadable stored proposal quotes nothing this check can see.
+      }
+    }
+    if (proposalTexts.length > 0) {
+      const storedDocs = await this.documentStore().listDocuments();
+      for (const id of quotedDocumentIds(proposalTexts, storedDocs.map((doc) => ({ id: doc.id, text: doc.extractedText, translation: doc.translation })))) {
+        citedIds.add(id);
+      }
+    }
+    const verdict = await withdrawSubmissionRecord(this.documentStore(), party, submissionId, {
+      submissionsOpen: true,
+      citedIds: [...citedIds],
+      runInFlight: state.phase === "Drafting",
+    });
     if (!verdict.ok) {
       return json({ accepted: false, error: verdict.message }, verdict.reason === "not-found" ? 404 : 409);
     }
@@ -3800,6 +3821,11 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
           "At most 3 rounds",
           rate,
         );
+      }
+      if (parsed.response.kind === "no-response") {
+        await appendTokenAudit(env, id, auth, ctx.party, "noResponse", true, before.log.length, before.log.length);
+        const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
+        return json({ accepted: true, action: "respond", responseKind: "no-response", ...status });
       }
       let submissionView: unknown;
       if (parsed.response.kind === "submission") {

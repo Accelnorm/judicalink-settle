@@ -3984,6 +3984,7 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect(proposalBefore32.body.proposal).toBeNull();
   expect(proposalBefore32.body.links?.web).toContain(`/#${disputeId}`);
   expect((yield* callApi(`${base}/v1/disputes/${disputeId}/proposal`, { headers: bearer(chosenMade.body.token ?? "") })).status).toBe(403);
+  expect((yield* postApi(`/v1/disputes/${disputeId}/rounds/respond`, token, {}, "round-32-empty")).status).toBe(400);
   expect((yield* postApi(`/v1/disputes/${disputeId}/rounds/respond`, token, { response: "no-response" }, "round-32-early")).status).toBe(409);
   expect((yield* postApi(`/v1/disputes/${disputeId}/rounds/respond`, roToken, { response: "no-response" }, "round-32-ro")).status).toBe(403);
 
@@ -4079,7 +4080,16 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   const noResponse32 = yield* postApi(`/v1/disputes/${disputeId}/rounds/respond`, respToken, { response: "no-response" }, "round-32-noresp");
   expect(noResponse32.status).toBe(200);
   expect(noResponse32.body.responseKind).toBe("no-response");
-  expect(noResponse32.body.phase).toBe("Open");
+  expect(noResponse32.body.phase).toBe("Delivered");
+  const afterNoResponse32 = yield* postApi(
+    `/v1/disputes/${disputeId}/rounds/respond`,
+    respToken,
+    { submission: { tier: "Tier1Shared", kind: "argument", title: "respondent round two", text: "Respondent round two evidence 3205 after saying no response.", privilegeWarningSeen: true } },
+    "round-32-after-noresp",
+  );
+  expect(afterNoResponse32.status).toBe(200);
+  expect(afterNoResponse32.body.responseKind).toBe("submission");
+  expect(afterNoResponse32.body.phase).toBe("Open");
   const eventsAfterRounds32 = yield* callApi(`${base}/v1/disputes/${disputeId}/events?cursor=${cursor32}`, { headers: bearer(token) });
   expect((eventsAfterRounds32.body.events ?? []).some((event) => event.type === "DeliveredEntry" && event.notification === "new-proposal-delivered")).toBe(true);
 
