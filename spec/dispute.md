@@ -874,7 +874,8 @@ pure def stepSettledVersionNeverChanges(before: Dispute, after: Dispute): bool =
 
 The AI drafts the award; the assigned arbitrator reviews it and adopts it
 as their own reasoned award. The award rests on the evidence, so there is
-no default award, even when a party took no part.
+no default award, even when a party took no part. The default seat is
+New York; a California seat or governing law is the restricted case below.
 
 ```quint
 pure def canAdopt(d: Dispute, by: Actor): bool =
