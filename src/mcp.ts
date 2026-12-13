@@ -4,6 +4,9 @@
 // forwarded unchanged, and refusals come back as that endpoint's error. There is deliberately no tool for signing,
 // consenting, setting private limits or paying: those reach the person as the API's human-step links. The server
 // never asserts a channel: acting party and channel are derived server-side from the token, exactly as over /v1.
+// The one exception is get_clause (ticket 34): the public, no-sign-in /v1/clause endpoint, called here with the
+// transport token forwarded unchanged but not needed by that endpoint; the tool itself asks for no extra sign-in
+// beyond this server's own transport as built, and any valid token scope may call it (it reveals no party data).
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
@@ -47,6 +50,22 @@ export interface McpToolDefinition {
 }
 
 export const MCP_TOOLS: readonly McpToolDefinition[] = [
+  {
+    name: "get_clause",
+    description: `Get the model clause for the options a user would tick on the clause builder page (GET /v1/clause): the variant (TermSheetSafe or MsaSaasServices), ModeB or ModeD, cost penalty on or off, who pays the fee (claimantPercent), the model (DefaultModel, Claude or Gemini) and the review setting. Returns the clause text from the same function as the builder page, the Platform Rules version it refers to and that Rules' URL. This tool is read-only and public over HTTP (no sign-in there, rate-limited per IP); over MCP it needs no extra sign-in beyond this server's own transport token as built, and any valid token scope may call it. While the wording is DRAFT the result's draft flag and draftMarker say so and the clause text says DRAFT too. ${PARTY_MATERIAL_TOOL_NOTE}`,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        variant: { type: "string", enum: ["TermSheetSafe", "MsaSaasServices"], description: "TermSheetSafe for a term sheet or SAFE (the default), or MsaSaasServices for an MSA, SaaS or services agreement." },
+        mode: { type: "string", enum: ["ModeB", "ModeD"], description: "ModeB (the default) or ModeD." },
+        costPenalty: { type: "boolean", description: "Turn the cost-penalty paragraph on (default off)." },
+        claimantPercent: { type: "integer", minimum: 0, maximum: 100, description: "How much of the fee the claimant pays, as a whole percentage (50 by default; the builder page ticks 50, 100 or 0)." },
+        model: { type: "string", enum: ["DefaultModel", "Claude", "Gemini"], description: "DefaultModel (the default), Claude or Gemini." },
+        review: { type: "string", enum: ["ReviewAsRequired", "ReviewAlways", "ReviewOff"], description: "ReviewAsRequired (the default), ReviewAlways or ReviewOff." },
+      },
+    },
+  },
   {
     name: "file_dispute",
     description: `File a new dispute for the person this token belongs to (POST /v1/disputes). The filing then waits for that person to acknowledge the "we don't represent you" notice in the web app; the result carries those human-step links. A token can never acknowledge the notice, sign, consent, set a private limit or pay. ${PARTY_MATERIAL_TOOL_NOTE}`,
@@ -179,6 +198,14 @@ export function createMcpServer(callApi: McpApiCaller): Server {
     const needDispute = (): ReturnType<typeof textResult> | undefined =>
       dispute === "" ? textResult({ error: { code: "dispute_id_required", message: "Name the disputeId. Nothing was revealed or changed." } }, true) : undefined;
     switch (name) {
+      case "get_clause": {
+        const query = new URLSearchParams();
+        for (const [key, value] of Object.entries(pick(args, ["variant", "mode", "costPenalty", "claimantPercent", "model", "review"]))) {
+          query.set(key, String(value));
+        }
+        const suffix = query.toString();
+        return answered({ method: "GET", path: suffix === "" ? "/v1/clause" : `/v1/clause?${suffix}` });
+      }
       case "file_dispute": {
         const body = pick(args, ["kind", "amount", "respondentName", "respondentEmail", "claimantInUs", "respondentInUs", "underClause", "clauseReference", "contract"]);
         return answered({ method: "POST", path: "/v1/disputes", body, idempotencyKey: stringOf(args, "idempotencyKey") });

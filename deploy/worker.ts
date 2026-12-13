@@ -61,6 +61,10 @@
 //                                          audit log through the machine's verifyCompany event, sender Platform
 //   GET  /api/disputes/:id/settlement-agreement  the signed settlement agreement either party can download, once settled
 //   GET  /api/roster                        the dev roster's public profiles (licence and jurisdiction, no affiliations)
+//   GET /v1/clause                          the public, no-sign-in model-clause endpoint (ticket 34, src/clauseApi.ts):
+//                                           the builder's options in, the same builder text plus the Rules version
+//                                           in force and its URL out; rate-limited per IP (hashed, counter only) and
+//                                           cacheable with an ETag keyed by that Rules version
 //   GET /v1/disputes/:id/submissions        the party API's scoped submission list (ticket 32; tier 3 never listed)
 //   DELETE /v1/disputes/:id/submissions/:subId  withdraw the party's own tier 1/2 submission while allowed (ticket 32)
 //   GET /v1/disputes/:id/proposal          the party API's sanitized proposal reading: quoted party material only in marked fields (ticket 32)
@@ -182,6 +186,7 @@ import {
   type OAuthClientRecord,
 } from "../src/mcpauth.ts";
 import { PLATFORM_RULES_VERSIONS, rulesTextHash, rulesTextToServe } from "../src/clauseContent.ts";
+import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
 import { EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
@@ -3752,6 +3757,7 @@ async function handleMcp(request: Request, env: AppEnv, url: URL): Promise<Respo
         method: call.method,
         headers: {
           authorization: `Bearer ${presented}`,
+          ...((request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")) ? { "cf-connecting-ip": request.headers.get("cf-connecting-ip") ?? (request.headers.get("x-forwarded-for") ?? "").split(",")[0]?.trim() ?? "" } : {}),
           ...(call.method === "POST" ? { "content-type": "application/json", "idempotency-key": call.idempotencyKey ?? crypto.randomUUID() } : {}),
         },
         body: call.method === "POST" ? JSON.stringify(call.body ?? {}) : undefined,
@@ -3873,7 +3879,57 @@ async function handleOAuth(request: Request, env: AppEnv, url: URL): Promise<Res
   return oauthError("not_found", "No such OAuth endpoint.", 404);
 }
 
+const clientIpOf = (request: Request): string =>
+  request.headers.get("cf-connecting-ip")?.trim() || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+
+const clauseRateTokenIdOf = async (request: Request): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(clientIpOf(request)));
+  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `clause-api:${hex.slice(0, 32)}`;
+};
+
+async function handleClause(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  const rateAnswer = await registryCall(env, "/apirate", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tokenId: await clauseRateTokenIdOf(request), nowMs: Date.now() }),
+  });
+  const rateVerdict = (await rateAnswer.json()) as { ok: boolean; limit: number; remaining: number; resetAtMs: number };
+  const rate = rateHeadersOf(rateVerdict);
+  if (request.method !== "GET") {
+    return apiError("method_not_allowed", "The clause endpoint is a read-only GET. Nothing was returned.", 405, undefined, rate);
+  }
+  if (!rateVerdict.ok) {
+    return apiError("rate_limited", "This address is rate-limited for the clause endpoint for now; the rate-limit headers say when it resets. Nothing was returned.", 429, undefined, rate);
+  }
+  const parsed = parseClauseOptions(Object.fromEntries(url.searchParams));
+  if (!parsed.ok) {
+    return apiError("invalid_clause_options", parsed.message, 400, "A clause sets the mode, the cost penalty, the fee allocation, the model and review", rate);
+  }
+  const rulesAnswer = await registryCall(env, "/rules");
+  const rulesBody = (await rulesAnswer.json().catch(() => ({}))) as {
+    version?: number;
+    versions?: readonly { readonly number: number; readonly textHash: number; readonly text?: string }[];
+  };
+  const version = rulesBody.version;
+  const entry = version === undefined ? undefined : rulesBody.versions?.find((item) => item.number === version);
+  if (!rulesAnswer.ok || version === undefined || entry === undefined) {
+    return apiError("rules_unavailable", "The published Platform Rules in force could not be read, so no clause referring to them is returned.", 502, "A published Rules version never changes, and earlier versions stay readable", rate);
+  }
+  if (typeof entry.text === "string" && rulesTextHash(entry.text) !== entry.textHash) {
+    return apiError("rules_integrity", "The Rules text served for the published version does not match its published hash, so no clause referring to that version is returned.", 502, "A published Rules version never changes, and earlier versions stay readable", rate);
+  }
+  const body = clauseApiBody(parsed, { rulesVersion: version, rulesTextHash: entry.textHash, rulesUrl: `${url.origin}/api/rules?version=${version}` });
+  const etag = clauseCacheTag(body);
+  const cacheHeaders = { ...rate, "cache-control": "public, max-age=300", etag };
+  if (request.headers.get("if-none-match")?.trim() === etag) {
+    return new Response(null, { status: 304, headers: { ...headers, ...cacheHeaders } });
+  }
+  return new Response(JSON.stringify(body), { status: 200, headers: { ...headers, ...cacheHeaders } });
+}
+
 async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  if (url.pathname === "/v1/clause") return handleClause(request, env, url);
   if (url.pathname === "/v1/openapi.json" && request.method === "GET") return json(partyApiOpenApi());
   if (url.pathname === "/v1/demo-token" && request.method === "GET") {
     const named = demoTokenFor(url.searchParams.get("user") ?? url.searchParams.get("demoUser") ?? url.searchParams.get("demoId") ?? "");
