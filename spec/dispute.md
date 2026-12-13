@@ -805,8 +805,12 @@ pure def alwaysReleasedIsRecorded(d: Dispute): bool =
 ### Above the threshold, a Mode B signature waits for that party's company verification
 
 The threshold is $250k (an assumption: the design doc says "large
-amounts"), held as a setting. A failed check is logged and tells the party
-how to fix it; it never undoes an earlier pass.
+amounts"), held as a setting. The platform runs the check — a registry
+lookup or a verification vendor — and records each result in the audit log.
+A failed check is logged and tells the party how to fix it (correct the
+company's exact legal name as registered, then be checked again); it never
+undoes an earlier pass, and withheld verification is never an individual
+identity check.
 
 ```quint
 pure val VERIFY_FLOOR = 250000
@@ -817,6 +821,11 @@ pure def verifyCompany(d: Dispute, by: Actor, party: Actor, passed: bool): Dispu
   { ...d, verified: if (passed) d.verified.union(Set(party)) else d.verified,
      log: d.log.append(CompanyVerifiedEntry({ party: party, passed: passed })) }
 pure def signerVerified(d: Dispute, signer: Actor): bool = d.amount < VERIFY_FLOOR or d.verified.contains(signer)
+pure def verificationApplies(d: Dispute, party: Actor): bool = modeOf(d) == ModeD or d.amount >= VERIFY_FLOOR
+pure def alwaysVerificationPassesAreLogged(d: Dispute): bool =
+  d.verified.forall(p => d.log.includes(CompanyVerifiedEntry({ party: p, passed: true })))
+pure def stepFailedCheckKeepsEarlierPass(before: Dispute, after: Dispute): bool =
+  before.verified.subseteq(after.verified)
 ```
 
 ### A Mode B result binds only when every party signed the same version
@@ -934,8 +943,11 @@ pure def alwaysCaliforniaAwardConfirmed(d: Dispute): bool =
 
 ### A Mode D award waits for both companies' verification or the arbitrator's recorded decision
 
-Both disputing companies are checked from registry information, including
-a respondent who took no part; an unresolved check goes to the arbitrator.
+Both disputing companies are checked from registry information by the
+platform, including a respondent who took no part — their signature is not
+needed and their absence does not skip the check; an unresolved check goes
+to the assigned arbitrator, who records the decision in the audit log. The
+award waits until both companies are verified or that decision stands.
 
 ```quint
 pure def canDecideVerification(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and not(isClosed(d.phase)) and d.phase != Draft
@@ -943,4 +955,9 @@ pure def decideVerification(d: Dispute, by: Actor): Dispute = { ...d, verificati
 pure val eval_witness_canDecideVerification = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("decideVerification", Neutral))
 pure def alwaysAwardWaitedForVerification(d: Dispute): bool =
   d.phase == Awarded implies (bothParties(d.verified) or d.verificationDecided)
+pure def alwaysVerificationDecisionIsLogged(d: Dispute): bool =
+  d.verificationDecided implies (modeOf(d) == ModeD and d.log.includes(VerificationDecidedEntry))
+pure def sometimesAwardWithoutRespondentBothVerified(d: Dispute): bool =
+  d.phase == Awarded and d.respondentAbsent and bothParties(d.verified) and not(d.verificationDecided)
+pure val eval_witness_sometimesAwardWithoutRespondentBothVerified = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("clock", Platform, 15), ("goAheadWithout", Platform), ("verifyCompany", Platform, Claimant, true), ("verifyCompany", Platform, Respondent, true), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("discloseOutsideMaterial", Neutral), ("adopt", Neutral))
 ```
