@@ -18,7 +18,11 @@ const workerDeps = [
   "vibelang-runtime/internal",
 ];
 
+const frameHeaders = { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'" };
+
 export default defineConfig({
+  server: { headers: frameHeaders },
+  preview: { headers: frameHeaders },
   plugins: [vibelang(), react(), tailwindcss(), ...vibestackVite()],
   ssr: { optimizeDeps: { include: workerDeps } },
   // The page is index.html at the root; web/ holds static prototypes that are not part of the build.
