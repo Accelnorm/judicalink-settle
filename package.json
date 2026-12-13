@@ -11,6 +11,7 @@
     "gen": "spec gen",
     "accept": "spec accept",
     "studio": "spec studio --open",
+    "eval": "node eval/run.ts",
     "test": "vitest run",
     "test:deploy": "ALCHEMY_FAST_DISTILLED=1 vitest run -c deploy/vitest.config.ts",
     "typecheck": "vibelang --noEmit -p tsconfig.json && vibelang --noEmit -p deploy/tsconfig.json",

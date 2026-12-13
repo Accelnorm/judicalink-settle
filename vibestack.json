@@ -2,7 +2,8 @@
   "mode": "vibelang",
   "spec": {
     "exclude": [
-      "web"
+      "web",
+      "eval"
     ]
   },
   "signOff": true

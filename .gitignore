@@ -34,3 +34,4 @@ dist/
 generated/
 test/__traces__/
 .lemmascript/
+eval/output/
