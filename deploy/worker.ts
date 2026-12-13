@@ -49,8 +49,9 @@
 //                                           the local fake e-signature provider (src/signatures.ts) completes an envelope
 //                                           for the exact delivered bytes before the machine's sign event is applied
 //   POST /api/disputes/:id/company-verification  the platform's company check (src/verification.ts, local fake
-//                                          registry): a party runs it on their own company before signing above the
-//                                          threshold, and the assigned Mode D arbitrator runs it on either company
+//                                          registry): a party runs it on their own company (setting or correcting
+//                                          their company's legal name with it) before signing above the threshold,
+//                                          and the assigned Mode D arbitrator runs it on either company
 //                                          (a respondent who took no part included); the result is recorded in the
 //                                          audit log through the machine's verifyCompany event, sender Platform
 //   GET  /api/disputes/:id/settlement-agreement  the signed settlement agreement either party can download, once settled
@@ -199,6 +200,7 @@ const REVIEW_KEY = "reviewRecord";
 const ROSTER_KEY = "rosterSelection";
 const ROSTER_RECORD_KEY = "rosterRecord";
 const AWARD_DISCLOSURE_KEY = "awardDisclosure";
+const companyNameKey = (party: string): string => `companyName:${party}`;
 const REVIEWER_EMAIL_HEADER = "x-reviewer-email";
 
 const headers = {
@@ -1512,27 +1514,36 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ accepted: true, state: this.partyStateView(applied.state), signature, ...(agreement === undefined ? {} : { agreement }) });
   }
 
-  /** The platform's company check for one party (spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"): a party runs it on their own company, the assigned Mode D arbitrator on either company, a respondent who took no part included. The company name arrives from the outer worker, read from the filing beside the dispute, never from the caller; the lookup runs at the registry boundary (src/verification.ts) and the result is recorded through the machine's verifyCompany event, sender Platform, pass or fail. */
+  /** The platform's company check for one party (spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"): a party runs it on their own company, the assigned Mode D arbitrator on either company, a respondent who took no part included. A party may set or correct their own company's legal name with the check — stored beside the dispute here and used by every later check — since a failure must be fixable; the arbitrator may not supply a name. Otherwise the name on file arrives from the outer worker, read from the filing. The lookup runs at the registry boundary (src/verification.ts) and the result is recorded through the machine's verifyCompany event, sender Platform, pass or fail. */
   private async companyVerification(request: Request): Promise<Response> {
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const caller = actingAs(request.headers.get(ACTING_AS));
     if (caller === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
     const raw = await request.text();
     if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
-    let body: { party?: unknown; companyName?: unknown };
+    let body: { party?: unknown; companyName?: unknown; companyNameOnFile?: unknown };
     try {
-      body = JSON.parse(raw) as { party?: unknown; companyName?: unknown };
+      body = JSON.parse(raw) as { party?: unknown; companyName?: unknown; companyNameOnFile?: unknown };
     } catch {
       return json({ error: "not JSON" }, 400);
     }
     const party = body.party === "Claimant" || body.party === "Respondent" ? body.party : undefined;
     if (party === undefined) return json({ error: "name the party whose company is being checked" }, 400);
-    const companyName = typeof body.companyName === "string" && body.companyName.trim() !== "" ? body.companyName : undefined;
+    const onFile = typeof body.companyNameOnFile === "string" && body.companyNameOnFile.trim() !== "" ? body.companyNameOnFile : undefined;
+    const suppliedName = body.companyName;
+    if (suppliedName !== undefined && (typeof suppliedName !== "string" || suppliedName.trim() === "" || suppliedName.trim().length > 200)) {
+      return json({ error: "That does not look like a company legal name: give the exact legal name as registered, at most 200 characters. Nothing was checked." }, 400);
+    }
     const state = await this.stateNow();
     const run = this.readLiveRun();
     const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
     const neutral = (caller as string) === "Neutral";
     if (neutral) {
+      if (suppliedName !== undefined) {
+        return this.reviewAnswer(state, run, 403, {
+          error: "Only the party themselves sets or corrects their company's legal name; the arbitrator runs the check on the name on file or the party's correction. Nothing was checked.",
+        });
+      }
       if (state.terms.mode !== "ModeD" || state.neutral < 0) {
         return this.reviewAnswer(state, run, 403, {
           error: "Only the assigned arbitrator of a Mode D dispute runs a company check on either party; nothing was checked.",
@@ -1551,6 +1562,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const message = "The company check cannot run now: the dispute is a demo, not yet filed, or already closed. Nothing was checked.";
       return neutral ? this.reviewAnswer(state, run, 409, { error: message }) : json({ accepted: false, error: message, state: this.partyStateView(state) }, 409);
     }
+    if (!neutral && suppliedName !== undefined) this.ctx.storage.kv.put(companyNameKey(party), (suppliedName as string).trim());
+    const companyName = this.ctx.storage.kv.get<string>(companyNameKey(party)) ?? onFile;
     const result: CompanyCheckResult = await new LocalFakeCompanyRegistry().checkCompany({ party, companyName });
     const platform = actingAs("Platform");
     if (platform === undefined) return json({ error: "no platform sender" }, 500);
@@ -3502,12 +3515,16 @@ export default {
       } catch {
         return json({ error: "no such dispute" }, 404);
       }
-      const forward = async (headers: Record<string, string>, party: string): Promise<Response> => {
+      const forward = async (headers: Record<string, string>, party: string, suppliedName?: unknown): Promise<Response> => {
         const answer = await stub.fetch(
           new Request(`http://dispute/api/disputes/${id}/company-verification`, {
             method: "POST",
             headers: { "content-type": "application/json", ...headers },
-            body: JSON.stringify({ party, companyName: party === "Claimant" ? record.claimantCompany : record.respondentCompany }),
+            body: JSON.stringify({
+              party,
+              companyNameOnFile: party === "Claimant" ? record.claimantCompany : record.respondentCompany,
+              ...(suppliedName === undefined ? {} : { companyName: suppliedName }),
+            }),
           }),
         );
         if (answer.ok) {
@@ -3525,14 +3542,18 @@ export default {
         if (requested !== undefined && requested !== gate.party) {
           return json({ error: "A party runs the company check only on their own company; nothing was checked." }, 403);
         }
-        return forward({ [ACTING_AS]: gate.party }, gate.party);
+        const supplied = (parsed.value as { companyName?: unknown } | null)?.companyName;
+        if (supplied !== undefined && (typeof supplied !== "string" || supplied.trim() === "" || supplied.trim().length > 200)) {
+          return json({ error: "That does not look like a company legal name: give the exact legal name as registered, at most 200 characters. Nothing was checked." }, 400);
+        }
+        return forward({ [ACTING_AS]: gate.party }, gate.party, typeof supplied === "string" ? supplied.trim() : undefined);
       }
       const reviewer = await reviewerGate(request, env);
       if ("response" in reviewer) return reviewer.response;
       if (requested !== "Claimant" && requested !== "Respondent") {
         return json({ error: "Name the party whose company is being checked: Claimant or Respondent." }, 400);
       }
-      return forward({ [ACTING_AS]: "Neutral", [REVIEWER_EMAIL_HEADER]: reviewer.user.email }, requested);
+      return forward({ [ACTING_AS]: "Neutral", [REVIEWER_EMAIL_HEADER]: reviewer.user.email }, requested, (parsed.value as { companyName?: unknown } | null)?.companyName);
     }
     const modelMatch = /^\/api\/disputes\/([^/]+)\/model$/.exec(url.pathname);
     if (modelMatch) {

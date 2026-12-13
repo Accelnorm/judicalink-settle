@@ -1254,12 +1254,12 @@ const companyCheckOf = (value: unknown): CompanyCheckView | undefined => {
   return { party: value.party, status: value.status, passed: value.passed, reason: value.reason, fixMessage: value.fixMessage };
 };
 
-/** Runs the platform's company check: a party on their own company, the assigned Mode D arbitrator on either party's; the result is recorded in the audit log either way. */
-export async function runCompanyCheck(id: string, party: "Claimant" | "Respondent"): Promise<CompanyCheckResult> {
+/** Runs the platform's company check: a party on their own company (setting or correcting their company's legal name with it when given), the assigned Mode D arbitrator on either party's; the result is recorded in the audit log either way. */
+export async function runCompanyCheck(id: string, party: "Claimant" | "Respondent", companyName?: string): Promise<CompanyCheckResult> {
   const body = await call(`/api/disputes/${id}/company-verification`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ party }),
+    body: JSON.stringify(companyName === undefined || companyName.trim() === "" ? { party } : { party, companyName: companyName.trim() }),
   });
   const verification = companyCheckOf((body as { verification?: unknown } | null)?.verification);
   if (verification === undefined) throw new Error("The server answered something that is not a company check result");

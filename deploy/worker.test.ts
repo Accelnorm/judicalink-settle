@@ -3461,6 +3461,19 @@ test("company verification: above the threshold a Mode B signature waits for tha
   expect(claimantSigned.status).toBe(200);
   expect(claimantSigned.body.state?.signatures).toEqual(["Claimant"]);
 
+  // The respondent fixes the failure exactly as the message says: set their company's exact legal name with the
+  // check (stored beside the dispute), the stored correction serves later checks, and signing is then unblocked.
+  const respondentFixed = yield* post(`/api/disputes/${id}/company-verification`, { party: "Respondent", companyName: "Example Respondent Ltd" }, respondent);
+  expect(respondentFixed.status).toBe(200);
+  expect(respondentFixed.body.verification).toMatchObject({ party: "Respondent", status: "passed", passed: true });
+  expect(respondentFixed.body.state?.log).toContainEqual({ tag: "CompanyVerifiedEntry", party: "Respondent", passed: true });
+  const respondentRecheck = yield* post(`/api/disputes/${id}/company-verification`, {}, respondent);
+  expect(respondentRecheck.body.verification).toMatchObject({ party: "Respondent", status: "passed", passed: true });
+  const respondentSigned = yield* post(`/api/disputes/${id}/sign`, { authority: true }, respondent);
+  expect(respondentSigned.status).toBe(200);
+  expect(respondentSigned.body.state?.phase).toBe("Settled");
+  expect((yield* callC(`${base}/api/disputes/${id}/settlement-agreement`, { headers: { cookie: respondent } })).status).toBe(200);
+
   // Mode D: the platform checks both companies, a respondent who took no part included; the assigned arbitrator
   // runs the checks, and the award is issued on both passes with no verification decision recorded.
   const reviewer = yield* signInVerified("mara.ellison@dev-neutral.local");
@@ -3508,6 +3521,7 @@ test("company verification: above the threshold a Mode B signature waits for tha
   expect(earlyAdopt.status).toBe(409);
   expect(earlyAdopt.body.error).toContain("verification");
   expect((yield* post(`/api/disputes/${dId}/company-verification`, { party: "Respondent" }, dClaimant)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${dId}/company-verification`, { party: "Claimant", companyName: "Whatever Inc" }, reviewer)).status).toBe(403);
   const respondentCompany = yield* post(`/api/disputes/${dId}/company-verification`, { party: "Respondent" }, reviewer);
   expect(respondentCompany.status).toBe(200);
   expect(respondentCompany.body.verification).toMatchObject({ party: "Respondent", status: "passed", passed: true });

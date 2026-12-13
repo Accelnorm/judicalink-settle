@@ -237,6 +237,7 @@ export function App() {
   const [roundsMessage, setRoundsMessage] = useState<string>();
   const [releaseNotices, setReleaseNotices] = useState<readonly ReleaseNotice[]>([]);
   const [authorityConfirmed, setAuthorityConfirmed] = useState(false);
+  const [companyLegalName, setCompanyLegalName] = useState("");
   const [signMessage, setSignMessage] = useState<string>();
   const [settlementAgreement, setSettlementAgreement] = useState<SettlementAgreementView>();
   const [awardView, setAwardView] = useState<AwardView>();
@@ -766,7 +767,7 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       const party = myRole === "respondent" ? "Respondent" : "Claimant";
-      const answer = await runCompanyCheck(id, party);
+      const answer = await runCompanyCheck(id, party, companyLegalName.trim() === "" ? undefined : companyLegalName);
       changes.current += 1;
       setDispute(answer.state);
       setSignMessage(
@@ -2060,6 +2061,16 @@ export function App() {
                   <p data-testid="signing-blocked">
                     You cannot sign this version yet: for an amount this large, your company&apos;s verification must pass before your signature counts, and the server refuses signatures until it has.
                   </p>
+                  <label htmlFor="company-legal-name">
+                    Your company&apos;s exact legal name (as registered — set or correct it here if the name on file is wrong)
+                    <input
+                      id="company-legal-name"
+                      type="text"
+                      className="ml-2 rounded border px-2 py-1"
+                      value={companyLegalName}
+                      onChange={(e) => setCompanyLegalName(e.target.value)}
+                    />
+                  </label>
                   <div>
                     <button type="button" data-testid="run-company-check" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunMyCompanyCheck()}>
                       Run my company check

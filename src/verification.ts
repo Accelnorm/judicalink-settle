@@ -44,7 +44,7 @@ export class LocalFakeCompanyRegistry implements CompanyVerificationProvider {
         passed: false,
         reason: "no-company-on-file",
         fixMessage:
-          "We have no company name on file for this party. Give your company's exact legal name, exactly as it is registered, then run the company check again: a signature above the threshold waits for it to pass, and a Mode D award waits for both companies or the arbitrator's recorded decision.",
+          "We have no company name on file for this party. Give your company's exact legal name, exactly as it is registered, with the company check, then run the check again: a signature above the threshold waits for it to pass, and a Mode D award waits for both companies or the arbitrator's recorded decision.",
       };
     }
     if (name.includes("ambiguous")) {
@@ -54,7 +54,7 @@ export class LocalFakeCompanyRegistry implements CompanyVerificationProvider {
         passed: false,
         reason: "ambiguous-match",
         fixMessage:
-          "More than one registered company matches that name. Give the exact legal name and the state of incorporation, then run the check again. If it stays unresolved, the assigned arbitrator records the decision and the award waits for it.",
+          "More than one registered company matches that name. Give the exact legal name and the state of incorporation with the company check, then run the check again. If it stays unresolved in Mode D, the assigned arbitrator records the decision and the award waits for it; in Mode B, correcting the name is the way through, since there is no arbitrator to decide it.",
       };
     }
     if (name.includes("unregistered")) {
@@ -64,7 +64,7 @@ export class LocalFakeCompanyRegistry implements CompanyVerificationProvider {
         passed: false,
         reason: "not-found-in-registry",
         fixMessage:
-          "No company with that legal name was found in the registry. Check the spelling and the legal suffix (for example Inc. or LLC) against the registry entry, correct the name, then run the check again.",
+          "No company with that legal name was found in the registry. Check the spelling and the legal suffix (for example Inc. or LLC) against the registry entry, correct the name with the company check, then run the check again.",
       };
     }
     return { ...base, status: "passed", passed: true, reason: "verified", fixMessage: "" };
