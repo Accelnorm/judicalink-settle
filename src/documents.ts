@@ -1,5 +1,7 @@
-// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
-// Document storage and text extraction at the outside-world boundary: each dispute's documents and the records it keeps for 7 years sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days (never where real material stands) and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its named records after 7 years, logging only what was deleted and the day.
+// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "Real material ends a demo upload"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
+// Document storage and text extraction at the outside-world boundary: each dispute's documents and the records it keeps for 7 years sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days (or at once when real material arrives in its store, which ends the demo clock before any real material is stored) and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its named records after 7 years, logging only what was deleted and the day. Both audit logs (the records machine's state here and the dispute machine's state through the encrypted store below) are kept encrypted under a separate audit-log key that the 7-year deletion does not remove, so they remain readable after the named records go.
+import { Effect } from "effect";
+import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import {
   DEMO_DAYS,
   DOCUMENT_DAYS,
@@ -327,6 +329,7 @@ const isEncryptedRecordKey = (key: string): boolean =>
   (ENCRYPTED_RECORD_KEYS as readonly string[]).includes(key) || ENCRYPTED_RECORD_PREFIXES.some((prefix) => key.startsWith(prefix));
 
 const KEY_STORAGE_KEY = "encryptionKey";
+const AUDIT_KEY_STORAGE_KEY = "auditLogKey";
 const REAL_CONTRACT_KEY = "realContract";
 const REAL_SUBMISSIONS_KEY = "realSubmissions";
 const INDEX_STORAGE_KEY = "documentIndex";
@@ -339,10 +342,12 @@ const privateLimitKey = (owner: Actor) => `privateLimit:${owner}`;
  * One dispute's encrypted document store. Every document and the index are AES-GCM ciphertext under a per-dispute
  * key generated here and kept in this dispute's storage under its own key, apart from the ciphertext; nothing is
  * readable at rest, and another dispute's key cannot read it. The records machine's clock state is kept beside it
- * (it holds no content), and its DeleteDocuments effect removes the documents, the index and the key.
+ * encrypted under the separate audit-log key (see `auditLogText`), and its DeleteDocuments effect removes the
+ * documents, the index and the document key.
  */
 export class EncryptedDocumentStore {
   private keyPromise: Promise<CryptoKey | undefined> | undefined;
+  private auditKeyPromise: Promise<CryptoKey | undefined> | undefined;
   /** The one storage this store reads and writes; two stores over one adapter are one dispute's store, and queue behind each other on it. */
   readonly adapter: StorageAdapter;
 
@@ -364,6 +369,73 @@ export class EncryptedDocumentStore {
     const made = await this.keyPromise;
     if (made === undefined) this.keyPromise = undefined;
     return made;
+  }
+
+  private async auditKey(create: boolean): Promise<CryptoKey | undefined> {
+    this.auditKeyPromise ??= (async () => {
+      const stored = await this.adapter.get(AUDIT_KEY_STORAGE_KEY);
+      if (stored !== undefined) {
+        return crypto.subtle.importKey("jwk", JSON.parse(stored) as JsonWebKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]) as Promise<CryptoKey>;
+      }
+      if (!create) return undefined;
+      const made = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
+      await this.adapter.put(AUDIT_KEY_STORAGE_KEY, JSON.stringify(await crypto.subtle.exportKey("jwk", made)));
+      return made;
+    })();
+    const made = await this.auditKeyPromise;
+    if (made === undefined) this.auditKeyPromise = undefined;
+    return made;
+  }
+
+  private async encryptAuditBytes(bytes: Uint8Array): Promise<string> {
+    const key = await this.auditKey(true);
+    if (key === undefined) throw new Error("the audit log key is missing");
+    const iv = crypto.getRandomValues(new Uint8Array(12)) as Uint8Array<ArrayBuffer>;
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes as BufferSource);
+    return JSON.stringify({ iv: bytesToBase64(iv), data: bytesToBase64(new Uint8Array(data)) });
+  }
+
+  private async decryptAuditBytes(raw: string): Promise<Uint8Array | undefined> {
+    let envelope = false;
+    try {
+      const parsed = JSON.parse(raw) as { iv?: unknown; data?: unknown } | null;
+      envelope = parsed !== null && typeof parsed === "object" && typeof parsed.iv === "string" && typeof parsed.data === "string";
+    } catch {
+      envelope = false;
+    }
+    if (!envelope) return undefined;
+    const key = await this.auditKey(false);
+    if (key === undefined) return undefined;
+    try {
+      const parsed = JSON.parse(raw) as { iv: string; data: string };
+      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToBytes(parsed.iv) }, key, base64ToBytes(parsed.data));
+      return new Uint8Array(plain);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The audit-log text stored at `key`: decrypted under this dispute's audit-log key where it was stored
+   * encrypted, so the raw storage holds only ciphertext. A legacy plaintext value written before the logs
+   * were encrypted is read as-is and rewritten encrypted on this read (migration on read).
+   */
+  async auditLogText(key: string): Promise<string | undefined> {
+    const raw = await this.adapter.get(key);
+    if (raw === undefined) return undefined;
+    const plain = await this.decryptAuditBytes(raw);
+    if (plain !== undefined) return new TextDecoder().decode(plain);
+    try {
+      await this.saveAuditLogText(key, raw);
+    } catch {
+      return raw;
+    }
+    return raw;
+  }
+
+  /** Stores audit-log `text` at `key` encrypted under this dispute's audit-log key: the raw storage holds only the AES-GCM envelope. */
+  async saveAuditLogText(key: string, text: string): Promise<void> {
+    await this.adapter.put(key, await this.encryptAuditBytes(textBytes(text)));
   }
 
   private async encryptJson(value: unknown): Promise<string> {
@@ -432,7 +504,7 @@ export class EncryptedDocumentStore {
   }
 
   private async records(): Promise<Records> {
-    const raw = await this.adapter.get(RECORDS_STORAGE_KEY);
+    const raw = await this.auditLogText(RECORDS_STORAGE_KEY);
     if (raw === undefined) return recordsInitial;
     const parsed = JSON.parse(raw) as Records;
     if (parsed.anchorSigners !== undefined) return parsed;
@@ -449,7 +521,7 @@ export class EncryptedDocumentStore {
   }
 
   private async saveRecords(records: Records): Promise<void> {
-    await this.adapter.put(RECORDS_STORAGE_KEY, JSON.stringify(records));
+    await this.saveAuditLogText(RECORDS_STORAGE_KEY, JSON.stringify(records));
   }
 
   /** This dispute's records-machine state, as the seal boundary in src/sealed.ts reads and applies it. */
@@ -546,7 +618,25 @@ export class EncryptedDocumentStore {
   /** When this demo upload comes due for deletion, in the moment handed in by the caller, for the host to schedule. */
   async expiresAtMs(): Promise<number | undefined> {
     const records = await this.records();
-    return records.started ? (records.since + DEMO_DAYS) * DAY_MS : undefined;
+    return records.demo && records.started ? (records.since + DEMO_DAYS) * DAY_MS : undefined;
+  }
+
+  /**
+   * Ends a standing demo upload before real material is stored in this store (spec/records.md, "Real material
+   * ends a demo upload"): the demo documents standing in the store are deleted and removed from the index, then
+   * the records machine's `clearDemo` ends the demo clock. No-op where no demo stands, so a real store is
+   * untouched. Every path that stores real material (contract, submission, private limit) calls this first, so
+   * real material and a demo clock never stand together and the demo clock can never delete real material.
+   */
+  private async clearStandingDemo(): Promise<void> {
+    const records = await this.records();
+    if (!records.demo) return;
+    const index = await this.index(false);
+    if (index !== undefined && index.ids.length > 0) {
+      for (const id of index.ids) await this.adapter.delete(documentKey(id));
+      await this.adapter.put(INDEX_STORAGE_KEY, await this.encryptJson({ ...index, ids: [] }));
+    }
+    await this.applyRecordsEvent({ type: "clearDemo" }, "Platform");
   }
 
   /** Whether this store holds a real filing's contract, so no demo upload may share it. */
@@ -567,12 +657,12 @@ export class EncryptedDocumentStore {
    * DeleteDocuments effect removes every document, the index and the private limits (and, for a demo upload, the
    * encryption key with them, where no records stand); a closed dispute's records stay readable under the kept
    * key until the DeleteRecords effect after 7 years removes the sealed record, the key and the caller's named
-   * record keys. A demo clock never deletes where real material stands in the store: the demo deletion is
-   * refused outright while `hasRealMaterial()` holds, so a demo upload into a pending real filing can never
-   * sweep the real documents, limits or key. The caller names the further keys standing in this same storage
-   * that go with each effect — the AI working files with the documents, the final proposal and signature
-   * records with the records. The records log itself is not deleted by DeleteRecords (it holds only the
-   * content-free Deleted entries, the seal hash and anchor facts); the named record keys are. The sweep's
+   * record keys. A demo clock never deletes real material because real material never stands with a demo
+   * clock: the first real material stored ends the demo upload and its clock (`clearStandingDemo`), and a demo
+   * upload is refused where real material already stands. The caller names the further keys standing in this
+   * same storage that go with each effect — the AI working files with the documents, the final proposal and
+   * signature records with the records. Neither audit log is deleted by DeleteRecords: both stay encrypted
+   * under the separate audit-log key, which this sweep never deletes, and the named record keys are. The sweep's
    * read-modify-write of the records state queues behind concurrent records events on the same storage,
    * exactly as an applied event does.
    */
@@ -601,7 +691,6 @@ export class EncryptedDocumentStore {
   ): Promise<{ deleted: boolean; documentsDeleted: boolean; recordsDeleted: boolean; log: RecordsEntry[] }> {
     const records = await this.records();
     const nothing = { deleted: false, documentsDeleted: false, recordsDeleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
-    if (records.demo && (await this.hasRealMaterial())) return nothing;
     const day = records.demo ? epochDay(nowMs) : (disputeToday ?? epochDay(nowMs));
     if (!records.started || day <= records.today || (!records.docsHeld && !records.recordsHeld)) return nothing;
     const event = { type: "clock", day } as const;
@@ -663,8 +752,9 @@ export class EncryptedDocumentStore {
     return views;
   }
 
-  /** Stores one party's private limit encrypted under this dispute's key; only code in this dispute reads it back, for the signal. */
+  /** Stores one party's private limit encrypted under this dispute's key; only code in this dispute reads it back, for the signal. Real material: ends a standing demo upload first. */
   async setPrivateLimit(owner: Actor, limit: { readonly given: boolean; readonly amount: number }): Promise<void> {
+    await this.clearStandingDemo();
     await this.adapter.put(privateLimitKey(owner), await this.encryptJson({ owner, given: limit.given, amount: limit.amount }));
     await this.adapter.put(REAL_SUBMISSIONS_KEY, "1");
   }
@@ -691,7 +781,8 @@ export class EncryptedDocumentStore {
   }
 
   private async storeItems(items: readonly DocumentToStore[], amount: number, demo: boolean, nowMs = 0): Promise<DocumentView[]> {
-    if (demo && (await this.hasRealContract())) throw new Error("this dispute holds a real filing contract, not a demo upload");
+    if (demo && (await this.hasRealMaterial())) throw new Error("this dispute holds real material (a real filing contract, submission or private limit), not a demo upload");
+    if (!demo) await this.clearStandingDemo();
     const records = await this.records();
     if (records.started && !records.docsHeld) throw new Error("the demo upload was deleted");
     if (demo && !records.started) {
@@ -785,4 +876,39 @@ export class EncryptedDocumentStore {
     }
     return views;
   }
+}
+
+/**
+ * The dispute machine's state held encrypted: an Effect KeyValueStore over this dispute's storage whose string
+ * values (the dispute state, audit log included, under `stateKey`) are the AES-GCM envelopes of
+ * `EncryptedDocumentStore.auditLogText`/`saveAuditLogText`, so the raw storage for the dispute state holds no
+ * log content in plaintext. A legacy plaintext state is read as-is and rewritten encrypted on that read. The
+ * audit-log key is separate from the document key and is never deleted with the 7-year records, so the dispute
+ * state and its log remain readable after the named records and the document key are gone. Size, keys and
+ * clear are scoped to `stateKey`, the one key this store wraps.
+ */
+export function encryptedDisputeStateStore(store: EncryptedDocumentStore, stateKey: string): KeyValueStore.KeyValueStore {
+  const failure = (method: string, key: string | undefined) => (cause: unknown) =>
+    key === undefined
+      ? new KeyValueStore.KeyValueStoreError({ message: "the encrypted dispute state store failed", method, cause })
+      : new KeyValueStore.KeyValueStoreError({ message: "the encrypted dispute state store failed", method, key, cause });
+  return KeyValueStore.makeStringOnly({
+    get: (key) => Effect.tryPromise({ try: () => store.auditLogText(key), catch: failure("get", key) }),
+    set: (key, value) => Effect.tryPromise({ try: () => store.saveAuditLogText(key, value), catch: failure("set", key) }),
+    remove: (key) => Effect.tryPromise({ try: () => store.adapter.delete(key), catch: failure("remove", key) }),
+    clear: Effect.tryPromise({
+      try: async () => {
+        await store.adapter.delete(stateKey);
+      },
+      catch: failure("clear", undefined),
+    }),
+    size: Effect.tryPromise({
+      try: async () => ((await store.adapter.get(stateKey)) === undefined ? 0 : 1),
+      catch: failure("size", undefined),
+    }),
+    keys: Effect.tryPromise({
+      try: async () => ((await store.adapter.get(stateKey)) === undefined ? [] : [stateKey]),
+      catch: failure("keys", undefined),
+    }),
+  });
 }

@@ -189,9 +189,9 @@ import { PLATFORM_RULES_VERSIONS, rulesTextHash, rulesTextToServe } from "../src
 import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
-import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
+import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, encryptedDisputeStateStore, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
-import { current, dispute, received } from "../src/dispute.vibe";
+import { KEY, current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
 import { FakePaymentProvider, PAYMENT_CURRENCY, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { LocalFakeCompanyRegistry, type CompanyCheckResult } from "../src/verification.ts";
@@ -314,7 +314,7 @@ const AWARD_DISCLOSURE_KEY = "awardDisclosure";
 const companyNameKey = (party: string): string => `companyName:${party}`;
 const COMPANY_CHECKS_KEY = "companyChecks";
 
-/** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. The 7-year keys are the encrypted record keys of src/documents.ts: encrypted at rest under the dispute's key, deleted with it. */
+/** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. The 7-year keys are the encrypted record keys of src/documents.ts: encrypted at rest under the dispute's key, deleted with it. Both audit logs stay encrypted under the separate audit-log key, which neither effect deletes, so they remain readable after the records go. */
 const RETENTION_DOCUMENT_KEYS = [RUN_KEY, LIVE_RUN_KEY] as const;
 const RETENTION_RECORD_KEYS = ENCRYPTED_RECORD_KEYS;
 const RETENTION_RECORD_PREFIXES = ENCRYPTED_RECORD_PREFIXES;
@@ -420,21 +420,6 @@ interface StoredReview {
 }
 
 type Sender = NonNullable<ReturnType<typeof actingAs>>;
-
-/** The durable object's synchronous key-value storage, seen as the Web Storage that Effect's KeyValueStore reads. */
-const storageOver = (kv: SyncKvStorage): Storage => {
-  const keys = () => [...kv.list<string>()].map(([key]) => key);
-  return {
-    getItem: (key) => kv.get<string>(key) ?? null,
-    setItem: (key, value) => kv.put(key, value),
-    removeItem: (key) => void kv.delete(key),
-    clear: () => keys().forEach((key) => kv.delete(key)),
-    key: (index) => keys()[index] ?? null,
-    get length() {
-      return keys().length;
-    },
-  };
-};
 
 const RULEBOOK_KEY = "rulebook";
 const RULEBOOK_TEXT_PREFIX = "rulebook-text:";
@@ -958,7 +943,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private documentStoreInstance: EncryptedDocumentStore | undefined;
 
   private readonly runtime = ManagedRuntime.make(
-    Layer.provide(dispute, KeyValueStore.layerStorage(() => storageOver(this.ctx.storage.kv))),
+    Layer.provide(dispute, Layer.sync(KeyValueStore.KeyValueStore)(() => encryptedDisputeStateStore(this.documentStore(), KEY))),
   );
 
   private readRun(): StoredRun | undefined {
@@ -1556,14 +1541,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
    * The retention sweep for this dispute, run on access (each fetch), after each recorded event and on the alarm
    * the demo upload sets: a dispute that stands closed has its close recorded on the records machine (once, in
    * the dispute's own day domain — the production scheduler that advances that clock by wall date is blocked on
-   * the owner), then the records clock runs to the dispute's `today` and each effect deletes what it covers in
+   * the owner; the records machine refuses that close while a demo clock still stands, and real material ends
+   * such a clock first), then the records clock runs to the dispute's `today` and each effect deletes what it covers in
    * this object's storage — the documents and AI working files at 90 days unless both parties asked to keep
    * them, and the records (final proposal, signature records, the sealed record and the key) after 7 years.
    */
   private async retentionSweep(state?: Dispute): Promise<Awaited<ReturnType<EncryptedDocumentStore["sweep"]>>> {
     const current = state ?? (await this.stateNow());
     const store = this.documentStore();
-    if (!current.demo && isClosed(current.phase)) {
+    if (isClosed(current.phase)) {
       await store.recordClose(current.closedOn, current.phase === "Settled", current.terms.costPenalty);
     }
     return store.sweep(Date.now(), current.today, {
