@@ -3106,3 +3106,231 @@ test("the cross-check: a party asks above $1M through their session, the gated s
   expect(partyRunView.raw).not.toContain('"crossCheck":{"provider"');
   expect(partyRunView.raw).not.toContain("gemini-2.5-pro");
 }));
+
+// spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"
+test("a Mode D clause dispute runs to a signed arbitrator's award, California is refused at filing without safeguards and confirmed before adoption, and an absent respondent still gets an award on the evidence", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type AwardBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    award?: { text?: string; hash?: string; arbitratorName?: string; seat?: string; respondentAbsent?: boolean } | null;
+    proposal?: unknown;
+    proposalBytes?: string;
+    selection?: { disclosed?: number[]; chosen?: number };
+    payment?: { intentId?: string; amountCents?: number; party?: string };
+    run?: { stage?: string };
+    inbox?: { email?: string; token?: string }[];
+  };
+  const callA = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as AwardBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callA(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callA(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const payShare = (disputeId: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${disputeId}/payments/checkout`, {}, cookie);
+      const confirmed = yield* post(`/api/disputes/${disputeId}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      return { checkout, confirmed };
+    });
+  const CONTRACT = { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." };
+  const fileModeD = (claimantCookie: string, email: string, extra: Record<string, unknown>) =>
+    post(
+      "/api/filings",
+      {
+        kind: "Saas",
+        respondentName: "Example Respondent Ltd",
+        respondentEmail: email,
+        claimantInUs: true,
+        respondentInUs: true,
+        amount: 60000,
+        underClause: true,
+        mode: "ModeD",
+        clauseReference: "Section 9",
+        contract: CONTRACT,
+        noticeAcknowledged: true,
+        ...extra,
+      },
+      claimantCookie,
+    );
+  const assignNeutral1 = (disputeId: string, claimantCookie: string, respondentCookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${disputeId}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${disputeId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${disputeId}/roster/disclose-view`, { neutral: 1 }, claimantCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${disputeId}/roster/disclose-view`, { neutral: 1 }, respondentCookie)).status).toBe(200);
+      const assigned = yield* post(`/api/disputes/${disputeId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" });
+      expect(assigned.status).toBe(200);
+      expect(assigned.body.state?.neutral).toBe(1);
+      return assigned;
+    });
+  const runToDraft = (disputeId: string, cookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${disputeId}/live-run/start`, {}, cookie)).status).toBe(200);
+      let last = yield* post(`/api/disputes/${disputeId}/live-run/step`, {}, cookie);
+      for (let step = 0; step < 4; step++) last = yield* post(`/api/disputes/${disputeId}/live-run/step`, {}, cookie);
+      expect(last.body.run?.stage).toBe("awaiting-review");
+      expect(last.body.state?.phase).toBe("Proposed");
+      return last;
+    });
+  const submitShared = (disputeId: string, cookie: string, text: string) =>
+    post(`/api/disputes/${disputeId}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text, privilegeWarningSeen: true }, cookie);
+
+  const reviewerCookie = yield* signInVerified("mara.ellison@dev-neutral.local");
+  expect((yield* post("/api/dev-reviewer", { email: "mara.ellison@dev-neutral.local" })).status).toBe(200);
+
+  // The joined New York Mode D dispute: fee includes the arbitrator fee, adoption needs disclose + verification.
+  const nyClaimant = yield* signInVerified("t17-ny-claimant@example.test");
+  const nyRespondent = yield* signInVerified("t17-ny-respondent@example.test");
+  const nyFiled = yield* fileModeD(nyClaimant, "t17-ny-respondent@example.test", {});
+  expect(nyFiled.status).toBe(201);
+  expect(nyFiled.body.state?.terms.mode).toBe("ModeD");
+  expect(nyFiled.body.state?.fee).toBe(1500);
+  expect(nyFiled.body.state?.california).toBe(false);
+  const nyId = nyFiled.body.id ?? "";
+  const nyClaimantPay = yield* payShare(nyId, nyClaimant);
+  expect(nyClaimantPay.checkout.body.payment).toMatchObject({ amountCents: 150000, party: "Claimant" });
+  expect((yield* post(`/api/disputes/${nyId}/respondent-notice/serve`, {})).status).toBe(200);
+  yield* payShare(nyId, nyRespondent);
+  expect((yield* post(`/api/disputes/${nyId}/respondent/acknowledge`, {}, nyRespondent)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${nyId}/respondent/join`, {}, nyRespondent)).status).toBe(200);
+  expect((yield* submitShared(nyId, nyClaimant, "Shared t17 claimant note: the invoice was due.")).status).toBe(201);
+  expect((yield* submitShared(nyId, nyRespondent, "Shared t17 respondent note: the work was delivered.")).status).toBe(201);
+  yield* assignNeutral1(nyId, nyClaimant, nyRespondent);
+  yield* runToDraft(nyId, nyClaimant);
+  expect((yield* callA(`${base}/api/disputes/${nyId}/proposal`, { headers: { cookie: nyClaimant } })).body.proposal).toBeNull();
+  expect((yield* callA(`${base}/api/disputes/${nyId}/award`, { headers: { cookie: nyClaimant } })).status).toBe(409);
+
+  const earlyAdopt = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
+  expect(earlyAdopt.status).toBe(409);
+  expect(earlyAdopt.body.error).toContain("disclosed to the parties before");
+  expect(earlyAdopt.body.state?.phase).toBe("Proposed");
+  const disclosed = yield* post(`/api/disputes/${nyId}/award/disclose-outside-material`, {}, reviewerCookie);
+  expect(disclosed.status).toBe(200);
+  expect(disclosed.body.state?.outsideMaterialDisclosed).toBe(true);
+  expect(disclosed.body.state?.log).toContainEqual({ tag: "DisclosureEntry" });
+  const unverifiedAdopt = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
+  expect(unverifiedAdopt.status).toBe(409);
+  expect(unverifiedAdopt.body.error).toContain("verification");
+  expect((yield* post(`/api/disputes/${nyId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
+  const adopted = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
+  expect(adopted.status).toBe(200);
+  expect(adopted.body.state?.phase).toBe("Awarded");
+  expect(adopted.body.state?.neutral).toBe(1);
+  expect(adopted.body.state?.log).toContainEqual({ tag: "ClosedEntry", phase: "Awarded", day: adopted.body.state?.closedOn });
+  expect(adopted.body.award?.arbitratorName).toContain("Mara Ellison");
+  expect(adopted.body.award?.seat).toBe("New York (the default seat)");
+  expect(adopted.body.award?.text).toContain("adopt it as my own reasoned award");
+  expect(adopted.body.award?.text).toContain("Evidence cited:");
+  const claimantAward = yield* callA(`${base}/api/disputes/${nyId}/award`, { headers: { cookie: nyClaimant } });
+  const respondentAward = yield* callA(`${base}/api/disputes/${nyId}/award`, { headers: { cookie: nyRespondent } });
+  expect(claimantAward.body.award?.hash).toBe(respondentAward.body.award?.hash);
+  expect(claimantAward.body.award?.hash).toBe(adopted.body.award?.hash);
+  const claimantProposal = yield* callA(`${base}/api/disputes/${nyId}/proposal`, { headers: { cookie: nyClaimant } });
+  const respondentProposal = yield* callA(`${base}/api/disputes/${nyId}/proposal`, { headers: { cookie: nyRespondent } });
+  expect(claimantProposal.body.proposalBytes).toBe(respondentProposal.body.proposalBytes);
+  expect(claimantProposal.body.proposalBytes).toContain("Adopted as their own award by Mara Ellison");
+  expect(claimantProposal.body.proposalBytes).toContain('"respondentAbsent":false');
+  const partySign = yield* post(`/api/disputes/${nyId}/sign`, { authority: true }, nyClaimant);
+  expect(partySign.status).toBe(409);
+  expect(partySign.body.state?.phase).toBe("Awarded");
+  const reAdopt = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
+  expect(reAdopt.status).toBe(200);
+  expect(reAdopt.body.award?.hash).toBe(adopted.body.award?.hash);
+
+  // California: refused at filing without safeguards; with them, adoption waits for the personal confirmation.
+  const caClaimant = yield* signInVerified("t17-ca-claimant@example.test");
+  const caRespondent = yield* signInVerified("t17-ca-respondent@example.test");
+  const caRefused = yield* fileModeD(caClaimant, "t17-ca-respondent@example.test", { amount: 1000, seat: "California" });
+  expect(caRefused.status).toBe(400);
+  expect(caRefused.body.error).toContain("SB 574");
+  const caFiled = yield* fileModeD(caClaimant, "t17-ca-respondent@example.test", { amount: 1000, seat: "California", californiaSafeguards: true });
+  expect(caFiled.status).toBe(201);
+  expect(caFiled.body.state?.california).toBe(true);
+  expect(caFiled.body.state?.fee).toBe(530);
+  const caId = caFiled.body.id ?? "";
+  yield* payShare(caId, caClaimant);
+  expect((yield* post(`/api/disputes/${caId}/respondent-notice/serve`, {})).status).toBe(200);
+  yield* payShare(caId, caRespondent);
+  expect((yield* post(`/api/disputes/${caId}/respondent/acknowledge`, {}, caRespondent)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${caId}/respondent/join`, {}, caRespondent)).status).toBe(200);
+  expect((yield* submitShared(caId, caClaimant, "Shared t17 ca claimant note: the small invoice was due.")).status).toBe(201);
+  expect((yield* submitShared(caId, caRespondent, "Shared t17 ca respondent note: the small work was delivered.")).status).toBe(201);
+  yield* assignNeutral1(caId, caClaimant, caRespondent);
+  yield* runToDraft(caId, caClaimant);
+  expect((yield* post(`/api/disputes/${caId}/award/disclose-outside-material`, {}, reviewerCookie)).status).toBe(200);
+  const caEarlyAdopt = yield* post(`/api/disputes/${caId}/award/adopt`, {}, reviewerCookie);
+  expect(caEarlyAdopt.status).toBe(409);
+  expect(caEarlyAdopt.body.error).toContain("personally");
+  const caConfirmed = yield* post(`/api/disputes/${caId}/award/confirm-personal-decision`, {}, reviewerCookie);
+  expect(caConfirmed.status).toBe(200);
+  expect(caConfirmed.body.state?.personalDecisionConfirmed).toBe(true);
+  expect((yield* post(`/api/disputes/${caId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
+  const caAdopted = yield* post(`/api/disputes/${caId}/award/adopt`, {}, reviewerCookie);
+  expect(caAdopted.status).toBe(200);
+  expect(caAdopted.body.award?.seat).toContain("California");
+  expect(caAdopted.body.award?.text).toContain("SB 574");
+
+  // Absent respondent: the both-parties disclosure rule still gates assignment; once disclosed and assigned, the
+  // award is decided on the evidence and labelled, never a default.
+  const absentClaimant = yield* signInVerified("t17-absent-claimant@example.test");
+  const absentRespondent = yield* signInVerified("t17-absent-respondent@example.test");
+  const absentFiled = yield* fileModeD(absentClaimant, "t17-absent-respondent@example.test", {});
+  expect(absentFiled.status).toBe(201);
+  const absentId = absentFiled.body.id ?? "";
+  yield* payShare(absentId, absentClaimant);
+  expect((yield* post(`/api/disputes/${absentId}/respondent-notice/serve`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${absentId}/clock`, { today: 15 })).status).toBe(200);
+  const absentAhead = yield* post(`/api/disputes/${absentId}/go-ahead-without`, {});
+  expect(absentAhead.status).toBe(200);
+  expect(absentAhead.body.state?.respondentAbsent).toBe(true);
+  expect((yield* post(`/api/disputes/${absentId}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${absentId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  const claimantViewOnly = yield* post(`/api/disputes/${absentId}/roster/disclose-view`, { neutral: 1 }, absentClaimant);
+  expect(claimantViewOnly.body.selection?.disclosed).toEqual([]);
+  const blockedAssign = yield* post(`/api/disputes/${absentId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" });
+  expect(blockedAssign.status).toBe(409);
+  expect(blockedAssign.body.state?.neutral).toBe(-1);
+  const respondentView = yield* post(`/api/disputes/${absentId}/roster/disclose-view`, { neutral: 1 }, absentRespondent);
+  expect(respondentView.body.selection?.disclosed).toEqual([1]);
+  expect((yield* post(`/api/disputes/${absentId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* submitShared(absentId, absentClaimant, "Shared t17 absent claimant note: the invoice was due.")).status).toBe(201);
+  const absentDraft = yield* runToDraft(absentId, absentClaimant);
+  expect(absentDraft.body.state?.respondentAbsent).toBe(true);
+  expect(absentDraft.body.state?.current.respondentAbsent).toBe(true);
+  expect(absentDraft.body.state?.paid).toEqual(["Claimant"]);
+  const absentEarlyAdopt = yield* post(`/api/disputes/${absentId}/award/adopt`, {}, reviewerCookie);
+  expect(absentEarlyAdopt.status).toBe(409);
+  expect((yield* post(`/api/disputes/${absentId}/award/disclose-outside-material`, {}, reviewerCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${absentId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
+  const absentAdopted = yield* post(`/api/disputes/${absentId}/award/adopt`, {}, reviewerCookie);
+  expect(absentAdopted.status).toBe(200);
+  expect(absentAdopted.body.state?.phase).toBe("Awarded");
+  expect(absentAdopted.body.state?.respondentAbsent).toBe(true);
+  expect(absentAdopted.body.award?.respondentAbsent).toBe(true);
+  expect(absentAdopted.body.award?.text).toContain("Respondent did not participate");
+  expect(absentAdopted.body.award?.text).toContain("not a default award");
+  const absentProposal = yield* callA(`${base}/api/disputes/${absentId}/proposal`, { headers: { cookie: absentClaimant } });
+  expect(absentProposal.body.proposalBytes).toContain('"respondentAbsent":true');
+  expect(absentProposal.body.proposalBytes).toContain("Adopted as their own award by Mara Ellison");
+}));

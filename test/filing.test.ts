@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/fees.md, "The fee tier is set by the amount in dispute"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/fees.md, "Mode D adds a fixed arbitrator fee for each tier"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"
 // Signing up in the local-first emulator, verifying through the dev inbox, and filing a real Mode B dispute through the
 // boundary parser and the spec's own guards: fee tier from the amount, the Rules version in force pinned, non-v1 kinds
 // and non-US parties refused, and a no-clause filing waiting as an invitation. Test emails are invented .test addresses.
@@ -13,7 +13,7 @@ import {
   type SessionUser,
 } from "../src/acting.auth.ts";
 import { EncryptedDocumentStore, memoryAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
-import { CANDIDATE_JURISDICTIONS, NON_US_MESSAGE, parseFiling } from "../src/filing.ts";
+import { CALIFORNIA_MODE_D_MESSAGE, CANDIDATE_JURISDICTIONS, DEFAULT_SEAT, NON_US_MESSAGE, parseFiling } from "../src/filing.ts";
 import { NOTICE_TEXT } from "../src/uploads.ts";
 import {
   agree,
@@ -268,6 +268,76 @@ describe("filing a real Mode B dispute", () => {
     const noClause = parseFiling({ ...base, clauseReference: undefined }, { emailVerified: true, rulesVersion: 1 });
     expect(noClause.ok).toBe(false);
     if (!noClause.ok) expect(noClause.message).toContain("Identify the clause");
+  });
+
+  // spec/fees.md, "Mode D adds a fixed arbitrator fee for each tier"
+  it("adds the fixed arbitrator fee per tier to a Mode D filing, quoted over $5M", () => {
+    const cases: [number, string, number][] = [
+      [1000, "Under10k", 530],
+      [10000, "From10k", 649],
+      [60000, "From50k", 1500],
+      [300000, "From250k", 3500],
+      [2000000, "From1m", 8000],
+      [6000000, "Over5m", -1],
+    ];
+    for (const [amount, tier, fee] of cases) {
+      expect(perPartyFee(amount, true)).toBe(fee);
+      const verdict = parseFiling({ ...base, amount, mode: "ModeD" }, { emailVerified: true, rulesVersion: 1 });
+      expect(verdict.ok).toBe(true);
+      if (verdict.ok) {
+        expect(verdict.accepted.tier).toBe(tier);
+        expect(verdict.accepted.fee).toBe(fee);
+        expect(verdict.accepted.mode).toBe("ModeD");
+        expect(verdict.accepted.seat).toBe(DEFAULT_SEAT);
+        const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+        expect(filed.terms.mode).toBe("ModeD");
+        expect(filed.fee).toBe(fee);
+        expect(filed.california).toBe(false);
+      }
+    }
+    expect(DEFAULT_SEAT).toBe("New York");
+  });
+
+  // spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"
+  it("refuses a California Mode D filing at filing without the safeguards, by flag, seat or governing law alike", () => {
+    for (const extra of [
+      { mode: "ModeD", california: true },
+      { mode: "ModeD", seat: "California" },
+      { mode: "ModeD", governingLaw: "California" },
+      { mode: "ModeD", seat: "CA" },
+    ]) {
+      const verdict = parseFiling({ ...base, ...extra }, { emailVerified: true, rulesVersion: 1 });
+      expect(verdict.ok).toBe(false);
+      if (!verdict.ok) expect(verdict.message).toBe(CALIFORNIA_MODE_D_MESSAGE);
+    }
+    const safeguarded = parseFiling({ ...base, mode: "ModeD", seat: "California", californiaSafeguards: true }, { emailVerified: true, rulesVersion: 1 });
+    expect(safeguarded.ok).toBe(true);
+    if (safeguarded.ok) {
+      expect(safeguarded.accepted.california).toBe(true);
+      expect(safeguarded.accepted.seat).toBe("California");
+      expect(safeguarded.accepted.filing.california).toBe(true);
+      expect(safeguarded.accepted.filing.californiaSafeguards).toBe(true);
+      expect(canFile(disputeInitial, "Claimant", safeguarded.accepted.filing)).toBe(true);
+    }
+    const modeB = parseFiling({ ...base, seat: "California" }, { emailVerified: true, rulesVersion: 1 });
+    expect(modeB.ok).toBe(true);
+    if (modeB.ok) expect(modeB.accepted.filing.california).toBe(true);
+    const newYork = parseFiling({ ...base, mode: "ModeD", seat: "New York" }, { emailVerified: true, rulesVersion: 1 });
+    expect(newYork.ok).toBe(true);
+    if (newYork.ok) expect(newYork.accepted.filing.california).toBe(false);
+  });
+
+  // spec/dispute.md, "Story: Mode D award"
+  it("refuses Mode D without a clause, an unknown mode, and a seat v1 does not offer", () => {
+    const noClause = parseFiling({ ...base, underClause: false, contract: undefined, clauseReference: undefined, mode: "ModeD" }, { emailVerified: true, rulesVersion: 1 });
+    expect(noClause.ok).toBe(false);
+    if (!noClause.ok) expect(noClause.message).toContain("Mode D is an option of the clause");
+    const unknownMode = parseFiling({ ...base, mode: "ModeC" }, { emailVerified: true, rulesVersion: 1 });
+    expect(unknownMode.ok).toBe(false);
+    if (!unknownMode.ok) expect(unknownMode.message).toContain("Mode B");
+    const delaware = parseFiling({ ...base, mode: "ModeD", seat: "Delaware" }, { emailVerified: true, rulesVersion: 1 });
+    expect(delaware.ok).toBe(false);
+    if (!delaware.ok) expect(delaware.message).toContain("New York by default");
   });
 
   // spec/dispute.md, "A filing without a clause waits for the respondent's agreement"
