@@ -47,6 +47,7 @@ export interface NoticeBuildInput {
   readonly rulesVersion: number;
   readonly servedDay: number;
   readonly respondentShare?: number;
+  readonly clauseSettings?: string;
   readonly servedAtMs: number;
 }
 
@@ -75,6 +76,9 @@ export function buildDevNotice(input: NoticeBuildInput): DevNoticeEntry {
     input.respondentShare === undefined
       ? "3. Pay your allocated share of the fixed fee (shown on your dashboard), then join the dispute."
       : `3. Pay your allocated share of the fixed fee, $${input.respondentShare}, then join the dispute.`,
+    ...(input.clauseSettings === undefined
+      ? []
+      : ["", `The clause settings declared at filing are: ${input.clauseSettings}. They are shown here so you can see the terms you would join under, including any cost penalty, fee allocation and named model.`]),
     "",
     `Deadline to join: day ${joinDeadlineDay} (${JOIN_DAYS} days from service on day ${input.servedDay}). Proof of service is recorded in the dispute's audit log before this deadline starts.`,
     "If the contract contains the Judicalink Settle clause and you do not join by this deadline, the dispute may go ahead without you and a proposal will still be built for your side from the contract and the record. If there is no clause, nothing proceeds until you agree to the process.",

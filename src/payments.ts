@@ -173,8 +173,8 @@ export type CheckoutVerdict =
 
 /**
  * Starts payment of one party's share of the fixed fee: refused on a guessed amount where the fee is quoted and
- * unset, and refused wherever the spec's own payment guard refuses, so no checkout exists for anyone but the party
- * who still owes their share.
+ * unset, refused wherever the spec's own payment guard refuses, and refused for a $0 share, where there is no
+ * payment to take — so no checkout exists for anyone but the party who still owes a positive share.
  */
 export async function createCheckoutFor(store: StorageAdapter, disputeId: string, state: Dispute, party: Party): Promise<CheckoutVerdict> {
   if (state.fee === QUOTED) {
@@ -194,10 +194,19 @@ export async function createCheckoutFor(store: StorageAdapter, disputeId: string
       status: 409,
     };
   }
+  const amountCents = shareFor(state, party) * 100;
+  if (amountCents <= 0) {
+    return {
+      ok: false,
+      message:
+        "Your share of the fee is $0 under the clause allocation in force, so there is no payment to take: no checkout was started and nothing was charged. A $0 share needs no payment, and no AI run starts on this dispute until a positive amount has actually been paid by a party.",
+      status: 409,
+    };
+  }
   const checkout = await new FakePaymentProvider(store).createCheckout({
     disputeId,
     party,
-    amountCents: shareFor(state, party) * 100,
+    amountCents,
     currency: PAYMENT_CURRENCY,
   });
   return { ok: true, checkout };
@@ -227,7 +236,7 @@ const payloadOf = (rawBody: string): WebhookPayload | undefined => {
   if (typeof body.intentId !== "string" || body.intentId === "" || body.intentId.length > 256) return undefined;
   if (typeof body.disputeId !== "string" || body.disputeId === "" || body.disputeId.length > 256) return undefined;
   if (body.party !== "Claimant" && body.party !== "Respondent") return undefined;
-  if (typeof body.amountCents !== "number" || !Number.isSafeInteger(body.amountCents) || body.amountCents < 0) return undefined;
+  if (typeof body.amountCents !== "number" || !Number.isSafeInteger(body.amountCents) || body.amountCents <= 0) return undefined;
   if (typeof body.currency !== "string" || typeof body.type !== "string" || typeof body.status !== "string") return undefined;
   return { id: body.id, type: body.type, intentId: body.intentId, disputeId: body.disputeId, party: body.party, amountCents: body.amountCents, currency: body.currency, status: body.status };
 };
@@ -279,6 +288,9 @@ export async function handlePaymentWebhook(
   if (intent.status === "succeeded") return { outcome: "duplicate", state: input.state };
   if (input.state.fee === QUOTED) {
     return refused("This dispute's fee is quoted and unset, so no payment amount can agree with it and the webhook was refused. Nothing was recorded as paid.");
+  }
+  if (shareFor(input.state, payload.party) <= 0) {
+    return refused("This party's share of the fee is $0 under the clause allocation, so no payment is taken for it and the webhook was refused. Nothing was recorded as paid.");
   }
   if (payload.amountCents !== intent.amountCents || payload.amountCents !== shareFor(input.state, payload.party) * 100) {
     return refused("The payment webhook amount does not equal this party's fixed share of the fee and was refused. Nothing was recorded as paid.");
