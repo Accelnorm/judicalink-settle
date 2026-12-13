@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -35,6 +35,8 @@
 //   GET  /api/disputes/:id/sealed-record   the cost-penalty seal's party view (src/sealed.ts), session-gated; sealing happens on release
 //   POST /api/disputes/:id/sealed-record/(anchor-build|fake-wallet|anchor-record|ask-unseal)  a party's anchor and release-ask steps, session-gated
 //   POST /api/disputes/:id/sealed-record/unseal-by-order  local operator-dev step: record a tribunal's order releasing the seal
+//   GET  /api/disputes/:id/retention        a party reads what is held and when it is deleted (spec/records.md), session-gated
+//   POST /api/disputes/:id/retention/ask-keep  a party asks to keep the documents past 90 days; both parties asking keeps them, session-gated
 //   POST /api/disputes/:id/clock           local operator-dev step: advance a filed dispute's clock; never on the public events route
 //   POST /api/disputes/:id/go-ahead-without  local operator-dev step: go ahead without the respondent once the joining deadline has passed
 //   GET|POST /api/disputes/:id/submissions  a filed dispute party's own scoped submissions (src/submissions.ts), session-gated
@@ -230,6 +232,11 @@ const ROSTER_RECORD_KEY = "rosterRecord";
 const AWARD_DISCLOSURE_KEY = "awardDisclosure";
 const companyNameKey = (party: string): string => `companyName:${party}`;
 const COMPANY_CHECKS_KEY = "companyChecks";
+
+/** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. */
+const RETENTION_DOCUMENT_KEYS = [RUN_KEY, LIVE_RUN_KEY] as const;
+const RETENTION_RECORD_KEYS = [LIVE_PROPOSAL_KEY, DELIVERED_PROPOSAL_KEY, REVIEW_KEY, AWARD_DISCLOSURE_KEY, COMPANY_CHECKS_KEY, "fakeChainAnchors"] as const;
+const RETENTION_RECORD_PREFIXES = ["esignEnvelope:", "awardSignature:", "companyName:", "anchorSigner:", "releaseNotice:"] as const;
 
 /** One recorded company check beside the dispute: which company was checked, from where its name came, and how it came back. */
 interface StoredCompanyCheck {
@@ -1161,7 +1168,64 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   override async alarm(): Promise<void> {
-    await this.documentStore().sweep(Date.now());
+    await this.retentionSweep();
+  }
+
+  /**
+   * The retention sweep for this dispute, run on access (each fetch), after each recorded event and on the alarm
+   * the demo upload sets: a dispute that stands closed has its close recorded on the records machine (once, in
+   * the dispute's own day domain — the production scheduler that advances that clock by wall date is blocked on
+   * the owner), then the records clock runs to the dispute's `today` and each effect deletes what it covers in
+   * this object's storage — the documents and AI working files at 90 days unless both parties asked to keep
+   * them, and the records (final proposal, signature records, the sealed record and the key) after 7 years.
+   */
+  private async retentionSweep(state?: Dispute): Promise<Awaited<ReturnType<EncryptedDocumentStore["sweep"]>>> {
+    const current = state ?? (await this.stateNow());
+    const store = this.documentStore();
+    if (!current.demo && isClosed(current.phase)) {
+      await store.recordClose(current.closedOn, current.phase === "Settled", current.terms.costPenalty);
+    }
+    return store.sweep(Date.now(), current.today, {
+      documentKeys: RETENTION_DOCUMENT_KEYS,
+      recordKeys: RETENTION_RECORD_KEYS,
+      recordPrefixes: RETENTION_RECORD_PREFIXES,
+    });
+  }
+
+  /** After an event is recorded: the delivered proposal is remembered, release notices (and any seal) issue, and retention is swept to the new state. */
+  private async afterRecorded(state: Dispute): Promise<void> {
+    this.rememberDeliveredProposal(state);
+    await this.issueReleaseNotices(state).catch(() => undefined);
+    await this.retentionSweep(state).catch(() => undefined);
+  }
+
+  /**
+   * The retention routes inside this dispute's object, called by a party: reading what is held and when it is
+   * deleted, and one party's ask to keep the documents — recorded through the records machine, where it keeps
+   * the documents only once both parties have asked.
+   */
+  private async retention(request: Request, action: string | undefined): Promise<Response> {
+    const caller = request.headers.get(ACTING_AS);
+    if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "retention is for a party of this dispute" }, 403);
+    await this.retentionSweep().catch(() => undefined);
+    const store = this.documentStore();
+    if (action === undefined) {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      return json({ retention: await store.retentionView() });
+    }
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    const records = await store.askToKeepDocuments(caller);
+    if (!records.keepAsks.includes(caller)) {
+      return json(
+        {
+          accepted: false,
+          error: "Documents can be asked to keep only once the dispute has closed and while they are still held, by a party of this dispute; nothing was recorded. Keeping them past 90 days needs both parties' asks.",
+          retention: await store.retentionView(),
+        },
+        409,
+      );
+    }
+    return json({ accepted: true, retention: await store.retentionView() });
   }
 
   private async stateNow(): Promise<Dispute> {
@@ -1180,8 +1244,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       ),
     );
     if (result.ok) {
-      this.rememberDeliveredProposal(result.state);
-      await this.issueReleaseNotices(result.state).catch(() => undefined);
+      await this.afterRecorded(result.state);
       return { state: result.state };
     }
     return { error: result.error, status: result.status, state: result.state ?? (await this.stateNow()) };
@@ -2857,6 +2920,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         : internalForward && sealMode === "real"
           ? true
           : !(host === "localhost" || host === "127.0.0.1");
+    await this.retentionSweep().catch(() => undefined);
     const payment = /^\/api\/disputes\/[^/]+\/payments\/(checkout|fake-confirm|webhook)$/.exec(new URL(request.url).pathname);
     if (payment !== null) return this.payment(request, payment[1] ?? "");
     const quote = /^\/api\/disputes\/[^/]+\/quote$/.exec(new URL(request.url).pathname);
@@ -2908,6 +2972,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     const sealedRoute = /^\/api\/disputes\/[^/]+\/sealed-record(?:\/(anchor-build|fake-wallet|anchor-record|ask-unseal|unseal-by-order))?$/.exec(new URL(request.url).pathname);
     if (sealedRoute !== null) return this.sealedRecord(request, sealedRoute[1]);
+    const retentionRoute = /^\/api\/disputes\/[^/]+\/retention(?:\/(ask-keep))?$/.exec(new URL(request.url).pathname);
+    if (retentionRoute !== null) return this.retention(request, retentionRoute[1]);
     if (request.method === "GET") return json({ state: this.partyStateView(await this.runtime.runPromise(current())) });
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
@@ -2922,11 +2988,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     return this.runtime.runPromise(
       received(input, by).pipe(
-        Effect.tap(({ state }) =>
-          Effect.promise(async () => {
-            await this.issueReleaseNotices(state).catch(() => undefined);
-          }),
-        ),
+        Effect.tap(({ state }) => Effect.promise(async () => this.afterRecorded(state))),
         Effect.map(({ state, out }) => json({ accepted: true, state: this.partyStateView(state), out })),
         Effect.catchTags({
           Rejected: ({ state }) => Effect.succeed(json({ accepted: false, error: "the rules do not allow this event now", state: this.partyStateView(state) }, 409)),
@@ -4018,6 +4080,34 @@ export default {
           method: "POST",
           headers: { "content-type": "application/json", [ACTING_AS]: gate.party, "x-seal-mode": localOnly ? "fake" : "real" },
           body: text,
+        }),
+      );
+    }
+    const retentionMatch = /^\/api\/disputes\/([^/]+)\/retention(?:\/(ask-keep))?$/.exec(url.pathname);
+    if (retentionMatch) {
+      const id = retentionMatch[1] ?? "";
+      const action = retentionMatch[2];
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; retention is for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      if (action === undefined) {
+        if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+        return stub.fetch(new Request(`http://dispute/api/disputes/${id}/retention`, { headers: { [ACTING_AS]: gate.party } }));
+      }
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      return stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/retention/ask-keep`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          body: "{}",
         }),
       );
     }
