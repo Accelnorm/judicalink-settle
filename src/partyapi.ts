@@ -318,11 +318,12 @@ export function quotedDocumentIds(
  * marked quotedPassages field, labelled with its source document; cited evidence is a quote too. A quote
  * is a run of at least QUOTE_WINDOW_TOKENS normalised words shared with a submission's text or translation,
  * so case, punctuation and partial quoting are caught; a rewording that breaks every such run is not, the
- * same limit as the delivery leak check (a check, not a proof). A run found only in material this viewer
- * may not see (the other party's tier 2) is replaced by a wordless redaction carrying no metadata at all,
- * so nothing of it, not even its existence or source, reaches this party here; a run also present in
- * visible material is quoted from the visible source. The canonical proposal bytes are untouched: this is
- * a reading of them, trimmed the same way the web view trims an undelivered proposal.
+ * same limit as the delivery leak check (a check, not a proof). Material this viewer may not see (the
+ * other party's tier 2) is not searched at all: searching it would let the reading itself confirm where
+ * a run of words came from, so the platform text stays byte-identical to the canonical proposal both
+ * parties receive, and the delivery leak check is what keeps tier 2 passages out of it. The canonical
+ * proposal bytes are untouched: this is a reading of them, trimmed the same way the web view trims an
+ * undelivered proposal.
  */
 export function proposalApiView(args: {
   readonly proposal: ProposalContent;
@@ -387,7 +388,7 @@ export function proposalApiView(args: {
       starts.push(i);
       startsByKey.set(key, starts);
     }
-    for (const doc of documents) {
+    for (const doc of documents.filter((candidate) => visible(candidate))) {
       for (const sourceText of [doc.text, doc.translation]) {
         if (sourceText === undefined || sourceText === "") continue;
         const dTokens = tokensOf(sourceText);

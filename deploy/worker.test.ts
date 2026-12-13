@@ -3967,7 +3967,7 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect(JSON.stringify(listResp32.body)).toContain(RESP_T2_32);
   expect(JSON.stringify(listResp32.body)).not.toContain("claimant tier2 canary 31");
 
-  const sacrificial = yield* postApi(`/v1/disputes/${disputeId}/submissions`, token, { tier: "Tier2Confidential", kind: "document", title: "sacrificial", text: "sacrificial tier2 3204", privilegeWarningSeen: true }, "sub-32-sac");
+  const sacrificial = yield* postApi(`/v1/disputes/${disputeId}/submissions`, token, { tier: "Tier1Shared", kind: "document", title: "sacrificial", text: "sacrificial shared 3204", privilegeWarningSeen: true }, "sub-32-sac");
   expect(sacrificial.status).toBe(201);
   const sacId = sacrificial.body.submission?.id ?? -1;
   expect((yield* deleteApi32(`/v1/disputes/${disputeId}/submissions/${plantId}`, roToken, "wd-32-ro")).status).toBe(403);
@@ -3976,8 +3976,11 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect(withdrawn32.status).toBe(200);
   expect(withdrawn32.body.withdrawn?.id).toBe(sacId);
   expect((yield* deleteApi32(`/v1/disputes/${disputeId}/submissions/${sacId}`, token)).status).toBe(404);
+  expect(((withdrawn32.body as unknown as { entry?: { withdrawn?: boolean; submissionId?: number } }).entry)?.withdrawn).toBe(true);
   const listAfterWithdraw = yield* callApi(`${base}/v1/disputes/${disputeId}/submissions`, { headers: bearer(token) });
-  expect(JSON.stringify(listAfterWithdraw.body)).not.toContain("sacrificial tier2 3204");
+  expect(JSON.stringify(listAfterWithdraw.body)).not.toContain("sacrificial shared 3204");
+  const respLogAfterWithdraw = yield* callApi(`${base}/v1/disputes/${disputeId}/submissions`, { headers: bearer(respToken) });
+  expect(((respLogAfterWithdraw.body as unknown as { submissionLog?: { submissionId?: number; withdrawn?: boolean }[] }).submissionLog ?? []).some((entry) => entry.submissionId === sacId && entry.withdrawn === true)).toBe(true);
 
   const proposalBefore32 = yield* callApi(`${base}/v1/disputes/${disputeId}/proposal`, { headers: bearer(token) });
   expect(proposalBefore32.status).toBe(200);

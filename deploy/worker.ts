@@ -1371,8 +1371,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
         citedIds.add(id);
       }
     }
-    const verdict = await withdrawSubmissionRecord(this.documentStore(), party, submissionId, {
-      submissionsOpen: true,
+    const verdict = await withdrawSubmissionRecord(this.documentStore(), kvAdapter(this.ctx.storage.kv), party, submissionId, {
+      submissionsOpen: state.deadline < 0 || state.today < state.deadline,
       citedIds: [...citedIds],
       runInFlight: state.phase === "Drafting",
     });
@@ -1382,7 +1382,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const store = this.documentStore();
     const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
     const payload = await scopedPayload(store, kvAdapter(this.ctx.storage.kv), party, proposalMerits);
-    return json({ accepted: true, withdrawn: verdict.view, submissions: apiSubmissionsList(payload.submissions) });
+    return json({ accepted: true, withdrawn: verdict.view, entry: verdict.entry, submissions: apiSubmissionsList(payload.submissions), submissionLog: payload.submissionLog });
   }
 
   override async alarm(): Promise<void> {
@@ -3705,13 +3705,13 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
           headers: { [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
         }),
       );
-      const body = (await answer.json()) as { error?: string; accepted?: boolean; withdrawn?: unknown; submissions?: unknown };
+      const body = (await answer.json()) as { error?: string; accepted?: boolean; withdrawn?: unknown; submissions?: unknown; entry?: unknown; submissionLog?: unknown };
       const after = await stateOfDispute(stub);
       await appendTokenAudit(env, id, auth, ctx.party, "withdrawSubmission", answer.ok && body.accepted !== false, before.log.length, after.log.length);
       if (!answer.ok || body.accepted === false) {
         return apiError("withdrawal_refused", body.error ?? "The submission could not be withdrawn. Nothing was withdrawn.", answer.status === 200 ? 409 : answer.status, "Story: Submit material in three tiers", rate);
       }
-      return withRateHeaders(json({ accepted: true, withdrawn: body.withdrawn, submissions: body.submissions }), rate);
+      return withRateHeaders(json({ accepted: true, withdrawn: body.withdrawn, entry: body.entry, submissions: body.submissions, submissionLog: body.submissionLog }), rate);
     };
     if (idempotencyKeyOf(request.headers.get("idempotency-key")) !== undefined) {
       return withIdempotency(env, request, auth, rate, "", handler);

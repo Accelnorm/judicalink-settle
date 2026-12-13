@@ -79,6 +79,40 @@ pure def lawMeritsAdvocateGetsNoConfidential(docs: List[Doc], side: Actor): bool
   advocateInput(docs, side, Merits).confidential == List()
 ```
 
+### A party withdraws its own submission only while the record is still open
+
+A party may withdraw its own tier 1 or tier 2 document or argument only
+while submissions are open (the dispute is filed and not closed, the same
+window as submitting; reaching the round deadline closes the dispute),
+no round is drafting over the record, and no proposal version cites or
+quotes the document. Only the owner may withdraw it: the other party's
+document is answered as not found, so its existence and tier are never
+confirmed. A private limit is not a document and cannot be withdrawn
+this way; a person sets or changes it. A withdrawal is recorded in the
+submission log as a withdrawn entry, read under the same tier scoping as
+every other entry.
+
+```quint
+type Withdrawal = { docs: List[Doc], id: int, by: Actor, open: bool, drafting: bool, citedOrQuoted: Set[int] }
+pure def canWithdrawSubmission(w: Withdrawal): bool =
+  w.open and not(w.drafting) and isParty(w.by) and not(w.citedOrQuoted.contains(w.id))
+    and w.docs.some(x => x.id == w.id and x.owner == w.by)
+pure def withdrawnDocs(w: Withdrawal): List[Doc] = w.docs.select(x => x.id != w.id)
+pure def lawWithdrawnIdIsGone(w: Withdrawal): bool =
+  canWithdrawSubmission(w) implies withdrawnDocs(w).every(x => x.id != w.id)
+pure def lawWithdrawalKeepsOtherDocs(w: Withdrawal): bool =
+  canWithdrawSubmission(w) implies
+    w.docs.every(x => x.id == w.id or withdrawnDocs(w).some(y => y.id == x.id and y.owner == x.owner and y.tier == x.tier))
+pure val wValues = Set(
+  { docs: List(), id: 1, by: Claimant, open: true, drafting: false, citedOrQuoted: Set() },
+  { docs: List({ id: 1, owner: Claimant, tier: Shared }), id: 1, by: Claimant, open: true, drafting: false, citedOrQuoted: Set() },
+  { docs: List({ id: 1, owner: Claimant, tier: Shared }, { id: 2, owner: Respondent, tier: Confidential }), id: 2, by: Claimant, open: true, drafting: false, citedOrQuoted: Set() },
+  { docs: List({ id: 1, owner: Claimant, tier: Shared }), id: 1, by: Claimant, open: false, drafting: false, citedOrQuoted: Set() },
+  { docs: List({ id: 1, owner: Claimant, tier: Shared }), id: 1, by: Claimant, open: true, drafting: true, citedOrQuoted: Set() },
+  { docs: List({ id: 1, owner: Claimant, tier: Shared }), id: 1, by: Claimant, open: true, drafting: false, citedOrQuoted: Set(1) }
+)
+```
+
 ## Story: The merits number rests on the shared record alone
 
 > As either party, I want the merits number to come only from material I can
