@@ -185,7 +185,7 @@ export async function createCheckoutFor(store: StorageAdapter, disputeId: string
       status: 409,
     };
   }
-  if (!canPay(state, party)) {
+  if (!canPay(state, party, "PersonSession")) {
     return {
       ok: false,
       message: state.paid.includes(party)
@@ -283,7 +283,7 @@ export async function handlePaymentWebhook(
   if (payload.amountCents !== intent.amountCents || payload.amountCents !== shareFor(input.state, payload.party) * 100) {
     return refused("The payment webhook amount does not equal this party's fixed share of the fee and was refused. Nothing was recorded as paid.");
   }
-  if (!canPay(input.state, payload.party)) {
+  if (!canPay(input.state, payload.party, "PersonSession")) {
     if (input.state.paid.includes(payload.party)) return { outcome: "duplicate", state: input.state };
     return refused("The rules do not allow this party to pay now, so the webhook was refused and nothing was recorded as paid.");
   }

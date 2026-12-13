@@ -27,7 +27,7 @@ import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice } fro
 import { NOTICE_TEXT } from "../src/uploads.ts";
 import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, type Party } from "../src/payments.ts";
 
-const filed = (): Dispute => file(disputeInitial, "Claimant", sampleFiling);
+const filed = (): Dispute => file(disputeInitial, "Claimant", sampleFiling, "PersonSession");
 
 describe("serving the respondent", () => {
   // spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"
@@ -36,7 +36,7 @@ describe("serving the respondent", () => {
     expect(canServe(unpaid, "Platform")).toBe(false);
     expect(canRecordService(unpaid, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)")).toBe(false);
 
-    const claimed = pay(unpaid, "Claimant");
+    const claimed = pay(unpaid, "Claimant", "PersonSession");
     expect(canServe(claimed, "Platform")).toBe(true);
     expect(canServe(claimed, "Claimant")).toBe(false);
     const served = serve(claimed, "Platform");
@@ -165,20 +165,20 @@ describe("serving the respondent", () => {
 
   // spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"
   it("refuses the join before acknowledgement and before the respondent's share, then opens on both", () => {
-    let state = pay(filed(), "Claimant");
+    let state = pay(filed(), "Claimant", "PersonSession");
     state = recordService(state, "Platform", "email", "respondent@example.test", Date.parse("2026-12-11T10:30:00.000Z"), "dev-localhost inbox entry dev-notice_witness (dev only)");
     expect(canJoin(state, "Respondent")).toBe(false);
-    state = acknowledge(state, "Respondent");
+    state = acknowledge(state, "Respondent", "PersonSession");
     expect(state.noticeAcknowledged).toContain("Respondent");
     expect(canJoin(state, "Respondent")).toBe(false);
-    state = pay(state, "Respondent");
+    state = pay(state, "Respondent", "PersonSession");
     expect(canJoin(state, "Respondent")).toBe(true);
     expect(canJoin(state, "Claimant")).toBe(false);
     const joined = join(state, "Respondent");
     expect(joined.phase).toBe("Open");
     expect(joined.joined).toBe(true);
     expect(joined.log[joined.log.length - 1]).toEqual({ tag: "JoinedEntry" });
-    expect(canAcknowledge(joined, "Respondent")).toBe(false);
+    expect(canAcknowledge(joined, "Respondent", "PersonSession")).toBe(false);
   });
 });
 
@@ -186,10 +186,10 @@ describe("the respondent's share through the fake provider", () => {
   // spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"
   it("charges the respondent's fixed share in the Served phase and refuses a webhook for any other amount", async () => {
     const store = memoryAdapter();
-    let state = recordService(pay(filed(), "Claimant"), "Platform", "email", "respondent@example.test", Date.parse("2026-12-11T10:30:00.000Z"), "dev-localhost inbox entry dev-notice_witness (dev only)");
+    let state = recordService(pay(filed(), "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", Date.parse("2026-12-11T10:30:00.000Z"), "dev-localhost inbox entry dev-notice_witness (dev only)");
     const applyPay = async (party: Party) => {
-      if (!canPay(state, party)) return { ok: false, state };
-      state = pay(state, party);
+      if (!canPay(state, party, "PersonSession")) return { ok: false, state };
+      state = pay(state, party, "PersonSession");
       return { ok: true, state };
     };
     const checkout = await createCheckoutFor(store, "dispute-ticket-07", state, "Respondent");

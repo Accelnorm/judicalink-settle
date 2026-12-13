@@ -17,6 +17,12 @@ import {
   load,
   loadDashboard,
   loadDemoRun,
+  loadApiTokens,
+  createApiToken as createWebApiToken,
+  revokeApiToken as revokeWebApiToken,
+  completeHumanStep,
+  consumeHumanStep,
+  type ApiTokenView,
   loadDemoUpload,
   loadDevInbox,
   loadMe,
@@ -198,6 +204,14 @@ export function App() {
   const [accountPassword, setAccountPassword] = useState("");
   const [inbox, setInbox] = useState<readonly DevInboxEntry[]>([]);
   const [dashboard, setDashboard] = useState<readonly DashboardEntry[]>([]);
+  const [apiTokens, setApiTokens] = useState<readonly ApiTokenView[]>([]);
+  const [tokenName, setTokenName] = useState("My agent");
+  const [tokenAccess, setTokenAccess] = useState<"read-only" | "read-write">("read-write");
+  const [tokenScope, setTokenScope] = useState<"all" | "chosen">("all");
+  const [tokenDisputes, setTokenDisputes] = useState("");
+  const [tokenSecretOnce, setTokenSecretOnce] = useState<string>();
+  const [tokenMessage, setTokenMessage] = useState<string>();
+  const [humanStepMessage, setHumanStepMessage] = useState<string>();
   const [rulesVersion, setRulesVersion] = useState<number>();
   const [accountMessage, setAccountMessage] = useState<string>();
   const [filingKind, setFilingKind] = useState("Saas");
@@ -1234,6 +1248,64 @@ export function App() {
   const respondentChecks = demoRun?.citationLog.filter((check) => check.source === "respondent") ?? [];
   const neutralChecks = demoRun?.citationLog.filter((check) => check.source === "neutral") ?? [];
   const failures = demoRun === undefined ? [] : failedChecks(demoRun.citationLog);
+  const humanStepToken = typeof window !== "undefined" ? window.location.pathname.match(/^\/human-steps\/([^/]+)/)?.[1] : undefined;
+  const refreshTokens = async (): Promise<void> => {
+    try {
+      setApiTokens(await loadApiTokens());
+    } catch (loadError) {
+      setTokenMessage(loadError instanceof Error ? loadError.message : "Your tokens could not be loaded.");
+    }
+  };
+  useEffect(() => {
+    if (signedIn?.emailVerified) void refreshTokens();
+  }, [signedIn?.id, signedIn?.emailVerified]);
+  const doCreateToken = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      const created = await createWebApiToken({
+        name: tokenName,
+        access: tokenAccess,
+        scope: tokenScope,
+        disputeIds: tokenScope === "chosen" ? tokenDisputes.split(",").map((item) => item.trim()).filter((item) => item !== "") : undefined,
+      });
+      setTokenSecretOnce(created.token);
+      setTokenMessage("Token created. Copy it now: it is shown only once and stored only as a hash.");
+      await refreshTokens();
+    } catch (createError) {
+      setTokenMessage(createError instanceof Error ? createError.message : "The token could not be created.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const doRevokeToken = async (tokenId: string): Promise<void> => {
+    setBusy(true);
+    try {
+      await revokeWebApiToken(tokenId);
+      setTokenMessage("Token revoked.");
+      await refreshTokens();
+    } catch (revokeError) {
+      setTokenMessage(revokeError instanceof Error ? revokeError.message : "The token could not be revoked.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const doHumanStep = async (complete: boolean): Promise<void> => {
+    if (humanStepToken === undefined) return;
+    setBusy(true);
+    try {
+      if (complete) {
+        await completeHumanStep(humanStepToken);
+        setHumanStepMessage("Done: the step is recorded. Open the dispute from your dashboard to continue.");
+      } else {
+        await consumeHumanStep(humanStepToken);
+        setHumanStepMessage("Link opened as you. The link alone granted nothing: act in the web app below, then open the dispute from your dashboard.");
+      }
+    } catch (stepError) {
+      setHumanStepMessage(stepError instanceof Error ? stepError.message : "This human step could not be completed.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 p-6">
@@ -1244,6 +1316,28 @@ export function App() {
         </button>
       </header>
       {error !== undefined && <p role="alert">{error}</p>}
+      {humanStepToken !== undefined && humanStepToken !== "demo" && (
+        <section aria-label="Human step" className="rounded border p-4" data-testid="human-step">
+          <h2 className="font-semibold">A step only you can take</h2>
+          <p>
+            Your software asked for a person for this step. The link alone grants nothing: sign in below as yourself, then act here in the web
+            app. Signing in as anyone else is refused.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doHumanStep(true)}>
+              Acknowledge and file this dispute
+            </button>
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doHumanStep(false)}>
+              Continue in the web app
+            </button>
+          </div>
+          {humanStepMessage !== undefined && (
+            <p role="status" className="mt-2">
+              {humanStepMessage}
+            </p>
+          )}
+        </section>
+      )}
       <section aria-label="Model clause builder" className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">Model clause builder</h2>
         <p>
@@ -1361,6 +1455,63 @@ export function App() {
           </p>
         )}
         {accountMessage !== undefined && <p role="status">{accountMessage}</p>}
+        {signedIn?.emailVerified && (
+          <div aria-label="Personal access tokens" className="flex flex-col gap-2 rounded border p-3">
+            <h3 className="font-semibold">Personal access tokens for your software</h3>
+            <p className="text-sm">
+              A token acts only as you, in your party role, scoped to the disputes you choose (or all of yours), read-only or read-write. It is
+              shown once and stored only as a hash. Acts that bind you, pay, or set your private limit still need you in the web app.
+            </p>
+            <div className="flex flex-wrap items-end gap-3">
+              <label htmlFor="token-name">
+                Token name
+                <input id="token-name" className="ml-2 rounded border px-2 py-1" value={tokenName} onChange={(e) => setTokenName(e.target.value)} />
+              </label>
+              <label htmlFor="token-access">
+                Access
+                <select id="token-access" className="ml-2 rounded border px-2 py-1" value={tokenAccess} onChange={(e) => setTokenAccess(e.target.value === "read-only" ? "read-only" : "read-write")}>
+                  <option value="read-write">Read-write</option>
+                  <option value="read-only">Read-only</option>
+                </select>
+              </label>
+              <label htmlFor="token-scope">
+                Disputes
+                <select id="token-scope" className="ml-2 rounded border px-2 py-1" value={tokenScope} onChange={(e) => setTokenScope(e.target.value === "chosen" ? "chosen" : "all")}>
+                  <option value="all">All my disputes</option>
+                  <option value="chosen">Chosen disputes</option>
+                </select>
+              </label>
+              {tokenScope === "chosen" && (
+                <label htmlFor="token-disputes">
+                  Dispute ids (comma separated)
+                  <input id="token-disputes" className="ml-2 rounded border px-2 py-1" value={tokenDisputes} onChange={(e) => setTokenDisputes(e.target.value)} />
+                </label>
+              )}
+              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doCreateToken()}>
+                Create token
+              </button>
+            </div>
+            {tokenSecretOnce !== undefined && (
+              <p role="status" data-testid="token-secret-once">
+                Your new token (shown once): <code>{tokenSecretOnce}</code>
+              </p>
+            )}
+            {tokenMessage !== undefined && <p role="status">{tokenMessage}</p>}
+            <ul className="list-disc pl-6" data-testid="api-tokens">
+              {apiTokens.map((token) => (
+                <li key={token.id}>
+                  {token.name} — {token.access}, {token.scope === "all" ? "all my disputes" : `chosen disputes (${token.disputeIds.length})`}
+                  {token.revoked ? " (revoked)" : ""}{" "}
+                  {!token.revoked && (
+                    <button type="button" className="rounded border px-2 py-0.5 disabled:opacity-40" disabled={busy} onClick={() => void doRevokeToken(token.id)}>
+                      Revoke
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div>
           <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void showInbox()}>
             Show the local dev inbox
@@ -2441,7 +2592,7 @@ export function App() {
                   )}
                 </div>
               )}
-              {dispute.phase === "Delivered" && !dispute.respondentAbsent && canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true) && (
+              {dispute.phase === "Delivered" && !dispute.respondentAbsent && canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true, "PersonSession") && (
                 <div className="flex flex-col gap-2">
                   <label className="flex items-start gap-2">
                     <input
@@ -2465,7 +2616,7 @@ export function App() {
                   </p>
                 </div>
               )}
-              {dispute.phase === "Delivered" && !dispute.respondentAbsent && !dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && !canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true) && (
+              {dispute.phase === "Delivered" && !dispute.respondentAbsent && !dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && !canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true, "PersonSession") && (
                 <div className="flex flex-col gap-2">
                   <p data-testid="signing-blocked">
                     You cannot sign this version yet: for an amount this large, your company&apos;s verification must pass before your signature counts, and the server refuses signatures until it has.

@@ -176,8 +176,8 @@ describe("filing a real Mode B dispute", () => {
     if (!verdict.ok) return;
     expect(verdict.accepted.tier).toBe("From50k");
     expect(verdict.accepted.fee).toBe(500);
-    expect(canFile(disputeInitial, "Claimant", verdict.accepted.filing)).toBe(true);
-    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    expect(canFile(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession")).toBe(true);
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession");
     expect(filed.phase).toBe("Filed");
     expect(filed.fee).toBe(500);
     expect(filed.rulesVersion).toBe(1);
@@ -217,11 +217,11 @@ describe("filing a real Mode B dispute", () => {
     const verdict = parseFiling(base, { emailVerified: true, rulesVersion: inForce(v1) });
     expect(verdict.ok).toBe(true);
     if (!verdict.ok) return;
-    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession");
     const v2 = publish(v1, "Operator", 22);
     expect(inForce(v2)).toBe(2);
     expect(rulebookStep(v2, { type: "publish", textHash: 33 }, "Claimant")).toEqual(v2);
-    const paid = pay(filed, "Claimant");
+    const paid = pay(filed, "Claimant", "PersonSession");
     expect(filed.rulesVersion).toBe(1);
     expect(stepRulesVersionPinned(filed, paid)).toBe(true);
     expect(paid.rulesVersion).toBe(1);
@@ -289,7 +289,7 @@ describe("filing a real Mode B dispute", () => {
         expect(verdict.accepted.fee).toBe(fee);
         expect(verdict.accepted.mode).toBe("ModeD");
         expect(verdict.accepted.seat).toBe(DEFAULT_SEAT);
-        const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+        const filed = file(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession");
         expect(filed.terms.mode).toBe("ModeD");
         expect(filed.fee).toBe(fee);
         expect(filed.california).toBe(false);
@@ -317,7 +317,7 @@ describe("filing a real Mode B dispute", () => {
       expect(safeguarded.accepted.seat).toBe("California");
       expect(safeguarded.accepted.filing.california).toBe(true);
       expect(safeguarded.accepted.filing.californiaSafeguards).toBe(true);
-      expect(canFile(disputeInitial, "Claimant", safeguarded.accepted.filing)).toBe(true);
+      expect(canFile(disputeInitial, "Claimant", safeguarded.accepted.filing, "PersonSession")).toBe(true);
     }
     const modeB = parseFiling({ ...base, seat: "California" }, { emailVerified: true, rulesVersion: 1 });
     expect(modeB.ok).toBe(true);
@@ -348,13 +348,13 @@ describe("filing a real Mode B dispute", () => {
     );
     expect(verdict.ok).toBe(true);
     if (!verdict.ok) return;
-    const invited = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    const invited = file(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession");
     expect(invited.phase).toBe("Invited");
     expect(invited.terms).toEqual(verdict.accepted.filing.terms);
-    expect(canPay(invited, "Claimant")).toBe(false);
-    expect(canAgree(invited, "Claimant")).toBe(false);
-    expect(canAgree(invited, "Respondent")).toBe(true);
-    const agreed = agree(invited, "Respondent");
+    expect(canPay(invited, "Claimant", "PersonSession")).toBe(false);
+    expect(canAgree(invited, "Claimant", "PersonSession")).toBe(false);
+    expect(canAgree(invited, "Respondent", "PersonSession")).toBe(true);
+    const agreed = agree(invited, "Respondent", "PersonSession");
     expect(agreed.phase).toBe("Filed");
     expect(stepInvitationWaitsForAgreement(invited, agreed)).toBe(true);
     expect(agreed.log.map((entry) => entry.tag)).toEqual(["FiledEntry", "AgreedEntry"]);
@@ -369,7 +369,7 @@ describe("filing a real Mode B dispute", () => {
     );
     expect(verdict.ok).toBe(true);
     if (!verdict.ok) return;
-    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession");
     expect(filed.terms).toEqual({
       mode: "ModeD",
       costPenalty: true,

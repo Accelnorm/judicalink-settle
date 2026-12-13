@@ -63,11 +63,11 @@ const modeDFiling = (amount: number, california = false): Filing => ({
 });
 
 function joinedModeD(amount: number, california = false): Dispute {
-  let state = file(disputeInitial, "Claimant", modeDFiling(amount, california));
-  state = pay(state, "Claimant");
+  let state = file(disputeInitial, "Claimant", modeDFiling(amount, california), "PersonSession");
+  state = pay(state, "Claimant", "PersonSession");
   state = recordService(state, "Platform", "email", "respondent@example.test", 0, SERVICE_PROOF);
-  state = acknowledge(state, "Respondent");
-  state = pay(state, "Respondent");
+  state = acknowledge(state, "Respondent", "PersonSession");
+  state = pay(state, "Respondent", "PersonSession");
   return join(state, "Respondent");
 }
 
@@ -113,20 +113,20 @@ describe("Mode D award adoption", () => {
   it("refuses adoption without a named arbitrator, before disclosure, and before verification is resolved; then adopts", () => {
     const unassigned = draft(startRun(joinedModeD(300000), "Platform"), "Platform", 5000, [1], 5000);
     expect(unassigned.neutral).toBe(-1);
-    expect(canAdopt(unassigned, "Neutral")).toBe(false);
+    expect(canAdopt(unassigned, "Neutral", "PersonSession")).toBe(false);
 
     const proposed = proposedModeD();
-    expect(canAdopt(proposed, "Claimant")).toBe(false);
-    expect(canAdopt(proposed, "Neutral")).toBe(false);
+    expect(canAdopt(proposed, "Claimant", "PersonSession")).toBe(false);
+    expect(canAdopt(proposed, "Neutral", "PersonSession")).toBe(false);
     expect(canDiscloseOutsideMaterial(proposed, "Neutral")).toBe(true);
     const disclosed = discloseOutsideMaterial(proposed, "Neutral");
     expect(disclosed.outsideMaterialDisclosed).toBe(true);
     expect(disclosed.log).toContainEqual({ tag: "DisclosureEntry" });
-    expect(canAdopt(disclosed, "Neutral")).toBe(false);
+    expect(canAdopt(disclosed, "Neutral", "PersonSession")).toBe(false);
     expect(canDecideVerification(disclosed, "Neutral")).toBe(false);
     const verified = verifiedBoth(disclosed);
-    expect(canAdopt(verified, "Neutral")).toBe(true);
-    const awarded = adopt(verified, "Neutral");
+    expect(canAdopt(verified, "Neutral", "PersonSession")).toBe(true);
+    const awarded = adopt(verified, "Neutral", "PersonSession");
     expect(awarded.phase).toBe("Awarded");
     expect(awarded.approved).toBe(true);
     expect(awarded.current.reviewedByPerson).toBe(true);
@@ -148,12 +148,12 @@ describe("Mode D award adoption", () => {
   it("refuses a California adoption until the arbitrator confirms they decide personally", () => {
     const proposed = verifiedBoth(proposedModeD(20000, true));
     const disclosed = discloseOutsideMaterial(proposed, "Neutral");
-    expect(canAdopt(disclosed, "Neutral")).toBe(false);
+    expect(canAdopt(disclosed, "Neutral", "PersonSession")).toBe(false);
     expect(canConfirmPersonalDecision(disclosed, "Neutral")).toBe(true);
     const confirmed = confirmPersonalDecision(disclosed, "Neutral");
     expect(confirmed.personalDecisionConfirmed).toBe(true);
-    expect(canAdopt(confirmed, "Neutral")).toBe(true);
-    const awarded = adopt(confirmed, "Neutral");
+    expect(canAdopt(confirmed, "Neutral", "PersonSession")).toBe(true);
+    const awarded = adopt(confirmed, "Neutral", "PersonSession");
     expect(awarded.phase).toBe("Awarded");
     expect(awarded.california).toBe(true);
     expect(alwaysCaliforniaAwardConfirmed(awarded)).toBe(true);
@@ -167,8 +167,8 @@ describe("Mode D award adoption", () => {
 
   // spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"
   it("awards on the evidence when the respondent took no part, labelled and never settled by signature", () => {
-    let state = file(disputeInitial, "Claimant", modeDFiling(300000));
-    state = pay(state, "Claimant");
+    let state = file(disputeInitial, "Claimant", modeDFiling(300000), "PersonSession");
+    state = pay(state, "Claimant", "PersonSession");
     state = recordService(state, "Platform", "email", "respondent@example.test", 0, SERVICE_PROOF);
     state = clock(state, "Platform", 15);
     state = goAheadWithout(state, "Platform");
@@ -179,7 +179,7 @@ describe("Mode D award adoption", () => {
     state = draft(state, "Platform", 7000, [1], 7000);
     expect(state.current.respondentAbsent).toBe(true);
     state = discloseOutsideMaterial(state, "Neutral");
-    expect(canAdopt(state, "Neutral")).toBe(false);
+    expect(canAdopt(state, "Neutral", "PersonSession")).toBe(false);
     expect(canDecideVerification(state, "Neutral")).toBe(false);
     state = verifyCompany(state, "Platform", "Respondent", false);
     expect(canDecideVerification(state, "Neutral")).toBe(false);
@@ -188,8 +188,8 @@ describe("Mode D award adoption", () => {
     state = decideVerification(state, "Neutral");
     expect(state.verificationDecided).toBe(true);
     expect(state.log).toContainEqual({ tag: "VerificationDecidedEntry" });
-    expect(canAdopt(state, "Neutral")).toBe(true);
-    const awarded = adopt(state, "Neutral");
+    expect(canAdopt(state, "Neutral", "PersonSession")).toBe(true);
+    const awarded = adopt(state, "Neutral", "PersonSession");
     expect(awarded.phase).toBe("Awarded");
     expect(awarded.phase).not.toBe("Settled");
     expect(awarded.respondentAbsent).toBe(true);
@@ -209,7 +209,7 @@ describe("Mode D award adoption", () => {
     expect(entry?.reason).toBe("Mode D: awaiting the arbitrator's adoption");
     expect(entry?.neutral).toBe(1);
     expect(reviewStatusOf(proposed, "awaiting-review", false)).toBe("awaiting-review");
-    const awarded = adopt(verifiedBoth(discloseOutsideMaterial(proposed, "Neutral")), "Neutral");
+    const awarded = adopt(verifiedBoth(discloseOutsideMaterial(proposed, "Neutral")), "Neutral", "PersonSession");
     expect(reviewQueueEntry({ disputeId: "d-mode-d", state: awarded, stage: "awaiting-review", sampleDrawn: false })).toBeUndefined();
     expect(reviewStatusOf(awarded, "done", false)).toBe("approved");
   });
@@ -230,7 +230,7 @@ describe("Mode D award adoption", () => {
       documentHash: hash,
       nowMs: 1_700_000_000_000,
     });
-    const awarded = adopt(disclosed, "Neutral");
+    const awarded = adopt(disclosed, "Neutral", "PersonSession");
     expect(await buildAwardDocument({ disputeId: "dispute-award-1", state: proposed, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature, outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"] })).toBeUndefined();
     expect(await buildAwardDocument({ disputeId: "dispute-award-1", state: awarded, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature: undefined, outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"] })).toBeUndefined();
     const award = await buildAwardDocument({
@@ -256,8 +256,8 @@ describe("Mode D award adoption", () => {
   // spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"
   it("carries the SB 574 confirmation and the non-participation label into the absent California award text", async () => {
     const store = memoryAdapter();
-    let state = file(disputeInitial, "Claimant", modeDFiling(300000, true));
-    state = pay(state, "Claimant");
+    let state = file(disputeInitial, "Claimant", modeDFiling(300000, true), "PersonSession");
+    state = pay(state, "Claimant", "PersonSession");
     state = recordService(state, "Platform", "email", "respondent@example.test", 0, SERVICE_PROOF);
     state = clock(state, "Platform", 15);
     state = goAheadWithout(state, "Platform");
@@ -269,7 +269,7 @@ describe("Mode D award adoption", () => {
     state = verifyCompany(state, "Platform", "Respondent", false);
     state = verifyCompany(state, "Platform", "Claimant", true);
     state = decideVerification(state, "Neutral");
-    expect(canAdopt(state, "Neutral")).toBe(false);
+    expect(canAdopt(state, "Neutral", "PersonSession")).toBe(false);
     state = confirmPersonalDecision(state, "Neutral");
     const content = await awardContent(state);
     const hash = await proposalHash(canonicalProposalBytes(content));
@@ -281,7 +281,7 @@ describe("Mode D award adoption", () => {
       documentHash: hash,
       nowMs: 1_700_000_000_000,
     });
-    const awarded = adopt(state, "Neutral");
+    const awarded = adopt(state, "Neutral", "PersonSession");
     const unconfirmed = { ...awarded, personalDecisionConfirmed: false };
     expect(await buildAwardDocument({ disputeId: "dispute-award-2", state: unconfirmed, proposal: content, documentHash: hash, arbitratorName: "Mara Ellison (fictional dev neutral)", signature, outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"] })).toBeUndefined();
     const award = await buildAwardDocument({

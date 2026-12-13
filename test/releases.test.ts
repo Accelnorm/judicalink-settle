@@ -22,11 +22,11 @@ import { sampleFiling } from "../src/lifecycle.ts";
 import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
 
 const delivered = (): Dispute => {
-  let state = file(disputeInitial, "Claimant", sampleFiling);
-  state = pay(state, "Claimant");
+  let state = file(disputeInitial, "Claimant", sampleFiling, "PersonSession");
+  state = pay(state, "Claimant", "PersonSession");
   state = recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)");
-  state = acknowledge(state, "Respondent");
-  state = pay(state, "Respondent");
+  state = acknowledge(state, "Respondent", "PersonSession");
+  state = pay(state, "Respondent", "PersonSession");
   state = join(state, "Respondent");
   state = startRun(state, "Platform");
   state = draft(state, "Platform", 5, [1], 5);

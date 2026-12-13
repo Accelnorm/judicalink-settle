@@ -70,6 +70,7 @@ export interface AcceptedFiling {
   readonly mode: Mode;
   readonly california: boolean;
   readonly seat: string;
+  readonly noticeAcknowledged: boolean;
 }
 
 export type FilingVerdict = { readonly ok: true; readonly accepted: AcceptedFiling } | { readonly ok: false; readonly message: string };
@@ -92,7 +93,7 @@ const inUs = (body: Record<string, unknown>, flag: string, place: string): boole
  */
 export function parseFiling(
   raw: unknown,
-  context: { readonly emailVerified: boolean; readonly rulesVersion: number },
+  context: { readonly emailVerified: boolean; readonly rulesVersion: number; readonly viaToken?: boolean },
 ): FilingVerdict {
   const body = record(raw);
   if (body === undefined) return { ok: false, message: "The filing was not readable. Nothing was filed." };
@@ -113,7 +114,7 @@ export function parseFiling(
     return { ok: false, message: "Say whether you and the other party are in the US. Nothing was filed." };
   }
   if (!claimantInUs || !respondentInUs) return { ok: false, message: NON_US_MESSAGE };
-  if (body.noticeAcknowledged !== true) {
+  if (context.viaToken !== true && body.noticeAcknowledged !== true) {
     return { ok: false, message: `Read and acknowledge the notice before filing: ${NOTICE_TEXT} Nothing was filed.` };
   }
   const amount = body.amount;
@@ -274,12 +275,12 @@ export function parseFiling(
     terms,
     amount,
     emailVerified: context.emailVerified,
-    noticeAcknowledged: true,
+    noticeAcknowledged: context.viaToken === true ? false : true,
     rulesVersion: context.rulesVersion,
     california,
     californiaSafeguards,
   };
-  if (!canFile(disputeInitial, "Claimant", filing)) {
+  if (context.viaToken !== true && !canFile(disputeInitial, "Claimant", filing, "PersonSession")) {
     return { ok: false, message: "The filing does not meet the Platform Rules in force. Nothing was filed." };
   }
   return {
@@ -299,6 +300,7 @@ export function parseFiling(
       mode,
       california,
       seat: california ? SEAT_LABELS.california : SEAT_LABELS.newYork,
+      noticeAcknowledged: context.viaToken !== true,
     },
   };
 }

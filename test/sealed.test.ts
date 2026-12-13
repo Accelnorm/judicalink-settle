@@ -67,11 +67,11 @@ const GEN_TIME_MS = 1_700_000_000_000;
 const filingWith = (costPenalty: boolean) => ({ ...sampleFiling, terms: { ...defaultTerms, costPenalty } });
 
 const delivered = (costPenalty: boolean): Dispute => {
-  let state = file(disputeInitial, "Claimant", filingWith(costPenalty));
-  state = pay(state, "Claimant");
+  let state = file(disputeInitial, "Claimant", filingWith(costPenalty), "PersonSession");
+  state = pay(state, "Claimant", "PersonSession");
   state = recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)");
-  state = acknowledge(state, "Respondent");
-  state = pay(state, "Respondent");
+  state = acknowledge(state, "Respondent", "PersonSession");
+  state = pay(state, "Respondent", "PersonSession");
   state = join(state, "Respondent");
   state = startRun(state, "Platform");
   state = draft(state, "Platform", 5, [1], 5);
@@ -82,8 +82,8 @@ const releasedByNotice = (costPenalty: boolean): Dispute => giveFailureNotice(de
 const releasedByDeadline = (costPenalty: boolean): Dispute => clock(delivered(costPenalty), "Platform", 31);
 
 const settled = (): Dispute => {
-  let state = sign(delivered(true), "Claimant", true);
-  state = sign(state, "Respondent", true);
+  let state = sign(delivered(true), "Claimant", true, "PersonSession");
+  state = sign(state, "Respondent", true, "PersonSession");
   return state;
 };
 
