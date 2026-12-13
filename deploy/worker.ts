@@ -1824,6 +1824,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const run = this.readLiveRun();
 
     if (action === "assign") {
+      const assignRefusal = this.reviewReadRefusal(state, reviewerEmail);
+      if (assignRefusal !== undefined) return json({ error: assignRefusal }, 403);
       return this.reviewAnswer(state, run, 409, {
         error:
           state.neutral >= 0
@@ -1855,6 +1857,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (neutralSender === undefined || (neutralSender as string) !== "Neutral") {
       return json({ error: "a review decision is sent by the assigned neutral" }, 403);
     }
+    const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
+    if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
 
     if (action === "send-back") {
       if (run?.stage === "held-for-reviewer") {
