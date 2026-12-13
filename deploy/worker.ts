@@ -3782,6 +3782,10 @@ async function handleOAuth(request: Request, env: AppEnv, url: URL): Promise<Res
   const origin = url.origin;
   if (url.pathname === "/oauth/register") {
     if (request.method !== "POST") return oauthError("method_not_allowed", "Registration is a POST.", 405);
+    const registerIp = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+    const registerRateAnswer = await registryCall(env, "/apirate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tokenId: `oauth-register:${registerIp}`, nowMs: Date.now() }) });
+    const registerRate = (await registerRateAnswer.json().catch(() => ({ ok: true }))) as { ok?: boolean };
+    if (registerRate.ok === false) return oauthError("rate_limited", "Too many assistant registrations from here for now. Nothing was registered.", 429);
     const raw = await request.text();
     if (raw.length > MAX_BODY_BYTES) return oauthError("invalid_client_metadata", "The registration body is too large.", 413);
     let input: { client_name?: unknown; clientName?: unknown; redirect_uris?: unknown; redirectUris?: unknown; scope?: unknown } = {};
@@ -4489,6 +4493,20 @@ export default {
       const requestedScopes = parseRequestedScopes(typeof input.scope === "string" ? input.scope : null);
       if (!requestedScopes.ok || (access === "read-write" && !requestedScopes.scopes.includes(MCP_SCOPE_WRITE))) {
         return json({ error: "The assistant did not ask for read-write access in this request, so approve read-only or nothing. Nothing was approved." }, 400);
+      }
+      if (tokenScope === "chosen") {
+        for (const chosenId of disputeIds) {
+          const filed = await registryLookup(env, chosenId);
+          let theirs = filed !== undefined && (filed.claimantUserId === user.id || (filed.respondentEmail !== undefined && filed.respondentEmail.toLowerCase() === user.email.toLowerCase()));
+          if (!theirs) {
+            const pendingLookup = new URL("http://registry/api-pending");
+            pendingLookup.searchParams.set("id", chosenId);
+            const pendingAnswer = await registryCall(env, pendingLookup.pathname + pendingLookup.search);
+            const pending = pendingAnswer.ok ? ((await pendingAnswer.json()) as { pending?: { userId?: string } }).pending : undefined;
+            theirs = pending !== undefined && pending.userId === user.id;
+          }
+          if (!theirs) return json({ error: "One of the chosen disputes is not yours, so the assistant could not act on it. Choose only your disputes. Nothing was approved." }, 400);
+        }
       }
       const issued = await registryCall(env, "/oauth-codes", {
         method: "POST",
