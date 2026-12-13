@@ -312,6 +312,13 @@ export async function humanStepOf(store: StorageAdapter, token: string, nowMs: n
   return record;
 }
 
+export async function markCurrentHumanStepUsed(store: StorageAdapter, disputeId: string, kind: string, party: string): Promise<void> {
+  const hash = await store.get(humanStepCurrentKey(disputeId, kind, party));
+  if (hash === undefined) return;
+  const token = await store.get(humanStepTokenKey(hash));
+  if (token !== undefined) await markHumanStepUsed(store, token);
+}
+
 export async function markHumanStepUsed(store: StorageAdapter, token: string): Promise<void> {
   const hash = await sha256Hex(token);
   const raw = await store.get(humanStepKey(hash));

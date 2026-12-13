@@ -3874,6 +3874,9 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect(completed.body.state?.phase).toBe("Filed");
   const reuse = yield* callApi(`${base}/api/human-steps/${ackToken}/complete`, { method: "POST", headers: { "content-type": "application/json", cookie: claimantCookie }, body: "{}" });
   expect(reuse.status).toBe(404);
+  const fileStepToken = ((filedPending.body.humanSteps ?? []).find((step) => step.kind === "file-dispute")?.link ?? "").split("/")[2]?.split("?")[0] ?? "";
+  const siblingComplete = yield* callApi(`${base}/api/human-steps/${fileStepToken}/complete`, { method: "POST", headers: { "content-type": "application/json", cookie: claimantCookie }, body: "{}" });
+  expect(siblingComplete.status).toBe(404);
   const subsAfterComplete = yield* callApi(`${base}/v1/disputes/${disputeId}/submissions`, { headers: bearer(token) });
   expect(((subsAfterComplete.body as unknown as { submissions?: { title?: string }[] }).submissions ?? []).filter((doc) => doc.title === "contract.txt")).toHaveLength(1);
 

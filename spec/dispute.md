@@ -999,10 +999,14 @@ is the arbitrator's act, not a party consenting to Mode D. Setting or
 changing private limits is not a dispute transition: the submissions
 spec's `canSetPrivateLimit` guard requires `PersonSession` at that
 boundary instead. A token act the rules do allow acts only as the
-person who created the token, in that person's party role, and is
-recorded in the audit log beside the dispute with the token's id and
-the person it belongs to; `tokenActAllowed` states those three conditions
-before the act is taken. For a binding act the API answers with a
+person who created the token, in that person's party role: the shell
+derives the acting party from the token's owner, never from the
+request, and `tokenActAllowed` states the kind, channel, actor and
+audit conditions on that derived act, read on the dispute it would
+act on. Recording every token act beside the dispute, with the
+token's id and the person it belongs to, is outside-world behaviour
+of the shell on every path that takes or refuses an act, tested at
+the boundary in the events stream. For a binding act the API answers with a
 single-use, expiring human-step link for the person, who opens it
 signed in as themselves and acts in the web app; the link alone grants
 nothing. What a party may do next over the API is the spec's own
@@ -1013,7 +1017,7 @@ second ruleset.
 pure def bindingChannelOk(c: Channel): bool = c == PersonSession
 pure val bindingActions: Set[str] = Set("file", "agree", "acknowledge", "pay", "sign", "adopt", "setPrivateLimit")
 pure def tokenMay(kind: str, c: Channel): bool = c == PersonSession or not(bindingActions.contains(kind))
-type TokenAct = { kind: str, channel: Channel, creator: Actor, actor: Actor, audited: bool }
+type TokenAct = { kind: str, channel: Channel, creator: Actor, actor: Actor, audited: bool, before: Dispute }
 pure def tokenActAllowed(a: TokenAct): bool =
   tokenMay(a.kind, a.channel) and a.actor == a.creator and (a.channel == ApiToken implies a.audited)
 pure def lawTokenChannelNeverBinds(d: Dispute, by: Actor, filing: Filing): bool =
@@ -1025,16 +1029,18 @@ pure def lawPersonChannelMayBind(d: Dispute, by: Actor, a: TokenAct): bool =
   (a.channel == PersonSession and a.kind == "pay" and a.actor == a.creator and canPay(d, by, PersonSession))
     implies (tokenActAllowed(a) and not(canPay(d, by, ApiToken)))
 pure def lawTokenActOnlyAsCreator(a: TokenAct): bool =
-  (tokenActAllowed(a) and a.channel == ApiToken) implies a.actor == a.creator
+  (tokenActAllowed(a) and a.channel == ApiToken) implies
+    (a.actor == a.creator and not(canPay(a.before, a.actor, ApiToken)) and not(canSign(a.before, a.actor, true, ApiToken)))
 pure def lawTokenActIsAudited(a: TokenAct): bool =
-  (tokenActAllowed(a) and a.channel == ApiToken) implies a.audited
+  (tokenActAllowed(a) and a.channel == ApiToken) implies
+    (a.audited and not(canFile(a.before, a.actor, sampleFiling(Safe, true, defaultTerms, 1000, false), ApiToken)) and not(canAdopt(a.before, a.actor, ApiToken)))
 pure val aValues = Set(
-  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true },
-  { kind: "sign", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true },
-  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Respondent, audited: true },
-  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: false },
-  { kind: "pay", channel: PersonSession, creator: Claimant, actor: Claimant, audited: true },
-  { kind: "setPrivateLimit", channel: ApiToken, creator: Respondent, actor: Respondent, audited: true }
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true, before: initial },
+  { kind: "sign", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true, before: initial },
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Respondent, audited: true, before: initial },
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: false, before: initial },
+  { kind: "pay", channel: PersonSession, creator: Claimant, actor: Claimant, audited: true, before: initial },
+  { kind: "setPrivateLimit", channel: ApiToken, creator: Respondent, actor: Respondent, audited: true, before: initial }
 )
 pure def sometimesBindingByPersonChannel(d: Dispute): bool =
   d.phase == Settled and bothParties(d.signatures)

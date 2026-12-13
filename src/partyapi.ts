@@ -19,7 +19,7 @@ import {
   canStartRun,
   canWithdrawCrossCheck,
   isClosed,
-  tokenActAllowed,
+  tokenMay,
   type Dispute,
   type Entry,
 } from "../gen/dispute.ts";
@@ -38,7 +38,7 @@ export function isBindingApiAction(action: string, body?: Record<string, unknown
   if (action === "submit") return body !== null && body !== undefined && isTier3Limit(body.tier) && canSetPrivateLimit("ApiToken", "Claimant") === false;
   if (action === "setPrivateLimit") return true;
   const kind = action === "consentModeD" ? "adopt" : action;
-  return tokenActAllowed({ kind, channel: "ApiToken", creator: "Claimant", actor: "Claimant", audited: true }) === false;
+  return tokenMay(kind, "ApiToken") === false;
 }
 
 export function allowedActionsFor(state: Dispute, party: Party): string[] {

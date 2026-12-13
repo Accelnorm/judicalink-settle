@@ -99,6 +99,7 @@ import {
   disclosuresSufficient,
   isClosed,
   signerVerified,
+  tokenActAllowed,
   type Dispute,
 } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
@@ -137,6 +138,7 @@ import {
   idemPut,
   idempotencyKeyOf,
   listApiTokens,
+  markCurrentHumanStepUsed,
   markHumanStepUsed,
   mintHumanStep,
   pendingFilingOf,
@@ -719,6 +721,14 @@ export class RegistryObject extends DurableObject {
     if (path === "/api-humanstep" && request.method === "GET") {
       const record = await humanStepOf(store, url.searchParams.get("token") ?? "", Number(url.searchParams.get("nowMs") ?? Date.now()));
       return record === undefined ? json({ error: "no such, used or expired human-step link" }, 404) : json({ record });
+    }
+    if (path === "/api-humanstep/invalidate" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = body.value as { disputeId?: unknown; kind?: unknown; party?: unknown } | null;
+      if (typeof input?.disputeId !== "string" || typeof input?.kind !== "string" || typeof input?.party !== "string") return json({ error: "a human step is required" }, 400);
+      await markCurrentHumanStepUsed(store, input.disputeId, input.kind, input.party);
+      return json({ invalidated: true });
     }
     if (path === "/api-humanstep/used" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
@@ -3148,7 +3158,27 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return this.reviewAnswer(applied.state, run);
   }
 
+  private contractTail: Promise<unknown> = Promise.resolve();
+
   private async contractUpload(request: Request): Promise<Response> {
+    const prior = this.contractTail;
+    let releaseCurrent: () => void = () => undefined;
+    const current = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    this.contractTail = prior.then(
+      () => current,
+      () => current,
+    );
+    await prior.catch(() => undefined);
+    try {
+      return await this.contractUploadOnce(request);
+    } finally {
+      releaseCurrent();
+    }
+  }
+
+  private async contractUploadOnce(request: Request): Promise<Response> {
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
@@ -3176,6 +3206,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
             })()
           : undefined;
     if (bytes === undefined) return json({ error: "the contract needs text or base64 content" }, 400);
+    const existingDocuments = await this.documentStore().listDocuments();
+    const alreadyStored = existingDocuments.filter((doc) => doc.title === title && doc.owner === "Claimant" && doc.tier === "Shared");
+    if (alreadyStored.length > 0) return json({ documents: alreadyStored, duplicate: true });
     const extraction = await extractText(bytes, title);
     const amount = typeof body.amount === "number" && Number.isSafeInteger(body.amount) && body.amount >= 0 ? body.amount : 0;
     const documents = await this.documentStore().addContractDocuments(
@@ -3479,9 +3512,9 @@ const appendTokenAudit = async (
   accepted: boolean,
   beforeLogLength: number,
   afterLogLength: number,
-): Promise<void> => {
+): Promise<boolean> => {
   const stub = stubFor(env, id);
-  if (stub === undefined) return;
+  if (stub === undefined) return false;
   const entry: TokenAuditEntry = {
     tokenId: auth.tokenId,
     personId: auth.userId,
@@ -3494,13 +3527,16 @@ const appendTokenAudit = async (
     afterLogLength,
     atMs: Date.now(),
   };
-  await stub.fetch(
-    new Request(`http://dispute/api/disputes/${id}/api-audit`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ entry }),
-    }),
-  );
+  const recorded = await stub
+    .fetch(
+      new Request(`http://dispute/api/disputes/${id}/api-audit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ entry }),
+      }),
+    )
+    .catch(() => undefined);
+  return recorded !== undefined && recorded.ok;
 };
 
 const personCanFor = (action: string, state: Dispute, party: ApiParty, body: Record<string, unknown>): boolean => {
@@ -3722,7 +3758,9 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       const stub = stubFor(env, id);
       if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
       const before = await stateOfDispute(stub);
-      const binding = isBindingApiAction(action, read.value);
+      const canonicalKind = action === "consentModeD" ? "adopt" : action;
+      const actGate = tokenActAllowed({ kind: canonicalKind, channel: "ApiToken", creator: ctx.party, actor: ctx.party, audited: true, before });
+      const binding = isBindingApiAction(action, read.value) || !actGate;
       if (binding) {
         const personCan = personCanFor(action, before, ctx.party, read.value);
         if (personCan) {
@@ -3744,7 +3782,8 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
         const answer = await stub.fetch(new Request(`http://dispute/api/disputes/${id}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: "Platform", "x-seal-mode": sealMode }, body: "{}" }));
         const body = (await answer.json()) as { error?: string; state?: Dispute };
         const after = body.state ?? (await stateOfDispute(stub));
-        await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok, before.log.length, after.log.length);
+        const audited = await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok, before.log.length, after.log.length);
+        if (!audited) return apiError("audit_failed", "The act was taken but its token audit entry could not be recorded; retrying with the same Idempotency-Key returns the first result.", 502, undefined, rate);
         if (!answer.ok) return apiError("precondition_refused", body.error ?? "The rules do not allow this act now.", answer.status === 200 ? 409 : answer.status, canRuleFor(action), rate);
         if (after !== undefined && ctx.record !== undefined) await syncRegistryState(env, id, after);
         const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
@@ -3763,7 +3802,8 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
         );
         const body = (await answer.json()) as { accepted?: boolean; error?: string; state?: Dispute };
         const after = await stateOfDispute(stub);
-        await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok && body.accepted !== false, before.log.length, after.log.length);
+        const audited = await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok && body.accepted !== false, before.log.length, after.log.length);
+        if (!audited) return apiError("audit_failed", "The act was taken but its token audit entry could not be recorded; retrying with the same Idempotency-Key returns the first result.", 502, undefined, rate);
         if (!answer.ok || body.accepted === false) {
           return apiError("precondition_refused", body.error ?? "The rules do not allow this act now. Nothing was changed.", answer.status === 200 ? 409 : answer.status, canRuleFor(action), rate);
         }
@@ -3780,7 +3820,8 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       );
       const body = (await answer.json()) as { accepted?: boolean; error?: string; state?: Dispute };
       const after = body.state ?? (await stateOfDispute(stub));
-      await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok && body.accepted !== false, before.log.length, after.log.length);
+      const audited = await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok && body.accepted !== false, before.log.length, after.log.length);
+      if (!audited) return apiError("audit_failed", "The act was taken but its token audit entry could not be recorded; retrying with the same Idempotency-Key returns the first result.", 502, undefined, rate);
       if (!answer.ok || body.accepted === false) {
         return apiError("precondition_refused", body.error ?? "The rules do not allow this act now. Nothing was changed.", answer.status === 200 ? 409 : answer.status, canRuleFor(action), rate);
       }
@@ -4009,17 +4050,24 @@ async function completePendingFiling(env: AppEnv, user: SessionUser, disputeId: 
   if (stub === undefined) return json({ error: "no such dispute" }, 404);
   const internal = (suffix: string, bodyValue: unknown) =>
     stub.fetch(new Request(`http://dispute/api/disputes/${disputeId}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: by as string, [API_CHANNEL_HEADER]: "PersonSession" }, body: JSON.stringify(bodyValue) }));
-  if (accepted.contract !== undefined) {
-    const stored = await internal("/contract-upload", { title: accepted.contract.title, text: accepted.contract.text, contentBase64: accepted.contract.contentBase64, amount: accepted.filing.amount });
-    if (!stored.ok) {
-      const failed = (await stored.json()) as { error?: string };
-      return json({ error: failed.error ?? "the contract could not be stored" }, stored.status);
+  const currentAnswer = await stub.fetch(new Request(`http://dispute/api/disputes/${disputeId}`));
+  const currentBody = (await currentAnswer.json().catch(() => ({}))) as { state?: Dispute };
+  let state: Dispute;
+  if (currentBody.state !== undefined && currentBody.state.phase !== "Draft") {
+    state = currentBody.state;
+  } else {
+    if (accepted.contract !== undefined) {
+      const stored = await internal("/contract-upload", { title: accepted.contract.title, text: accepted.contract.text, contentBase64: accepted.contract.contentBase64, amount: accepted.filing.amount });
+      if (!stored.ok) {
+        const failed = (await stored.json()) as { error?: string };
+        return json({ error: failed.error ?? "the contract could not be stored" }, stored.status);
+      }
     }
+    const filed = await internal("/events", { type: "file", channel: "PersonSession", filing: accepted.filing });
+    const filedBody = (await filed.json()) as { state?: Dispute; error?: string };
+    if (!filed.ok || filedBody.state === undefined) return json({ error: "the rules do not allow this filing now" }, filed.status === 200 ? 409 : filed.status);
+    state = filedBody.state;
   }
-  const filed = await internal("/events", { type: "file", channel: "PersonSession", filing: accepted.filing });
-  const filedBody = (await filed.json()) as { state?: Dispute; error?: string };
-  if (!filed.ok || filedBody.state === undefined) return json({ error: "the rules do not allow this filing now" }, filed.status === 200 ? 409 : filed.status);
-  const state = filedBody.state;
   const record: FiledRecord = {
     id: disputeId,
     claimantUserId: user.id,
@@ -4219,7 +4267,11 @@ export default {
       };
       if (pending !== undefined && (record.kind === "acknowledge-notice" || record.kind === "file-dispute")) {
         const completed = await completePendingFiling(env, user, record.disputeId, pending.raw);
-        if (completed.ok) await markUsed();
+        if (completed.ok) {
+          await markUsed();
+          const siblingKind = record.kind === "acknowledge-notice" ? "file-dispute" : "acknowledge-notice";
+          await registryCall(env, "/api-humanstep/invalidate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ disputeId: record.disputeId, kind: siblingKind, party: record.party }) });
+        }
         return completed;
       }
       const sealModeHere = localOnly ? "fake" : "real";
@@ -4243,10 +4295,16 @@ export default {
         return json({ completed: true, message, disputeId: record.disputeId, kind: record.kind, party: record.party, state: body.state });
       };
       if (record.kind === "acknowledge-notice" && pending === undefined) {
-        return finishFrom(await postEvent("acknowledge", "Respondent"), "Notice acknowledged and recorded. Open the dispute from your dashboard to continue.");
+        if (record.party !== "Respondent") {
+          return json({ completed: false, message: "This link does not belong to the respondent, so it cannot record the respondent's acknowledgement. Nothing was recorded and this link has not been used." }, 403);
+        }
+        return finishFrom(await postEvent("acknowledge", record.party), "Notice acknowledged and recorded. Open the dispute from your dashboard to continue.");
       }
       if (record.kind === "agree-process") {
-        return finishFrom(await postEvent("agree", "Respondent"), "Agreement to the process recorded. Open the dispute from your dashboard to continue.");
+        if (record.party !== "Respondent") {
+          return json({ completed: false, message: "This link does not belong to the respondent, so it cannot record the respondent's agreement. Nothing was recorded and this link has not been used." }, 403);
+        }
+        return finishFrom(await postEvent("agree", record.party), "Agreement to the process recorded. Open the dispute from your dashboard to continue.");
       }
       if (record.kind === "sign") {
         const parsed = await readJsonBody(request, MAX_BODY_BYTES);
