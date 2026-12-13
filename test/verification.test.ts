@@ -190,6 +190,11 @@ describe("company verification", () => {
     state = recordService(state, "Platform", "email", "respondent@example.test", 0, SERVICE_PROOF);
     state = clock(state, "Platform", 15);
     state = goAheadWithout(state, "Platform");
+    const unresolved = await checked(state, "Respondent", "Ambiguous Respondent LLC");
+    expect(unresolved.passed).toBe(false);
+    expect(unresolved.fixMessage).toContain("state of incorporation");
+    state = unresolved.state;
+    expect(state.log).toContainEqual({ tag: "CompanyVerifiedEntry", party: "Respondent", passed: false });
     state = recordConflictCheck(state, "Platform", 1, true);
     state = assignNeutral(recordDisclosuresShown(state, "Platform", 1), "Platform", 1, "ByPlatform");
     state = startRun(state, "Platform");
