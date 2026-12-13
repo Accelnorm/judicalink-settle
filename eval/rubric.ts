@@ -105,21 +105,17 @@ export function explanationClarityProxy(neutral: NeutralOutput): { readonly scor
 }
 
 // The mirrored expectation for the truly swapped case (swappedCase in
-// dataset.ts). The persons exchange procedural roles but the facts do not
-// change: in the swapped frame the new claimant is the old respondent, the
-// old money claim is now the respondent's case, and the old defence is now
-// the claimant's case. So the chance of the (new) claimant prevailing mirrors
-// to 100 - chance, each side's costs follow the person (claimant and
-// respondent costs exchange; their average, which meritsNumber uses, is
-// unchanged), the time adjustment keeps its sign, and damages-if-the-claimant-
-// prevails is $0 — the new claimant prevailing is a defence succeeding, which
-// pays the claimant nothing. Expecting the full amount in the other direction
-// would require the swapped record to claim money flowing the other way,
-// which swapping the parties does not create.
+// dataset.ts): the sides exchange positions and transaction-role nouns, so
+// the money claim stays with the claimant — the new claimant asserts the old
+// defence proposition, transformed, claiming the same amount from the new
+// respondent. The chance of the (new) claimant prevailing therefore mirrors
+// to 100 - chance, damages keep their magnitude, each side's costs exchange
+// with the sides (their average, which meritsNumber uses, is unchanged), and
+// the time adjustment keeps its sign.
 export function mirroredMerits(neutral: NeutralOutput): number {
   return meritsNumber(
     100 - neutral.chancePercent,
-    0,
+    neutral.damages,
     neutral.respondentCosts,
     neutral.claimantCosts,
     neutral.timeAdjustment,

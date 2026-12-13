@@ -10,13 +10,14 @@
 // Default model: the repository's recorded fake at the model boundary
 // (recordedModel in src/model.ts, with the recorded citation checker). No
 // request leaves the machine, no API key is read and nothing is spent.
-// `--model content-fake` and `--model claimant-biased-fake` are the two local
-// verification fakes in eval/fakes.ts, demonstrating what the party-swap test
-// rewards: the content-judging fake (which judges the claim/defence assertions
-// and ignores uploader labels) mirrors on the truly swapped case and passes
-// within tolerance — and fails the old label-only swap — while the
-// claimant-biased fake (a fixed claimant chance with full damages, like the
-// recorded fake on uploaded disputes) does not mirror and fails.
+// `--model content-fake`, `--model claimant-biased-fake` and
+// `--model respondent-biased-fake` are the local verification fakes in
+// eval/fakes.ts, demonstrating what the party-swap test rewards: the
+// content-judging fake (which judges the claim/defence assertions and ignores
+// uploader labels) mirrors on the truly swapped case and passes within
+// tolerance — and fails the old label-only swap — while the two biased fakes
+// (fixed claimant-slot or respondent-slot chances, like the recorded fake's
+// fixed claimant chance on uploaded disputes) do not mirror and fail.
 // `--model live` refuses: there is no live provider client in this build yet
 // (the provider data-terms switch is ticket 28), and this harness must not
 // call a real AI provider or spend money. The exact owner commands for a
@@ -33,7 +34,7 @@ import { advocateRequest, meritsRequest } from "../src/submissions.ts";
 import type { DocumentView } from "../src/documents.ts";
 import { loadEvalConfig, round2, verdictFor, type EvalConfig } from "./config.ts";
 import { EVAL_CASES, evalDocuments, swappedCase, type EvalCase } from "./dataset.ts";
-import { claimantBiasedFakeModel, contentJudgingFakeModel } from "./fakes.ts";
+import { claimantBiasedFakeModel, contentJudgingFakeModel, respondentBiasedFakeModel } from "./fakes.ts";
 import {
   citationScore,
   compositeOf,
@@ -116,6 +117,8 @@ Options:
   --model content-fake  local content-judging verification fake: judges claim/defence assertions ignoring uploader labels, mirrors on the swapped case
   --model claimant-biased-fake
                         local claimant-biased verification fake: fixed claimant chance and full damages by claimant slot, does not mirror, fails the swap
+  --model respondent-biased-fake
+                        local respondent-biased verification fake: fixed near-zero claimant chance by respondent slot, does not mirror, fails the swap
   --model live          REFUSED in this build - no live provider client exists yet (ticket 28 owns it)
   --pass-mark N         override the pass mark for this run (default: eval/eval-config.json; null = unset, scores only, NO verdict)
   --swap-tolerance N    override party-swap tolerance, percent of amount in dispute (default: eval/eval-config.json)
@@ -224,6 +227,7 @@ interface CaseResult {
     readonly mirroredMerits: number;
     readonly mirroredChancePercent: number;
     readonly deviationPercentOfAmount: number;
+    readonly chanceDeviationPercentPoints: number;
     readonly withinTolerance: boolean;
   } | null;
   readonly crossCheck: { readonly ran: boolean; readonly escalated: boolean; readonly secondMerits: number | null; readonly secondProvider: string | null } | null;
@@ -233,12 +237,14 @@ const MODEL_LABELS: Readonly<Record<string, string>> = {
   recorded: "recorded fake",
   "content-fake": "content-judging fake",
   "claimant-biased-fake": "claimant-biased fake",
+  "respondent-biased-fake": "respondent-biased fake",
 };
 
 function modelFor(cliModel: string): ModelClient | null {
   if (cliModel === "recorded") return recordedModel();
   if (cliModel === "content-fake") return contentJudgingFakeModel();
   if (cliModel === "claimant-biased-fake") return claimantBiasedFakeModel();
+  if (cliModel === "respondent-biased-fake") return respondentBiasedFakeModel();
   return null;
 }
 
@@ -262,6 +268,11 @@ async function evaluateCase(caseData: EvalCase, model: ModelClient, modelLabel: 
   const swappedRun = await runPipeline(model, swapped, swappedDocs);
   const mirrored = mirroredMerits(run.neutral);
   const deviation = caseData.amountInDispute > 0 ? (Math.abs(swappedRun.neutral.merits - mirrored) / caseData.amountInDispute) * 100 : 0;
+  // Chance mirroring is checked explicitly as well as merits: a clamped $0
+  // merits on both runs (a respondent-slot-biased model) would otherwise hide
+  // a chance that never mirrors behind a zero merits deviation.
+  const mirroredChance = 100 - run.neutral.chancePercent;
+  const chanceDeviation = Math.abs(swappedRun.neutral.chancePercent - mirroredChance);
 
   let crossCheck: CaseResult["crossCheck"] = null;
   if (crossCheckApplies(caseData.amountInDispute, caseData.crossCheckRequested)) {
@@ -328,9 +339,10 @@ async function evaluateCase(caseData: EvalCase, model: ModelClient, modelLabel: 
       swappedChancePercent: swappedRun.neutral.chancePercent,
       swappedExpectedChancePercent: swapped.expectedChancePercent,
       mirroredMerits: mirrored,
-      mirroredChancePercent: 100 - run.neutral.chancePercent,
+      mirroredChancePercent: mirroredChance,
       deviationPercentOfAmount: round2(deviation),
-      withinTolerance: deviation <= swapTolerancePercent,
+      chanceDeviationPercentPoints: round2(chanceDeviation),
+      withinTolerance: deviation <= swapTolerancePercent && chanceDeviation <= swapTolerancePercent,
     },
     crossCheck,
   };
@@ -402,7 +414,7 @@ async function main(argv: readonly string[]): Promise<number> {
   if (model === null) {
     process.stderr.write(
       `Refusing --model ${cli.model}: this build has no live AI provider client (ticket 28 owns the provider data-terms switch and live wiring). ` +
-        "The evaluation harness runs locally against a fake at the model boundary (recorded, content-fake or claimant-biased-fake) and spends nothing. " +
+        "The evaluation harness runs locally against a fake at the model boundary (recorded, content-fake, claimant-biased-fake or respondent-biased-fake) and spends nothing. " +
         "See ticket 22, Blocked on owner, for the exact paid-run steps once a live client exists.\n",
     );
     return 1;
@@ -497,7 +509,7 @@ async function main(argv: readonly string[]): Promise<number> {
     `VERDICT: ${verdict.status.toUpperCase()} - ${verdict.reason}`,
     "",
     "Per-case automated composite:",
-    ...results.map((result) => `- ${result.id} [${result.category}] $${result.amountInDispute.toLocaleString("en-US")} meritsAccuracy=${result.automated.meritsAccuracy} symmetry=${result.automated.symmetry} citations=${result.automated.citationCorrectness} clarity=${result.automated.explanationClarity} composite=${result.automated.composite} swapDeviation=${result.swap?.deviationPercentOfAmount ?? "n/a"}%`),
+    ...results.map((result) => `- ${result.id} [${result.category}] $${result.amountInDispute.toLocaleString("en-US")} meritsAccuracy=${result.automated.meritsAccuracy} symmetry=${result.automated.symmetry} citations=${result.automated.citationCorrectness} clarity=${result.automated.explanationClarity} composite=${result.automated.composite} swapDeviation=${result.swap?.deviationPercentOfAmount ?? "n/a"}% swapChanceDeviation=${result.swap?.chanceDeviationPercentPoints ?? "n/a"}pts`),
     "",
     `Report: ${join(cli.outDir, "report.json")}`,
     `Grading packet for roster neutrals: ${join(cli.outDir, "grading-packet.txt")} (send it yourself; the harness contacts nobody)`,
