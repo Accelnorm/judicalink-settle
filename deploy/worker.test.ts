@@ -3549,3 +3549,120 @@ test("company verification: above the threshold a Mode B signature waits for tha
   expect(adopted.body.award?.text).toContain("both parties' companies were verified");
   expect(adopted.body.award?.text).toContain("The companies checked were the claimant's Acme Claimant Inc and the respondent's Example Respondent Ltd.");
 }));
+
+// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"
+test("a closed dispute's documents go 90 days after close unless both parties asked to keep them, and its records after 7 years", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type Retention = {
+    started?: boolean;
+    demo?: boolean;
+    closed?: boolean;
+    since?: number;
+    today?: number;
+    documentsDueDay?: number;
+    recordsDueDay?: number;
+    docsHeld?: boolean;
+    recordsHeld?: boolean;
+    keepAsks?: string[];
+    bothPartiesAsked?: boolean;
+    deletionLog?: { tag?: string; what?: string; day?: number }[];
+  };
+  type RetentionBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    retention?: Retention;
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+  };
+  const callR = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as RetentionBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string) =>
+    callR(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const get = (path: string, cookie?: string) => callR(`${base}${path}`, { headers: { ...(cookie !== undefined ? { cookie } : {}) } });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callR(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const claimant = yield* signInVerified("t20-claimant@example.test");
+  const respondent = yield* signInVerified("t20-respondent@example.test");
+  const filingBody = {
+    kind: "Saas",
+    respondentName: "Example Respondent Ltd",
+    respondentEmail: "t20-respondent@example.test",
+    claimantInUs: true,
+    respondentInUs: true,
+    amount: 60000,
+    underClause: true,
+    clauseReference: "Section 9",
+    contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Retention canary 4821." },
+    noticeAcknowledged: true,
+  };
+  const retentionOf = (id: string, cookie: string) => get(`/api/disputes/${id}/retention`, cookie);
+
+  // One party's ask alone: the documents still go at 90 days, the records at 7 years.
+  const filed = yield* post("/api/filings", filingBody, claimant);
+  expect(filed.status).toBe(201);
+  const id = filed.body.id ?? "";
+  const beforeClose = yield* retentionOf(id, claimant);
+  expect(beforeClose.body.retention).toMatchObject({ started: false, closed: false, docsHeld: true, recordsHeld: true });
+  expect((yield* post(`/api/disputes/${id}/retention/ask-keep`, {}, claimant)).status).toBe(409);
+  expect((yield* post(`/api/disputes/${id}/clock`, { today: 10 })).status).toBe(200);
+  const noticed = yield* post(`/api/disputes/${id}/release/failure-notice`, {}, claimant);
+  expect(noticed.status).toBe(200);
+  expect(noticed.body.state?.phase).toBe("Released");
+  expect(noticed.body.state?.closedOn).toBe(10);
+  const atClose = yield* retentionOf(id, respondent);
+  expect(atClose.body.retention).toMatchObject({ closed: true, since: 10, today: 10, documentsDueDay: 100, recordsDueDay: 2565, docsHeld: true, recordsHeld: true, bothPartiesAsked: false });
+  const asked = yield* post(`/api/disputes/${id}/retention/ask-keep`, {}, claimant);
+  expect(asked.status).toBe(200);
+  expect(asked.body.accepted).toBe(true);
+  expect(asked.body.retention?.keepAsks).toEqual(["Claimant"]);
+  expect((yield* post(`/api/disputes/${id}/clock`, { today: 100 })).status).toBe(200);
+  const afterNinety = yield* retentionOf(id, claimant);
+  expect(afterNinety.body.retention?.docsHeld).toBe(false);
+  expect(afterNinety.body.retention?.recordsHeld).toBe(true);
+  expect(afterNinety.body.retention?.deletionLog).toEqual([{ tag: "Deleted", what: "Documents", day: 100 }]);
+  expect(JSON.stringify(afterNinety.body.retention?.deletionLog)).not.toContain("4821");
+  expect((yield* post(`/api/disputes/${id}/clock`, { today: 2565 })).status).toBe(200);
+  const afterSevenYears = yield* retentionOf(id, claimant);
+  expect(afterSevenYears.body.retention?.recordsHeld).toBe(false);
+  expect(afterSevenYears.body.retention?.deletionLog).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
+
+  // Both parties ask: the documents stay past 90 days and go only with the records.
+  const filedBoth = yield* post("/api/filings", filingBody, claimant);
+  expect(filedBoth.status).toBe(201);
+  const bothId = filedBoth.body.id ?? "";
+  expect((yield* post(`/api/disputes/${bothId}/clock`, { today: 10 })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${bothId}/release/failure-notice`, {}, claimant)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${bothId}/retention/ask-keep`, {}, claimant)).status).toBe(200);
+  const respondentAsked = yield* post(`/api/disputes/${bothId}/retention/ask-keep`, {}, respondent);
+  expect(respondentAsked.body.retention?.bothPartiesAsked).toBe(true);
+  expect((yield* post(`/api/disputes/${bothId}/clock`, { today: 100 })).status).toBe(200);
+  const kept = yield* retentionOf(bothId, claimant);
+  expect(kept.body.retention?.docsHeld).toBe(true);
+  expect(kept.body.retention?.deletionLog).toEqual([]);
+  expect((yield* post(`/api/disputes/${bothId}/clock`, { today: 2565 })).status).toBe(200);
+  const gone = yield* retentionOf(bothId, claimant);
+  expect(gone.body.retention?.docsHeld).toBe(false);
+  expect(gone.body.retention?.recordsHeld).toBe(false);
+  expect(gone.body.retention?.deletionLog).toContainEqual({ tag: "Deleted", what: "Documents", day: 2565 });
+  expect(gone.body.retention?.deletionLog).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
+}));

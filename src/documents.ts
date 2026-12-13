@@ -1,7 +1,10 @@
-// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
-// Document storage and text extraction at the outside-world boundary: each dispute's documents sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days, logging only what was deleted and the day.
+// spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
+// Document storage and text extraction at the outside-world boundary: each dispute's documents sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its records after 7 years, logging only what was deleted and the day.
 import {
   DEMO_DAYS,
+  DOCUMENT_DAYS,
+  RECORD_DAYS,
+  bothKeep,
   enabled as recordsEnabled,
   initial as recordsInitial,
   step as recordsStep,
@@ -369,6 +372,51 @@ export class EncryptedDocumentStore {
     return next;
   }
 
+  /**
+   * Records this dispute's close on the records machine, counting retention from the close day in the dispute
+   * machine's own day domain (`closedOn`, as the seal boundary records it): once only, where the guard allows.
+   */
+  async recordClose(day: number, accepted: boolean, costPenalty: boolean): Promise<Records> {
+    return this.applyRecordsEvent({ type: "close", day, accepted, costPenalty }, "Platform");
+  }
+
+  /** Records one party's ask to keep the documents past 90 days; the documents stay only once both parties have asked. */
+  async askToKeepDocuments(party: Actor): Promise<Records> {
+    return this.applyRecordsEvent({ type: "askToKeep" }, party);
+  }
+
+  /** This dispute's retention standing: what is still held, when each deletion falls due, who asked to keep, and the content-free deletion log. */
+  async retentionView(): Promise<{
+    readonly started: boolean;
+    readonly demo: boolean;
+    readonly closed: boolean;
+    readonly since: number;
+    readonly today: number;
+    readonly documentsDueDay: number | undefined;
+    readonly recordsDueDay: number | undefined;
+    readonly docsHeld: boolean;
+    readonly recordsHeld: boolean;
+    readonly keepAsks: readonly Actor[];
+    readonly bothPartiesAsked: boolean;
+    readonly deletionLog: RecordsEntry[];
+  }> {
+    const records = await this.records();
+    return {
+      started: records.started,
+      demo: records.demo,
+      closed: records.closed,
+      since: records.since,
+      today: records.today,
+      documentsDueDay: records.started ? records.since + (records.demo ? DEMO_DAYS : DOCUMENT_DAYS) : undefined,
+      recordsDueDay: records.closed ? records.since + RECORD_DAYS : undefined,
+      docsHeld: records.docsHeld,
+      recordsHeld: records.recordsHeld,
+      keepAsks: [...records.keepAsks],
+      bothPartiesAsked: bothKeep(records),
+      deletionLog: records.log.filter((entry) => entry.tag === "Deleted"),
+    };
+  }
+
   /** Stores the sealed-record payload encrypted under this dispute's key, beside the records machine, never in its audit log. */
   async putSealedRecord(value: unknown): Promise<void> {
     await this.adapter.put(SEALED_RECORD_KEY, await this.encryptJson(value));
@@ -401,46 +449,72 @@ export class EncryptedDocumentStore {
     return records.started ? (records.since + DEMO_DAYS) * DAY_MS : undefined;
   }
 
-  /**
-   * The records machine's clock, run to the day of `nowMs` (the lazy sweep on access): when a demo upload is due,
-   * its DeleteDocuments effect deletes every document, the index and the encryption key, and the log keeps only the
-   * content-free Deleted entry.
-   */
-  /** Whether this store holds a real filing's contract, which the demo retention clock must never sweep. */
+  /** Whether this store holds a real filing's contract, so no demo upload may share it. */
   async hasRealContract(): Promise<boolean> {
     return (await this.adapter.get(REAL_CONTRACT_KEY)) !== undefined;
   }
 
-  /** Whether this store holds a real party submission or private limit, which the demo retention clock must never sweep. */
+  /** Whether this store holds a real party submission or private limit, so no demo upload may share it. */
   async hasRealMaterial(): Promise<boolean> {
     return (await this.hasRealContract()) || (await this.adapter.get(REAL_SUBMISSIONS_KEY)) !== undefined;
   }
 
-  async sweep(nowMs: number): Promise<{ deleted: boolean; log: RecordsEntry[] }> {
-    if (await this.hasRealMaterial()) {
-      const records = await this.records();
-      return { deleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
-    }
+  /**
+   * The records machine's clock, run to the day it is handed (the lazy sweep on access, and the durable-object
+   * alarm): a demo upload counts epoch days from `nowMs`; a real closed dispute counts the dispute machine's own
+   * `today`, handed in as `disputeToday`, the same day domain as the close day recorded from `closedOn`. A real
+   * dispute that has not closed is never swept. Each effect deletes in this dispute's storage what it covers: the
+   * DeleteDocuments effect removes every document, the index and the private limits (and, for a demo upload, the
+   * encryption key with them, where no records stand); a closed dispute's records stay readable under the kept
+   * key until the DeleteRecords effect after 7 years removes the sealed record and the key. The caller names the
+   * further keys standing in this same storage that go with each effect — the AI working files with the
+   * documents, the final proposal and signature records with the records. The log keeps only the content-free
+   * Deleted entries.
+   */
+  async sweep(
+    nowMs: number,
+    disputeToday?: number,
+    extra?: {
+      readonly documentKeys?: readonly string[];
+      readonly documentPrefixes?: readonly string[];
+      readonly recordKeys?: readonly string[];
+      readonly recordPrefixes?: readonly string[];
+    },
+  ): Promise<{ deleted: boolean; documentsDeleted: boolean; recordsDeleted: boolean; log: RecordsEntry[] }> {
     const records = await this.records();
-    const day = epochDay(nowMs);
-    if (!records.started || !records.docsHeld || day <= records.today) {
-      return { deleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
-    }
+    const nothing = { deleted: false, documentsDeleted: false, recordsDeleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
+    const day = records.demo ? epochDay(nowMs) : (disputeToday ?? epochDay(nowMs));
+    if (!records.started || day <= records.today || (!records.docsHeld && !records.recordsHeld)) return nothing;
     const event = { type: "clock", day } as const;
-    if (!recordsEnabled(records, event, "Platform")) return { deleted: false, log: [] };
+    if (!recordsEnabled(records, event, "Platform")) return nothing;
     const outcome = recordsStep(records, event, "Platform");
     await this.saveRecords(outcome.state);
-    const deleted = outcome.out.includes("DeleteDocuments");
-    if (deleted) {
+    const documentsDeleted = outcome.out.includes("DeleteDocuments");
+    const recordsDeleted = outcome.out.includes("DeleteRecords");
+    if (documentsDeleted) {
       for (const key of await this.adapter.keysWithPrefix("document:")) await this.adapter.delete(key);
       for (const key of await this.adapter.keysWithPrefix("privateLimit:")) await this.adapter.delete(key);
       await this.adapter.delete(INDEX_STORAGE_KEY);
-      await this.adapter.delete(KEY_STORAGE_KEY);
-      await this.adapter.delete(REAL_SUBMISSIONS_KEY);
-      await this.adapter.delete(REAL_CONTRACT_KEY);
-      this.keyPromise = undefined;
+      for (const key of extra?.documentKeys ?? []) await this.adapter.delete(key);
+      for (const prefix of extra?.documentPrefixes ?? []) {
+        for (const key of await this.adapter.keysWithPrefix(prefix)) await this.adapter.delete(key);
+      }
+      if (recordsDeleted || records.demo) {
+        await this.adapter.delete(SEALED_RECORD_KEY);
+        await this.adapter.delete(KEY_STORAGE_KEY);
+        this.keyPromise = undefined;
+      }
     }
-    return { deleted, log: outcome.state.log.filter((entry) => entry.tag === "Deleted") };
+    if (recordsDeleted) {
+      await this.adapter.delete(SEALED_RECORD_KEY);
+      await this.adapter.delete(KEY_STORAGE_KEY);
+      this.keyPromise = undefined;
+      for (const key of extra?.recordKeys ?? []) await this.adapter.delete(key);
+      for (const prefix of extra?.recordPrefixes ?? []) {
+        for (const key of await this.adapter.keysWithPrefix(prefix)) await this.adapter.delete(key);
+      }
+    }
+    return { deleted: documentsDeleted, documentsDeleted, recordsDeleted, log: outcome.state.log.filter((entry) => entry.tag === "Deleted") };
   }
 
   /** Whether the demo material in this store has already been deleted by the clock. */
@@ -455,7 +529,7 @@ export class EncryptedDocumentStore {
     return this.decryptJson<DocumentIndex>(raw);
   }
 
-  /** Stores a real filing's contract encrypted under this dispute's key, without starting the demo retention clock: a real dispute's documents are held until it closes (ticket 20 counts from then). */
+  /** Stores a real filing's contract encrypted under this dispute's key, without starting the demo retention clock: a real dispute's documents are held until it closes, and retention counts from the recorded close. */
   async addContractDocuments(items: readonly DocumentToStore[], amount: number): Promise<DocumentView[]> {
     const views = await this.storeItems(items, amount, false);
     await this.adapter.put(REAL_CONTRACT_KEY, "1");
