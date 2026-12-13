@@ -374,7 +374,17 @@ export class EncryptedDocumentStore {
     const raw = await this.adapter.get(RECORDS_STORAGE_KEY);
     if (raw === undefined) return recordsInitial;
     const parsed = JSON.parse(raw) as Records;
-    return { ...parsed, anchorSigners: parsed.anchorSigners ?? [] };
+    if (parsed.anchorSigners !== undefined) return parsed;
+    const anchorSigners: Records["anchorSigners"] = [];
+    for (const party of ["Claimant", "Respondent"] as const) {
+      for (const chain of ["Ethereum", "Solana"] as const) {
+        const legacy = await this.adapter.get(`anchorSigner:${party}:${chain}`);
+        if (legacy !== undefined && legacy !== "") {
+          anchorSigners.push({ party, chain, signer: chain === "Ethereum" ? legacy.toLowerCase() : legacy });
+        }
+      }
+    }
+    return { ...parsed, anchorSigners };
   }
 
   private async saveRecords(records: Records): Promise<void> {

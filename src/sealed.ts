@@ -509,7 +509,9 @@ export function buildSignerCertificateDer(spkiRaw: Uint8Array, authorityName: st
   const name = derSeq(derSet(derSeq(derOid("2.5.4.3"), tlv(0x0c, new TextEncoder().encode(authorityName)))));
   const sha256WithRsa = algorithmIdentifier("1.2.840.113549.1.1.11");
   const validity = derSeq(utcTimeContent(genTimeMs - 86_400_000), utcTimeContent(genTimeMs + 315_576_000_000));
-  const tbs = derSeq(tlv(0xa0, derInteger(2)), derInteger(1), sha256WithRsa, name, validity, name, spkiRaw);
+  const keyUsage = derSeq(derOid("2.5.29.15"), derOctet(tlv(0x03, concatBytes(Uint8Array.from([7]), Uint8Array.from([0x80])))));
+  const extensions = tlv(0xa3, derSeq(keyUsage));
+  const tbs = derSeq(tlv(0xa0, derInteger(2)), derInteger(1), sha256WithRsa, name, validity, name, spkiRaw, extensions);
   return derSeq(tbs, sha256WithRsa, tlv(0x03, concatBytes(Uint8Array.from([0]), new Uint8Array(8))));
 }
 
@@ -530,6 +532,7 @@ export async function mintSignedTimestampToken(input: {
   readonly nonceBytes?: Uint8Array;
   readonly digestHash?: DigestHashName;
   readonly signatureAlgorithmOid?: string;
+  readonly realFormatExtras?: boolean;
 }): Promise<Uint8Array<ArrayBuffer>> {
   const tstParts: Uint8Array[] = [
     derInteger(1),
@@ -543,11 +546,20 @@ export async function mintSignedTimestampToken(input: {
   const digestHash = input.digestHash ?? "SHA-256";
   const digestOid = digestOidByName[digestHash];
   const signatureAlgorithmOid = input.signatureAlgorithmOid ?? OID_RSA_ENCRYPTION;
+  const cert = buildSignerCertificateDer(input.publicSpki, input.authorityName, input.genTimeMs);
   const digest = await crypto.subtle.digest(digestHash, tstInfo.slice().buffer as ArrayBuffer);
-  const signedAttrsContent = concatBytes(
+  const signedAttrParts = [
     derSeq(derOid("1.2.840.113549.1.9.3"), derSet(derOid(OID_TST_INFO))),
     derSeq(derOid("1.2.840.113549.1.9.4"), derSet(derOctet(new Uint8Array(digest)))),
-  );
+  ];
+  if (input.realFormatExtras === true) {
+    const certHash = new Uint8Array(await crypto.subtle.digest("SHA-256", cert.slice().buffer as ArrayBuffer));
+    signedAttrParts.push(
+      derSeq(derOid("1.2.840.113549.1.9.5"), derSet(utcTimeContent(input.genTimeMs))),
+      derSeq(derOid("1.2.840.113549.1.9.16.2.47"), derSet(derSeq(derSeq(algorithmIdentifier(OID_SHA256), derOctet(certHash))))),
+    );
+  }
+  const signedAttrsContent = concatBytes(...signedAttrParts);
   const signedAttrsDer = tlv(0x31, signedAttrsContent);
   let signatureDer: Uint8Array<ArrayBuffer>;
   if (ecdsaSignatureHashByOid[signatureAlgorithmOid] !== undefined || signatureAlgorithmOid === OID_EC_PUBLIC_KEY) {
@@ -568,8 +580,8 @@ export async function mintSignedTimestampToken(input: {
     derOctet(signatureDer),
   );
   const contentInfo = derSeq(derOid(OID_TST_INFO), tlv(0xa0, derOctet(tstInfo)));
-  const cert = buildSignerCertificateDer(input.publicSpki, input.authorityName, input.genTimeMs);
-  const signedData = derSeq(derInteger(1), derSet(algorithmIdentifier(digestOid)), contentInfo, tlv(0xa0, cert), derSet(signerInfo));
+  const certs = input.realFormatExtras === true ? concatBytes(cert, buildSignerCertificateDer(input.publicSpki, "Example Root CA", input.genTimeMs)) : cert;
+  const signedData = derSeq(derInteger(1), derSet(algorithmIdentifier(digestOid)), contentInfo, tlv(0xa0, certs), derSet(signerInfo));
   return derSeq(derSeq(derInteger(0)), derSeq(derOid(OID_SIGNED_DATA), tlv(0xa0, signedData)));
 }
 

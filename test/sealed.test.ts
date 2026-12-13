@@ -64,6 +64,18 @@ const PROPOSAL_BYTES = `{"version":1,"merits":5000,"dealTerms":"SECRET-PROPOSAL-
 const SALT = "00112233445566778899aabbccddeeff";
 const ETH_FROM = "0x1111111111111111111111111111111111111111";
 const GEN_TIME_MS = 1_700_000_000_000;
+// Recorded-format authority fixtures: TimeStampResp bytes minted in the shapes the configured
+// authorities use (Sectigo: sha384WithRSAEncryption + SHA-384 messageDigest; DigiCert: ECDSA
+// P-384 ecdsa-with-SHA384), each carrying the extra signed attributes a real authority adds
+// (signingTime, ESSCertIDv2) and a two-certificate chain. Provenance: minted offline with
+// synthetic test keys for the fixed hash and nonces below; no live authority was called and no
+// captured production response is claimed. Regenerate with mintSignedTimestampToken
+// (realFormatExtras) if the shapes ever change.
+const FIXTURE_HASH_HEX = "6a6051b35a7d26c4c1d576fe3ceadf5ac7a13fe425f1a68da7ce05411fc76d25";
+const FIXTURE_SECTIGO_NONCE = "0a1b2c3d4e5f6071";
+const FIXTURE_DIGICERT_NONCE = "1122334455667788";
+const FIXTURE_SECTIGO_B64 = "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";
+const FIXTURE_DIGICERT_B64 = "MIIEPjADAgEAMIIENQYJKoZIhvcNAQcCoIIEJjCCBCICAQExDzANBglghkgBZQMEAgIFADB1BgsqhkiG9w0BCRABBKBmBGQwYgIBAQYJKwYBBAGGjR8BMDEwDQYJYIZIAWUDBAIBBQAEIGpgUbNafSbEwdV2/jzq31rHoT/kJfGmjafOBUEfx20lAgRlU/EAGA8yMDIzMTExNDIyMTMyMFoCCBEiM0RVZneIoIICJDCCAQcwgeqgAwIBAgIBATANBgkqhkiG9w0BAQsFADATMREwDwYDVQQDDAhEaWdpQ2VydDAeFw0yMzExMTMyMjEzMjBaFw0zMzExMTQxMDEzMjBaMBMxETAPBgNVBAMMCERpZ2lDZXJ0MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEOC6iDusVjbu1iwlpam1hffuXOXJCCl8F/gYVibEVDRKO7bhHFY5eM1rxMbh85ZTVFifWuEuvg1F70sYvThGk4VFiFLr6T6md/M/6eH9bYryNT+Hwf4aDDvFOpXV9MLb7ow8wDTALBgNVHQ8EBAMCB4AwDQYJKoZIhvcNAQELBQADCQAAAAAAAAAAADCCARUwgfigAwIBAgIBATANBgkqhkiG9w0BAQsFADAaMRgwFgYDVQQDDA9FeGFtcGxlIFJvb3QgQ0EwHhcNMjMxMTEzMjIxMzIwWhcNMzMxMTE0MTAxMzIwWjAaMRgwFgYDVQQDDA9FeGFtcGxlIFJvb3QgQ0EwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQ4LqIO6xWNu7WLCWlqbWF9+5c5ckIKXwX+BhWJsRUNEo7tuEcVjl4zWvExuHzllNUWJ9a4S6+DUXvSxi9OEaThUWIUuvpPqZ38z/p4f1tivI1P4fB/hoMO8U6ldX0wtvujDzANMAsGA1UdDwQEAwIHgDANBgkqhkiG9w0BAQsFAAMJAAAAAAAAAAAAMYIBazCCAWcCAQEwGDATMREwDwYDVQQDDAhEaWdpQ2VydAIBATANBglghkgBZQMEAgIFAKCBwTAaBgkqhkiG9w0BCQMxDQYLKoZIhvcNAQkQAQQwPwYJKoZIhvcNAQkEMTIEMC3+/YHuynUR+EgMCGIZoJUWdBQ7E54i2MdkwrqKGaHmimRrNicI4TF9sfVXFdte/zAcBgkqhkiG9w0BCQUxDxcNMjMxMTE0MjIxMzIwWjBEBgsqhkiG9w0BCRACLzE1MDMwMTANBglghkgBZQMEAgEFAAQgYEd7Y9ajFmGlyqYL9W8Hc19e4VIcHO+C5DcoLP1LipYwDAYIKoZIzj0EAwMFAARnMGUCMQC5M+qbajzefJu0MmeFY/8FaFK9x9N2Gs+ITex42rBgL2vE5k4eYkOZP6DXAKMglUQCMDpvkOOgk039eXSaTEJgOI8h8+mVvON2YhErabfGyKK5y2m7D1yW9+Ro7/d1zfh0gw==";
 
 const filingWith = (costPenalty: boolean) => ({ ...sampleFiling, terms: { ...defaultTerms, costPenalty } });
 
@@ -794,5 +806,34 @@ describe("the sealed record of a rejected proposal", () => {
     expect(unboundClaim.ok).toBe(false);
     if (!unboundClaim.ok) expect(unboundClaim.reason).toBe("signer-not-bound");
     expect((await sealedRecordView(store)).anchors.filter((anchor) => anchor.party === "Respondent")).toEqual([]);
+  });
+
+  // spec/records.md, "The seal is timestamped by two independent authorities"
+  it("verifies the stored recorded-format authority fixtures with their extra signed attributes and certificate chain", async () => {
+    const sectigo = { authority: "Sectigo", tokenBase64: FIXTURE_SECTIGO_B64, genTimeMs: GEN_TIME_MS, imprintHashHex: FIXTURE_HASH_HEX, nonceHex: FIXTURE_SECTIGO_NONCE };
+    const digicert = { authority: "DigiCert", tokenBase64: FIXTURE_DIGICERT_B64, genTimeMs: GEN_TIME_MS, imprintHashHex: FIXTURE_HASH_HEX, nonceHex: FIXTURE_DIGICERT_NONCE };
+    expect(await verifyTimestampToken(sectigo, FIXTURE_HASH_HEX)).toBe(true);
+    expect(await verifyTimestampToken(digicert, FIXTURE_HASH_HEX)).toBe(true);
+    expect(await verifyTimestampToken(sectigo, "0".repeat(64))).toBe(false);
+    expect(await verifyTimestampToken(digicert, "0".repeat(64))).toBe(false);
+    expect(await verifyTimestampToken({ ...sectigo, nonceHex: FIXTURE_DIGICERT_NONCE }, FIXTURE_HASH_HEX)).toBe(false);
+    const tampered = Buffer.from(FIXTURE_DIGICERT_B64, "base64");
+    tampered[tampered.length - 12] = (tampered[tampered.length - 12] ?? 0) ^ 0xff;
+    expect(await verifyTimestampToken({ ...digicert, tokenBase64: tampered.toString("base64") }, FIXTURE_HASH_HEX)).toBe(false);
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("folds wallet bindings stored under the old storage keys into the records bindings, so an old binding still bars the other party", async () => {
+    const { store, adapter } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    const legacyAddress = "0xAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa";
+    const records = await store.recordsState();
+    await adapter.put("records", JSON.stringify({ ...records, anchorSigners: undefined }));
+    await adapter.put("anchorSigner:Claimant:Ethereum", legacyAddress);
+    const migrated = await store.recordsState();
+    expect(boundSigner(migrated, "Claimant", "Ethereum")).toBe(legacyAddress.toLowerCase());
+    expect(canBindAnchorSigner(migrated, "Platform", "Respondent", "Ethereum", legacyAddress.toLowerCase())).toBe(false);
+    expect(canBindAnchorSigner(migrated, "Platform", "Claimant", "Ethereum", legacyAddress.toLowerCase())).toBe(true);
   });
 });
