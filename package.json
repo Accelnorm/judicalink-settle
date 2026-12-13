@@ -19,6 +19,7 @@
     "deploy:plan": "ALCHEMY_FAST_DISTILLED=1 alchemy plan"
   },
   "dependencies": {
+    "@cfworker/json-schema": "^4.1.1",
     "@modelcontextprotocol/sdk": "^1.17.0",
     "effect": "4.1.1",
     "react": "19.3.1",

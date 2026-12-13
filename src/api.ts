@@ -79,6 +79,22 @@ export async function createApiToken(input: { readonly name: string; readonly ac
   return outcome as { readonly token: string; readonly record: ApiTokenView };
 }
 
+/** Approves an MCP assistant (ticket 33): issues a single-use authorization code for the assistant's redirect URI, scoped exactly as the person chose; the code is exchanged at /oauth/token for that same scoped token as any other. */
+export async function approveMcpAssistant(input: {
+  readonly clientId: string;
+  readonly redirectUri: string;
+  readonly state?: string;
+  readonly codeChallenge: string;
+  readonly access: "read-only" | "read-write";
+  readonly tokenScope: "all" | "chosen";
+  readonly disputeIds?: readonly string[];
+}): Promise<string> {
+  const outcome = await call("/api/mcp/approve", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+  const redirectUrl = (outcome as { redirectUrl?: unknown }).redirectUrl;
+  if (typeof redirectUrl !== "string") throw new Error("The server answered without a redirect for the assistant. Nothing was approved.");
+  return redirectUrl;
+}
+
 /** Revokes one of the signed-in person's tokens. */
 export async function revokeApiToken(id: string): Promise<void> {
   await call(`/api/tokens/${id}/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });

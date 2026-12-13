@@ -20,6 +20,7 @@ import {
   loadApiTokens,
   createApiToken as createWebApiToken,
   revokeApiToken as revokeWebApiToken,
+  approveMcpAssistant,
   completeHumanStep,
   loadHumanStep,
   type ApiTokenView,
@@ -204,6 +205,11 @@ export function App() {
   const [accountPassword, setAccountPassword] = useState("");
   const [inbox, setInbox] = useState<readonly DevInboxEntry[]>([]);
   const [dashboard, setDashboard] = useState<readonly DashboardEntry[]>([]);
+  const mcpAuthorizeParams = typeof window !== "undefined" && window.location.hash.startsWith("#mcp-authorize?") ? new URLSearchParams(window.location.hash.slice("#mcp-authorize?".length)) : undefined;
+  const [mcpAccess, setMcpAccess] = useState<"read-only" | "read-write">(() => ((mcpAuthorizeParams?.get("scope") ?? "").includes("disputes:write") ? "read-write" : "read-only"));
+  const [mcpScopeMode, setMcpScopeMode] = useState<"all" | "chosen">("all");
+  const [mcpDisputes, setMcpDisputes] = useState("");
+  const [mcpMessage, setMcpMessage] = useState<string>();
   const [apiTokens, setApiTokens] = useState<readonly ApiTokenView[]>([]);
   const [tokenName, setTokenName] = useState("My agent");
   const [tokenAccess, setTokenAccess] = useState<"read-only" | "read-write">("read-write");
@@ -1328,6 +1334,33 @@ export function App() {
       setBusy(false);
     }
   };
+  const doApproveMcp = async (): Promise<void> => {
+    if (mcpAuthorizeParams === undefined) return;
+    setBusy(true);
+    try {
+      const redirectUrl = await approveMcpAssistant({
+        clientId: mcpAuthorizeParams.get("client_id") ?? "",
+        redirectUri: mcpAuthorizeParams.get("redirect_uri") ?? "",
+        state: mcpAuthorizeParams.get("state") ?? undefined,
+        codeChallenge: mcpAuthorizeParams.get("code_challenge") ?? "",
+        access: mcpAccess,
+        tokenScope: mcpScopeMode,
+        disputeIds: mcpScopeMode === "chosen" ? mcpDisputes.split(",").map((item) => item.trim()).filter((item) => item !== "") : undefined,
+      });
+      window.location.assign(redirectUrl);
+    } catch (approveError) {
+      setMcpMessage(approveError instanceof Error ? approveError.message : "The assistant could not be approved. Nothing was approved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const doDenyMcp = (): void => {
+    if (mcpAuthorizeParams === undefined) return;
+    const redirectUri = mcpAuthorizeParams.get("redirect_uri") ?? "";
+    const state = mcpAuthorizeParams.get("state");
+    const separator = redirectUri.includes("?") ? "&" : "?";
+    window.location.assign(`${redirectUri}${separator}error=access_denied${state === null || state === "" ? "" : `&state=${encodeURIComponent(state)}`}`);
+  };
   const doHumanStep = async (): Promise<void> => {
     if (humanStepToken === undefined) return;
     setBusy(true);
@@ -1394,6 +1427,54 @@ export function App() {
           {humanStepMessage !== undefined && (
             <p role="status" className="mt-2">
               {humanStepMessage}
+            </p>
+          )}
+        </section>
+      )}
+      {mcpAuthorizeParams !== undefined && (
+        <section aria-label="Approve an AI assistant" className="rounded border p-4" data-testid="mcp-approve">
+          <h2 className="font-semibold">Approve an AI assistant</h2>
+          <p className="mt-2">
+            An assistant sign-in asked to act for you. Client: <code>{mcpAuthorizeParams.get("client_id") ?? ""}</code>. Requested scope:{" "}
+            <code>{mcpAuthorizeParams.get("scope") ?? "disputes:read"}</code>. Approving issues the same scoped token as your personal access tokens below —
+            read-only or read-write over all your disputes or the disputes you choose — and you revoke it there, in the same list. Signing, consenting,
+            setting private limits and paying still need you here; no assistant tool can do them.
+          </p>
+          {signedIn?.emailVerified ? (
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label htmlFor="mcp-access">
+                Access
+                <select id="mcp-access" className="ml-2 rounded border px-2 py-1" value={mcpAccess} onChange={(event) => setMcpAccess(event.target.value === "read-only" ? "read-only" : "read-write")}>
+                  <option value="read-only">Read-only</option>
+                  <option value="read-write">Read-write</option>
+                </select>
+              </label>
+              <label htmlFor="mcp-scope">
+                Disputes
+                <select id="mcp-scope" className="ml-2 rounded border px-2 py-1" value={mcpScopeMode} onChange={(event) => setMcpScopeMode(event.target.value === "chosen" ? "chosen" : "all")}>
+                  <option value="all">All my disputes</option>
+                  <option value="chosen">Chosen disputes</option>
+                </select>
+              </label>
+              {mcpScopeMode === "chosen" && (
+                <label htmlFor="mcp-disputes">
+                  Dispute ids (comma separated)
+                  <input id="mcp-disputes" className="ml-2 rounded border px-2 py-1" value={mcpDisputes} onChange={(event) => setMcpDisputes(event.target.value)} />
+                </label>
+              )}
+              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveMcp()}>
+                Approve assistant
+              </button>
+              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={doDenyMcp}>
+                Deny
+              </button>
+            </div>
+          ) : (
+            <p className="mt-2">Sign in below with a verified email first; only then can you approve — nobody else&apos;s approval counts.</p>
+          )}
+          {mcpMessage !== undefined && (
+            <p role="status" className="mt-2">
+              {mcpMessage}
             </p>
           )}
         </section>
@@ -1520,7 +1601,8 @@ export function App() {
             <h3 className="font-semibold">Personal access tokens for your software</h3>
             <p className="text-sm">
               A token acts only as you, in your party role, scoped to the disputes you choose (or all of yours), read-only or read-write. It is
-              shown once and stored only as a hash. Acts that bind you, pay, or set your private limit still need you in the web app.
+              shown once and stored only as a hash. Acts that bind you, pay, or set your private limit still need you in the web app. Tokens an AI
+              assistant received when you approved it (OAuth) are listed here too and revoked here, in the same place.
             </p>
             <div className="flex flex-wrap items-end gap-3">
               <label htmlFor="token-name">
