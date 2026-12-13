@@ -14,6 +14,7 @@ import { memoryAdapter } from "../src/documents.ts";
 describe("the MCP tool surface (ticket 33)", () => {
   it("maps one to one to the party API operations the ticket names, and offers no binding act", () => {
     expect(MCP_TOOLS.map((tool) => tool.name)).toEqual([
+      "get_clause",
       "file_dispute",
       "create_demo_dispute",
       "get_dispute_status",
