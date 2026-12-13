@@ -175,6 +175,7 @@ import {
   isValidCodeChallenge,
   issueAuthorizationCode,
   MCP_SCOPES,
+  MCP_SCOPE_WRITE,
   oauthClientOf,
   parseRequestedScopes,
   registerOAuthClient,
@@ -734,13 +735,15 @@ export class RegistryObject extends DurableObject {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
       const input = (body.value ?? {}) as { code?: unknown; clientId?: unknown; redirectUri?: unknown; codeVerifier?: unknown; nowMs?: unknown };
-      const consumed = await consumeAuthorizationCode(store, {
-        code: typeof input.code === "string" ? input.code : "",
-        clientId: typeof input.clientId === "string" ? input.clientId : "",
-        redirectUri: typeof input.redirectUri === "string" ? input.redirectUri : "",
-        codeVerifier: typeof input.codeVerifier === "string" ? input.codeVerifier : "",
-        nowMs: typeof input.nowMs === "number" && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now(),
-      });
+      const consumed = await this.serializedIdem(() =>
+        consumeAuthorizationCode(store, {
+          code: typeof input.code === "string" ? input.code : "",
+          clientId: typeof input.clientId === "string" ? input.clientId : "",
+          redirectUri: typeof input.redirectUri === "string" ? input.redirectUri : "",
+          codeVerifier: typeof input.codeVerifier === "string" ? input.codeVerifier : "",
+          nowMs: typeof input.nowMs === "number" && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now(),
+        }),
+      );
       return consumed.ok ? json({ record: consumed.record }) : json({ error: consumed.message }, 400);
     }
     if (path === "/account" && request.method === "GET") {
@@ -4483,6 +4486,10 @@ export default {
       if (access === "" || tokenScope === "" || (tokenScope === "chosen" && (disputeIds.length === 0 || disputeIds.length > 100 || !disputeIds.every((id) => DISPUTE_ID.test(id)))) || input.codeChallengeMethod !== "S256") {
         return json({ error: "Choose read-only or read-write, all your disputes or chosen dispute ids, and send the assistant's PKCE challenge. Nothing was approved." }, 400);
       }
+      const requestedScopes = parseRequestedScopes(typeof input.scope === "string" ? input.scope : null);
+      if (!requestedScopes.ok || (access === "read-write" && !requestedScopes.scopes.includes(MCP_SCOPE_WRITE))) {
+        return json({ error: "The assistant did not ask for read-write access in this request, so approve read-only or nothing. Nothing was approved." }, 400);
+      }
       const issued = await registryCall(env, "/oauth-codes", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -4493,6 +4500,36 @@ export default {
       const separator = redirectUri.includes("?") ? "&" : "?";
       const state = typeof input.state === "string" ? input.state : "";
       return json({ redirectUrl: `${redirectUri}${separator}code=${encodeURIComponent(issuedBody.code)}${state === "" ? "" : `&state=${encodeURIComponent(state)}`}` });
+    }
+    if (url.pathname === "/api/mcp/deny") {
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user === undefined) return json({ error: "sign in required" }, 401);
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      let input: Record<string, unknown>;
+      try {
+        input = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return json({ error: "not JSON" }, 400);
+      }
+      const clientId = typeof input.clientId === "string" ? input.clientId : "";
+      const redirectUri = typeof input.redirectUri === "string" ? input.redirectUri : "";
+      const client = await oauthClientFor(env, clientId);
+      if (client === undefined || !client.redirectUris.includes(redirectUri)) {
+        return json({ error: "This assistant or redirect URI is not registered, so there is nowhere safe to send the denial. Nothing was approved or sent." }, 400);
+      }
+      const separator = redirectUri.includes("?") ? "&" : "?";
+      const state = typeof input.state === "string" ? input.state : "";
+      return json({ redirectUrl: `${redirectUri}${separator}error=access_denied${state === "" ? "" : `&state=${encodeURIComponent(state)}`}` });
+    }
+    if (url.pathname === "/api/mcp/client-info") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const user = await sessionUserFor(request, env);
+      if (user === undefined) return json({ error: "sign in required" }, 401);
+      const client = await oauthClientFor(env, url.searchParams.get("clientId") ?? "");
+      if (client === undefined) return json({ error: "no such client" }, 404);
+      return json({ clientName: client.clientName, redirectUris: client.redirectUris, scope: client.scope });
     }
     const tokenRevokeMatch = /^\/api\/tokens\/([^/]+)\/revoke$/.exec(url.pathname);
     if (tokenRevokeMatch) {

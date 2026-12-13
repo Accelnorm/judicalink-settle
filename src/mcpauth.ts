@@ -179,7 +179,7 @@ export async function consumeAuthorizationCode(
   if (record.clientId !== input.clientId) return refuse("This authorization code was issued to a different assistant. No token was issued.");
   if (record.redirectUri !== input.redirectUri) return refuse("The redirect URI does not match the authorization request. No token was issued.");
   if (!isValidCodeVerifier(input.codeVerifier)) return refuse("The PKCE code verifier is missing or malformed. No token was issued.");
-  if ((await pkceChallengeOf(input.codeVerifier)) !== record.codeChallenge) return refuse("The PKCE code verifier does not match the authorization request. No token was issued.");
   await store.put(key, JSON.stringify({ ...record, used: true }));
+  if ((await pkceChallengeOf(input.codeVerifier)) !== record.codeChallenge) return refuse("The PKCE code verifier does not match the authorization request. No token was issued. The code is now used up.");
   return { ok: true, record };
 }

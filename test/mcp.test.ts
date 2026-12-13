@@ -88,8 +88,28 @@ describe("MCP OAuth sign-in against the ticket 31 token machinery", () => {
       nowMs: 2_000,
     });
     expect(wrongVerifier.ok).toBe(false);
-    const consumed = await consumeAuthorizationCode(store, {
+    const burnedRetry = await consumeAuthorizationCode(store, {
       code: issued.code,
+      clientId: registered.client.clientId,
+      redirectUri: "http://localhost:6274/callback",
+      codeVerifier: verifier,
+      nowMs: 2_000,
+    });
+    expect(burnedRetry.ok).toBe(false);
+    const second = await issueAuthorizationCode(store, {
+      client: registered.client,
+      user: { id: "u1", email: "alice@example.test" },
+      redirectUri: "http://localhost:6274/callback",
+      access: "read-write",
+      tokenScope: "all",
+      disputeIds: [],
+      codeChallenge: challenge,
+      nowMs: 1_000,
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    const consumed = await consumeAuthorizationCode(store, {
+      code: second.code,
       clientId: registered.client.clientId,
       redirectUri: "http://localhost:6274/callback",
       codeVerifier: verifier,
@@ -102,7 +122,7 @@ describe("MCP OAuth sign-in against the ticket 31 token machinery", () => {
       expect(consumed.record.userId).toBe("u1");
     }
     const reuse = await consumeAuthorizationCode(store, {
-      code: issued.code,
+      code: second.code,
       clientId: registered.client.clientId,
       redirectUri: "http://localhost:6274/callback",
       codeVerifier: verifier,

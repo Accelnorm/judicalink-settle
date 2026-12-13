@@ -4637,10 +4637,28 @@ test("the MCP server: every tool over the party API in demo mode, OAuth approval
     body: JSON.stringify({ clientId, redirectUri: "http://localhost:6274/callback", codeChallenge: challenge, codeChallengeMethod: "S256", access: "read-write", tokenScope: "all" }),
   });
   expect(approveAnonymous.status).toBe(401);
+  const clientInfo = yield* callJson(`${base}/api/mcp/client-info?clientId=${clientId}`, { headers: { cookie: claimantCookie } });
+  expect(clientInfo.status).toBe(200);
+  expect((clientInfo.body as unknown as { clientName?: string }).clientName).toBe("MCP 33 assistant");
+  const denyForged = yield* callJson(`${base}/api/mcp/deny`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: claimantCookie },
+    body: JSON.stringify({ clientId: "x", redirectUri: "javascript:alert(1)//", state: "mcp33state" }),
+  });
+  expect(denyForged.status).toBe(400);
+  expect(denyForged.body.redirectUrl).toBeUndefined();
+  const denied = yield* callJson(`${base}/api/mcp/deny`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: claimantCookie },
+    body: JSON.stringify({ clientId, redirectUri: "http://localhost:6274/callback", state: "mcp33state" }),
+  });
+  expect(denied.status).toBe(200);
+  expect(denied.body.redirectUrl).toContain("error=access_denied");
+  expect(denied.body.redirectUrl).toContain("state=mcp33state");
   const approved = yield* callJson(`${base}/api/mcp/approve`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie: claimantCookie },
-    body: JSON.stringify({ clientId, redirectUri: "http://localhost:6274/callback", state: "mcp33state", codeChallenge: challenge, codeChallengeMethod: "S256", access: "read-write", tokenScope: "all" }),
+    body: JSON.stringify({ clientId, redirectUri: "http://localhost:6274/callback", state: "mcp33state", codeChallenge: challenge, codeChallengeMethod: "S256", scope: "disputes:read disputes:write", access: "read-write", tokenScope: "all" }),
   });
   expect(approved.status, JSON.stringify(approved.body)).toBe(200);
   const code = new URL(approved.body.redirectUrl ?? "").searchParams.get("code") ?? "";

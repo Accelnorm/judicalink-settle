@@ -21,6 +21,8 @@ import {
   createApiToken as createWebApiToken,
   revokeApiToken as revokeWebApiToken,
   approveMcpAssistant,
+  denyMcpAssistant,
+  loadMcpClientInfo,
   completeHumanStep,
   loadHumanStep,
   type ApiTokenView,
@@ -210,6 +212,7 @@ export function App() {
   const [mcpScopeMode, setMcpScopeMode] = useState<"all" | "chosen">("all");
   const [mcpDisputes, setMcpDisputes] = useState("");
   const [mcpMessage, setMcpMessage] = useState<string>();
+  const [mcpClientInfo, setMcpClientInfo] = useState<{ readonly clientName: string; readonly redirectUris: readonly string[] }>();
   const [apiTokens, setApiTokens] = useState<readonly ApiTokenView[]>([]);
   const [tokenName, setTokenName] = useState("My agent");
   const [tokenAccess, setTokenAccess] = useState<"read-only" | "read-write">("read-write");
@@ -1343,6 +1346,7 @@ export function App() {
         redirectUri: mcpAuthorizeParams.get("redirect_uri") ?? "",
         state: mcpAuthorizeParams.get("state") ?? undefined,
         codeChallenge: mcpAuthorizeParams.get("code_challenge") ?? "",
+        scope: mcpAuthorizeParams.get("scope") ?? undefined,
         access: mcpAccess,
         tokenScope: mcpScopeMode,
         disputeIds: mcpScopeMode === "chosen" ? mcpDisputes.split(",").map((item) => item.trim()).filter((item) => item !== "") : undefined,
@@ -1354,12 +1358,28 @@ export function App() {
       setBusy(false);
     }
   };
-  const doDenyMcp = (): void => {
+  useEffect(() => {
+    const clientId = mcpAuthorizeParams?.get("client_id");
+    if (clientId === undefined || clientId === null || clientId === "" || signedIn?.emailVerified !== true) return;
+    void loadMcpClientInfo(clientId)
+      .then(setMcpClientInfo)
+      .catch(() => undefined);
+  }, [mcpAuthorizeParams?.get("client_id"), signedIn?.id, signedIn?.emailVerified]);
+  const doDenyMcp = async (): Promise<void> => {
     if (mcpAuthorizeParams === undefined) return;
-    const redirectUri = mcpAuthorizeParams.get("redirect_uri") ?? "";
-    const state = mcpAuthorizeParams.get("state");
-    const separator = redirectUri.includes("?") ? "&" : "?";
-    window.location.assign(`${redirectUri}${separator}error=access_denied${state === null || state === "" ? "" : `&state=${encodeURIComponent(state)}`}`);
+    setBusy(true);
+    try {
+      const redirectUrl = await denyMcpAssistant({
+        clientId: mcpAuthorizeParams.get("client_id") ?? "",
+        redirectUri: mcpAuthorizeParams.get("redirect_uri") ?? "",
+        state: mcpAuthorizeParams.get("state") ?? undefined,
+      });
+      window.location.assign(redirectUrl);
+    } catch (denyError) {
+      setMcpMessage(denyError instanceof Error ? denyError.message : "The denial could not be sent safely. Nothing was approved or sent.");
+    } finally {
+      setBusy(false);
+    }
   };
   const doHumanStep = async (): Promise<void> => {
     if (humanStepToken === undefined) return;
@@ -1435,7 +1455,16 @@ export function App() {
         <section aria-label="Approve an AI assistant" className="rounded border p-4" data-testid="mcp-approve">
           <h2 className="font-semibold">Approve an AI assistant</h2>
           <p className="mt-2">
-            An assistant sign-in asked to act for you. Client: <code>{mcpAuthorizeParams.get("client_id") ?? ""}</code>. Requested scope:{" "}
+            An assistant sign-in asked to act for you. Client:{" "}
+            <code>{mcpClientInfo?.clientName ?? mcpAuthorizeParams.get("client_id") ?? ""}</code>
+            {mcpClientInfo !== undefined && mcpClientInfo.redirectUris.length > 0 ? (
+              <>
+                , sending its answer to <code>{mcpClientInfo.redirectUris.join(", ")}</code>
+              </>
+            ) : (
+              ""
+            )}
+            . Requested scope:{" "}
             <code>{mcpAuthorizeParams.get("scope") ?? "disputes:read"}</code>. Approving issues the same scoped token as your personal access tokens below —
             read-only or read-write over all your disputes or the disputes you choose — and you revoke it there, in the same list. Signing, consenting,
             setting private limits and paying still need you here; no assistant tool can do them.
@@ -1465,7 +1494,7 @@ export function App() {
               <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveMcp()}>
                 Approve assistant
               </button>
-              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={doDenyMcp}>
+              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doDenyMcp()}>
                 Deny
               </button>
             </div>
