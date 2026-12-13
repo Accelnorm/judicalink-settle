@@ -910,7 +910,7 @@ pure val eval_witness_canAdopt = (("file", Claimant, sampleFiling(Msa, true, mod
 ```quint
 pure def alwaysAwardRestsOnEvidence(d: Dispute): bool = d.phase == Awarded implies d.current.evidence.length() > 0
 pure def sometimesAwardWithoutRespondent(d: Dispute): bool = d.phase == Awarded and d.respondentAbsent
-pure val eval_witness_sometimesAwardWithoutRespondent = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("clock", Platform, 15), ("goAheadWithout", Platform), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("verifyCompany", Platform, Respondent, false), ("discloseOutsideMaterial", Neutral), ("decideVerification", Neutral), ("adopt", Neutral))
+pure val eval_witness_sometimesAwardWithoutRespondent = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("clock", Platform, 15), ("goAheadWithout", Platform), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("verifyCompany", Platform, Claimant, true), ("verifyCompany", Platform, Respondent, false), ("discloseOutsideMaterial", Neutral), ("decideVerification", Neutral), ("adopt", Neutral))
 ```
 
 ### AI-generated material from outside the record is disclosed before the arbitrator relies on it
@@ -954,11 +954,14 @@ companies are verified or that decision stands.
 ```quint
 pure def unresolvedCheckLogged(d: Dispute, party: Actor): bool =
   not(d.verified.contains(party)) and d.log.includes(CompanyVerifiedEntry({ party: party, passed: false }))
+pure def companyCheckedLogged(d: Dispute, party: Actor): bool =
+  d.log.includes(CompanyVerifiedEntry({ party: party, passed: true })) or d.log.includes(CompanyVerifiedEntry({ party: party, passed: false }))
 pure def canDecideVerification(d: Dispute, by: Actor): bool =
   by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and not(isClosed(d.phase)) and d.phase != Draft
+    and companyCheckedLogged(d, Claimant) and companyCheckedLogged(d, Respondent)
     and (unresolvedCheckLogged(d, Claimant) or unresolvedCheckLogged(d, Respondent))
 pure def decideVerification(d: Dispute, by: Actor): Dispute = { ...d, verificationDecided: true, log: d.log.append(VerificationDecidedEntry) }
-pure val eval_witness_canDecideVerification = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("verifyCompany", Platform, Respondent, false), ("decideVerification", Neutral))
+pure val eval_witness_canDecideVerification = (("file", Claimant, sampleFiling(Msa, true, modeDTerms, 300000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("recordConflictCheck", Platform, 1, true), ("recordDisclosuresShown", Platform, 1), ("assignNeutral", Platform, 1, "ByPlatform"), ("verifyCompany", Platform, Claimant, true), ("verifyCompany", Platform, Respondent, false), ("decideVerification", Neutral))
 pure def alwaysAwardWaitedForVerification(d: Dispute): bool =
   d.phase == Awarded implies (bothParties(d.verified) or d.verificationDecided)
 pure def alwaysVerificationDecisionIsLogged(d: Dispute): bool =

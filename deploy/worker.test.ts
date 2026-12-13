@@ -3249,6 +3249,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   const nyCompanyCheck = yield* post(`/api/disputes/${nyId}/company-verification`, { party: "Respondent" }, reviewerCookie);
   expect(nyCompanyCheck.status).toBe(200);
   expect(nyCompanyCheck.body.verification).toMatchObject({ party: "Respondent", status: "failed", passed: false });
+  expect((yield* post(`/api/disputes/${nyId}/company-verification`, { party: "Claimant" }, reviewerCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${nyId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
   const adopted = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
   expect(adopted.status).toBe(200);
@@ -3303,6 +3304,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   const caConfirmed = yield* post(`/api/disputes/${caId}/award/confirm-personal-decision`, {}, reviewerCookie);
   expect(caConfirmed.status).toBe(200);
   expect(caConfirmed.body.state?.personalDecisionConfirmed).toBe(true);
+  expect((yield* post(`/api/disputes/${caId}/company-verification`, { party: "Claimant" }, reviewerCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${caId}/company-verification`, { party: "Respondent" }, reviewerCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${caId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
   const caAdopted = yield* post(`/api/disputes/${caId}/award/adopt`, {}, reviewerCookie);
@@ -3341,6 +3343,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   const absentEarlyAdopt = yield* post(`/api/disputes/${absentId}/award/adopt`, {}, reviewerCookie);
   expect(absentEarlyAdopt.status).toBe(409);
   expect((yield* post(`/api/disputes/${absentId}/award/disclose-outside-material`, {}, reviewerCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${absentId}/company-verification`, { party: "Claimant" }, reviewerCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${absentId}/company-verification`, { party: "Respondent" }, reviewerCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${absentId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
   const absentAdopted = yield* post(`/api/disputes/${absentId}/award/adopt`, {}, reviewerCookie);

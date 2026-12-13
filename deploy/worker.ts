@@ -207,6 +207,7 @@ const COMPANY_CHECKS_KEY = "companyChecks";
 interface StoredCompanyCheck {
   readonly party: string;
   readonly companyName: string;
+  readonly nameOnFile: string;
   readonly status: string;
   readonly reason: string;
   readonly nameSource: "corrected" | "on-file" | "none";
@@ -1613,7 +1614,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         ? this.reviewAnswer(applied.state, run, applied.status, { error: "The check ran, but the dispute rules refused to record it; nothing was verified." })
         : json({ accepted: false, error: "The check ran, but the dispute rules refused to record it; nothing was verified.", state: this.partyStateView(applied.state) }, applied.status);
     }
-    this.appendCompanyCheck({ party, companyName: result.companyName, status: result.status, reason: result.reason, nameSource, atMs: Date.now() });
+    this.appendCompanyCheck({ party, companyName: result.companyName, nameOnFile: onFile ?? "", status: result.status, reason: result.reason, nameSource, atMs: Date.now() });
     return neutral
       ? this.reviewAnswer(applied.state, run, 200, { verification: result })
       : json({ accepted: true, state: this.partyStateView(applied.state), verification: result });
@@ -1762,7 +1763,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return this.reviewAnswer(applied.state, run);
     }
     if (action === "decide-verification") {
-      if (!canDecideVerification(state, "Neutral")) return refused("A verification decision records how an unresolved company check came out: run the company checks first, and only an unresolved check (logged as not passing for a party not yet verified) can be decided. Nothing was changed.");
+      if (!canDecideVerification(state, "Neutral")) return refused("A verification decision records how unresolved company checks came out: run both companies' checks first, and only where a check is unresolved (logged as not passing for a party not yet verified) can the decision be recorded. Nothing was changed.");
       const applied = await this.apply({ type: "decideVerification" }, neutralSender);
       if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
       return this.reviewAnswer(applied.state, run);

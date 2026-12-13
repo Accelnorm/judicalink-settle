@@ -2354,7 +2354,9 @@ export function App() {
                               !((!dispute.verified.includes("Claimant") &&
                                 dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Claimant" && entry.passed === false)) ||
                                 (!dispute.verified.includes("Respondent") &&
-                                  dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Respondent" && entry.passed === false)))
+                                  dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Respondent" && entry.passed === false))) ||
+                                !dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Claimant") ||
+                                !dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Respondent")
                             }
                             onClick={() => void doDecideVerification()}
                           >
