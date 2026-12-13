@@ -357,7 +357,7 @@ export function proposalApiView(args: {
     marked: true,
     partyMaterial: true,
     sourceDocumentId: draft.doc.id,
-    sourceTitle: draft.doc.title ?? "",
+    sourceTitle: draft.text === undefined ? "" : (draft.doc.title ?? ""),
     sourceOwner: draft.doc.owner,
     tier: draft.doc.tier,
     citedEvidence: draft.citedEvidence,

@@ -3348,6 +3348,14 @@ async function statusBodyOf(env: AppEnv, auth: TokenAuth, id: string, party: Api
   }
   const ownViews = ((submissions as { submissions?: { tier?: string; owner?: string; given?: boolean }[] } | null)?.submissions ?? []) as { tier?: string; owner?: string; given?: boolean }[];
   const ownLimitGiven = ownViews.some((view) => view.tier === "Tier3PrivateLimit" && view.owner === party && view.given === true);
+  const apiSubmissions =
+    submissions === null || typeof submissions !== "object"
+      ? submissions
+      : {
+          ...(submissions as Record<string, unknown>),
+          submissions: apiSubmissionsList(ownViews as SubmissionView[]),
+          submissionLog: (((submissions as { submissionLog?: { tier?: string }[] }).submissionLog ?? []) as { tier?: string }[]).filter((entry) => entry.tier !== "Tier3PrivateLimit"),
+        };
   const steps = await humanStepsWithLinks(env, id, humanStepsFor(state, party, { ownLimitGiven, pendingFiling: pending }), nowMs);
   return {
     id,
@@ -3362,7 +3370,7 @@ async function statusBodyOf(env: AppEnv, auth: TokenAuth, id: string, party: Api
     humanSteps: steps,
     pending,
     state,
-    submissions,
+    submissions: apiSubmissions,
   };
 }
 

@@ -304,7 +304,8 @@ describe("ticket 32: proposal reading, marked party material, rounds and events"
     const claimantView = proposalApiView({ proposal, documents: allDocs(), viewer: "Claimant", reviewedByPerson: false, webLink: "/#d", signingLink: null });
     expect(JSON.stringify(claimantView)).not.toContain("ninety thousand");
     expect(claimantView.merits.reasoning).not.toContain(TIER2_PASSAGE);
-    expect(claimantView.quotedPassages.some((quote) => quote.redacted === true && quote.sourceOwner === "Respondent" && quote.tier === "Tier2Confidential" && quote.text === undefined)).toBe(true);
+    expect(claimantView.quotedPassages.some((quote) => quote.redacted === true && quote.sourceOwner === "Respondent" && quote.tier === "Tier2Confidential" && quote.text === undefined && quote.sourceTitle === "")).toBe(true);
+    expect(JSON.stringify(claimantView)).not.toContain("respondent priorities");
     const respondentView = proposalApiView({ proposal, documents: allDocs(), viewer: "Respondent", reviewedByPerson: false, webLink: "/#d", signingLink: null });
     expect(respondentView.merits.reasoning).not.toContain(TIER2_PASSAGE);
     expect(pathsContaining(respondentView, TIER2_PASSAGE).every((path) => path.includes("quotedPassages"))).toBe(true);
