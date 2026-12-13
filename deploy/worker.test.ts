@@ -4170,3 +4170,152 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect(revokeAnswer.status).toBe(200);
   expect((yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(token) })).status).toBe(401);
 }));
+
+// spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+test("the sealed record seals once under concurrent release reads, the fake wallet honours signer-binding refusals, and the seal still releases jointly", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type SealBody = {
+    id?: string;
+    error?: string;
+    ok?: boolean;
+    txId?: string;
+    state?: Dispute;
+    run?: { stage?: string } | null;
+    payment?: { intentId?: string };
+    inbox?: { email?: string; token?: string }[];
+    sealed?: { exists?: boolean; released?: boolean; hashHex?: string; anchors?: { party?: string; chain?: string }[] };
+    releasedProposalBytes?: string;
+  };
+  const callS = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      return { status: response.status, body: JSON.parse(raw) as SealBody };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callS(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callS(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const session = yield* Effect.promise(async () => {
+        const response = await fetch(`${base}/api/auth/login`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        return cookieOf(response.headers).split(";")[0] ?? "";
+      });
+      return session;
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const claimantCookie = yield* signInVerified("seal19-claimant@example.test");
+  const respondentCookie = yield* signInVerified("seal19-respondent@example.test");
+  const filed = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "seal19-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 20000,
+      underClause: true,
+      clauseReference: "Section 9",
+      costPenalty: true,
+      review: "ReviewOff",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email. The payment clause is shared record text 9900." },
+      noticeAcknowledged: true,
+    },
+    claimantCookie,
+  );
+  expect(filed.status).toBe(201);
+  const id = filed.body.id ?? "";
+  expect(filed.body.state?.terms.costPenalty).toBe(true);
+  yield* payShare(id, claimantCookie);
+  expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+  yield* payShare(id, respondentCookie);
+  expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Invoice", text: "Shared invoice 9901 for the delivered work.", privilegeWarningSeen: true }, claimantCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "argument", text: "Shared respondent argument 9902 about the invoice date.", privilegeWarningSeen: true }, respondentCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie)).status).toBe(200);
+  let stage = "";
+  for (let stepIndex = 0; stepIndex < 10 && stage !== "done"; stepIndex++) {
+    const stepped = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
+    stage = stepped.body.run?.stage ?? "";
+    if (stage === "awaiting-review") {
+      expect((yield* post(`/api/disputes/${id}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 1 }, claimantCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 1 }, respondentCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+      const reviewerCookie = yield* signInVerified("seal19-reviewer@dev-neutral.local");
+      expect((yield* post("/api/dev-reviewer", { email: "seal19-reviewer@dev-neutral.local" })).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+    }
+  }
+  expect(stage).toBe("done");
+
+  const concurrent = yield* Effect.promise(() =>
+    Promise.all([
+      fetch(`${base}/api/disputes/${id}/release/failure-notice`, { method: "POST", headers: { cookie: claimantCookie } }),
+      fetch(`${base}/api/disputes/${id}/sealed-record`, { headers: { cookie: claimantCookie } }),
+      fetch(`${base}/api/disputes/${id}/sealed-record`, { headers: { cookie: respondentCookie } }),
+    ]),
+  );
+  expect(concurrent.map((response) => response.status)).toEqual([200, 200, 200]);
+  const sealedView = yield* callS(`${base}/api/disputes/${id}/sealed-record`, { headers: { cookie: respondentCookie } });
+  expect(sealedView.status).toBe(200);
+  expect(sealedView.body.sealed?.exists).toBe(true);
+  expect(sealedView.body.sealed?.hashHex).toMatch(/^[0-9a-f]{64}$/);
+  const claimantView = yield* callS(`${base}/api/disputes/${id}/sealed-record`, { headers: { cookie: claimantCookie } });
+  expect(claimantView.body.sealed?.hashHex).toBe(sealedView.body.sealed?.hashHex);
+
+  const claimantSol = yield* post(`/api/disputes/${id}/sealed-record/fake-wallet`, { chain: "Solana" }, claimantCookie);
+  expect(claimantSol.status).toBe(200);
+  expect(claimantSol.body.ok).toBe(true);
+  expect(typeof claimantSol.body.txId).toBe("string");
+  const respondentSol = yield* post(`/api/disputes/${id}/sealed-record/fake-wallet`, { chain: "Solana" }, respondentCookie);
+  expect(respondentSol.status).toBe(409);
+  expect(respondentSol.body.ok).toBe(false);
+  expect(respondentSol.body.error).toContain("already bound to the other party");
+  const respondentRecord = yield* post(`/api/disputes/${id}/sealed-record/anchor-record`, { chain: "Solana", txId: claimantSol.body.txId }, respondentCookie);
+  expect(respondentRecord.status).toBe(409);
+  expect((yield* callS(`${base}/api/disputes/${id}/sealed-record`, { headers: { cookie: respondentCookie } })).body.sealed?.anchors).toEqual([]);
+  const ethAddr = "0x3333333333333333333333333333333333333333";
+  expect((yield* post(`/api/disputes/${id}/sealed-record/fake-wallet`, { chain: "Ethereum", ethereumFromAddress: ethAddr }, claimantCookie)).status).toBe(200);
+  const respondentEth = yield* post(`/api/disputes/${id}/sealed-record/fake-wallet`, { chain: "Ethereum", ethereumFromAddress: ethAddr }, respondentCookie);
+  expect(respondentEth.status).toBe(409);
+  expect(respondentEth.body.error).toContain("already bound to the other party");
+  const claimantRecord = yield* post(`/api/disputes/${id}/sealed-record/anchor-record`, { chain: "Solana", txId: claimantSol.body.txId }, claimantCookie);
+  expect(claimantRecord.status).toBe(200);
+  expect(claimantRecord.body.ok).toBe(true);
+
+  const firstAsk = yield* post(`/api/disputes/${id}/sealed-record/ask-unseal`, {}, claimantCookie);
+  expect(firstAsk.status).toBe(200);
+  expect(firstAsk.body.releasedProposalBytes).toBeUndefined();
+  const secondAsk = yield* post(`/api/disputes/${id}/sealed-record/ask-unseal`, {}, respondentCookie);
+  expect(secondAsk.status).toBe(200);
+  expect(typeof secondAsk.body.releasedProposalBytes).toBe("string");
+  expect((secondAsk.body.releasedProposalBytes ?? "").length).toBeGreaterThan(0);
+  const releasedView = yield* callS(`${base}/api/disputes/${id}/sealed-record`, { headers: { cookie: claimantCookie } });
+  expect(releasedView.body.sealed?.released).toBe(true);
+}));
