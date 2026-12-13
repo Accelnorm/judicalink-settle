@@ -170,7 +170,12 @@ an RFC 3161 timestamp token for that hash from two independent
 timestamping authorities, so trusting the platform, or any one authority,
 is not needed to show the record existed unchanged at that time. Only the
 hash leaves the platform. The tokens are kept with the seal and verified
-again when it is released.
+again when it is released: imprint, echoed nonce, and the authority's
+CMS signature against the certificate the token carries, whose subject
+must name that authority. Chaining that certificate to the authority's
+public root is the owner's live trust-anchor setup (ticket 19, Blocked
+on owner); until it is pinned, a token's signature proves the token was
+signed by the key of the certificate it carries, naming that authority.
 
 ```quint
 pure def alwaysSealTimestampedTwice(r: Records): bool =

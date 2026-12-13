@@ -301,12 +301,13 @@ function asn1TimeMs(node: DerNode): number | undefined {
   return ms;
 }
 
-function certSpkiAndValidity(cert: DerNode): { readonly spki: Uint8Array; readonly notBeforeMs: number; readonly notAfterMs: number } | undefined {
+function certSpkiAndValidity(cert: DerNode): { readonly spki: Uint8Array; readonly notBeforeMs: number; readonly notAfterMs: number; readonly subjectCn: string } | undefined {
   const tbs = cert.children[0];
   if (tbs?.tag !== 0x30) return undefined;
   let spki: Uint8Array | undefined;
   let notBeforeMs: number | undefined;
   let notAfterMs: number | undefined;
+  let subjectCn = "";
   for (const child of tbs.children) {
     if (child.tag === 0x30 && child.children.length === 2 && (child.children[0]?.tag === 0x17 || child.children[0]?.tag === 0x18)) {
       notBeforeMs = asn1TimeMs(child.children[0]);
@@ -320,18 +321,27 @@ function certSpkiAndValidity(cert: DerNode): { readonly spki: Uint8Array; readon
     ) {
       spki = child.raw;
     }
+    if (child.tag === 0x30) {
+      for (const rdn of child.children) {
+        const pair = rdn.tag === 0x31 ? rdn.children[0] : undefined;
+        if (pair?.tag === 0x30 && oidText(pair.children[0]?.content ?? new Uint8Array(0)) === "2.5.4.3") {
+          subjectCn = new TextDecoder().decode(pair.children[1]?.content ?? new Uint8Array(0));
+        }
+      }
+    }
   }
-  return spki !== undefined && notBeforeMs !== undefined && notAfterMs !== undefined ? { spki, notBeforeMs, notAfterMs } : undefined;
+  return spki !== undefined && notBeforeMs !== undefined && notAfterMs !== undefined ? { spki, notBeforeMs, notAfterMs, subjectCn } : undefined;
 }
 
 /**
  * Verifies a token's CMS signature cryptographically: the signed attributes must name the TSTInfo
  * content type and the digest of the exact eContent bytes, and the RSA signature over them must verify
  * under a certificate carried in the token whose validity window covers the generation time, and the
- * echoed nonce must be the nonce sent. (Chaining that certificate to a pinned authority root is the
- * owner's live trust-anchor setup; the signature itself is always checked.)
+ * echoed nonce must be the nonce sent, and the certificate's subject must name the authority. (Chaining
+ * that certificate to a pinned authority root is the owner's live trust-anchor setup; the signature
+ * itself is always checked.)
  */
-async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampToken): Promise<boolean> {
+async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampToken, authority: string): Promise<boolean> {
   const root = parseDer(bytes);
   const contentInfo = root?.tag === 0x30 ? root.children[1] : undefined;
   const signedDataHolder = contentInfo?.tag === 0x30 ? contentInfo.children[1] : undefined;
@@ -370,6 +380,7 @@ async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampTo
   for (const cert of certs) {
     const identified = certSpkiAndValidity(cert);
     if (identified === undefined) continue;
+    if (!identified.subjectCn.toLowerCase().includes(authority.toLowerCase())) continue;
     if (parsed.genTimeMs < identified.notBeforeMs || parsed.genTimeMs > identified.notAfterMs) continue;
     let key: CryptoKey;
     try {
@@ -504,7 +515,7 @@ export async function verifyTimestampToken(token: TimestampToken, hashHex: strin
   const parsed = parseTimestampTokenBytes(bytes);
   if (parsed === undefined || parsed.imprintHashHex !== hashHex.toLowerCase() || parsed.imprintHashHex.length !== 64) return false;
   if (parsed.nonceHex === undefined || parsed.nonceHex !== token.nonceHex.toLowerCase()) return false;
-  return verifyTokenSignature(bytes, parsed);
+  return verifyTokenSignature(bytes, parsed, token.authority);
 }
 
 /**

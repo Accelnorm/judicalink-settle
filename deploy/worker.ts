@@ -1355,6 +1355,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const ethereumFromAddress = typeof body.ethereumFromAddress === "string" ? body.ethereumFromAddress : undefined;
     const solanaFromPubkey = typeof body.solanaFromPubkey === "string" ? body.solanaFromPubkey : undefined;
     if (action === "anchor-build") {
+      if (this.sealRealMode && chain === "Solana" && (solanaFromPubkey === undefined || solanaFromPubkey === "")) {
+        return json(
+          { ok: false, error: "Building a Solana anchor names the wallet address that will send it, so that address stands bound to this party before any transaction exists to be found; nothing was built." },
+          409,
+        );
+      }
       const built = await buildAnchorTransaction(store, { party, chain, ethereumFromAddress });
       if (!built.ok) return json({ ok: false, error: built.message }, 409);
       const namedSigner = chain === "Ethereum" ? ethereumFromAddress : solanaFromPubkey;
