@@ -101,8 +101,9 @@ export function crossCheckRunGate(state: Dispute, geminiRealAllowed: boolean): L
     return {
       ok: false,
       reason: "cross-check-provider-off",
-      message:
-        "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. A party may withdraw the cross-check ask before the first run so this dispute can run on its first model alone.",
+      message: state.terms.crossCheck
+        ? "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. The clause turned the cross-check on, so it runs once Gemini is switched on."
+        : "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. A party may withdraw the cross-check ask before the first run so this dispute can run on its first model alone.",
     };
   }
   return { ok: true };
@@ -285,7 +286,7 @@ export interface CanonicalMerits {
   readonly reasoning: string;
 }
 
-/** The one proposal both parties receive: merits, deal terms, evidence, citations and the limits signal, and nothing tier 3. */
+/** The one proposal both parties receive: merits, deal terms, evidence, citations and the limits signal, and nothing tier 3. Whether a cross-check ran and whether it escalated are stated here; no second merits number ever is. */
 export interface ProposalContent {
   readonly version: number;
   readonly merits: CanonicalMerits;
@@ -296,6 +297,8 @@ export interface ProposalContent {
   readonly respondentAbsent: boolean;
   readonly demoStamp: boolean;
   readonly reviewLabel: string;
+  readonly crossCheckRan: boolean;
+  readonly escalated: boolean;
 }
 
 // spec/dispute.md, "Every delivered proposal says whether a person reviewed it"
@@ -332,6 +335,8 @@ export function buildProposalContent(args: {
   readonly limitsSignal: Signal;
   readonly respondentAbsent: boolean;
   readonly reviewLabel?: string;
+  readonly crossCheckRan?: boolean;
+  readonly escalated?: boolean;
 }): ProposalContent {
   const seen = new Set<string>();
   const citations: CanonicalCitation[] = [];
@@ -358,6 +363,8 @@ export function buildProposalContent(args: {
     respondentAbsent: args.respondentAbsent,
     demoStamp: false,
     reviewLabel: args.reviewLabel ?? reviewLabelFor(false),
+    crossCheckRan: args.crossCheckRan === true,
+    escalated: args.escalated === true,
   };
 }
 

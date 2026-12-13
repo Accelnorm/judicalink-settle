@@ -527,9 +527,10 @@ pure val eval_witness_sometimesDemoProposalDelivered = (("openDemo", Platform, 1
 ### The cross-check runs only above $1M, when a party or the clause turned it on
 
 A party may ask before the first run, and may withdraw that ask before
-the first run too, so a cross-check whose second provider is switched
-off for real disputes never strands a dispute: withdrawing it lets the
-first model run alone. The draft records whether the cross-check ran,
+the first run too, so a party-asked cross-check whose second provider
+is switched off for real disputes never strands a dispute: withdrawing
+it lets the first model run alone where the clause did not turn the
+cross-check on. The draft records whether the cross-check ran,
 from the amount, the clause (`terms.crossCheck`) or a party's ask
 (`crossCheckAsked`) on the state `draft` was applied to. The second
 model is the other provider (`secondProviderOf`); its full run, built

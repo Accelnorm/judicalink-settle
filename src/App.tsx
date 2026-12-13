@@ -1,9 +1,9 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
-import { canChooseModel, canSign, enabled, isClosed } from "../gen/dispute.ts";
+import { canAskCrossCheck, canChooseModel, canSign, canWithdrawCrossCheck, enabled, isClosed } from "../gen/dispute.ts";
 import { modelVersion } from "../gen/models.ts";
 import { AUTHORITY_STATEMENT } from "./signatures.ts";
 import { QUOTED, claimantShare, respondentShare } from "../gen/fees.ts";
@@ -22,8 +22,10 @@ import {
   loadUploadStatus,
   logIn,
   logOut,
+  askCrossCheck,
   askExtension,
   giveFailureNotice,
+  withdrawCrossCheck,
   loadLiveRun,
   loadGeminiRealAllowed,
   loadProposal,
@@ -581,6 +583,28 @@ export function App() {
               ? `Gemini (${modelVersion("Gemini")}) is the model in place for both advocates and the neutral step.`
               : `Your Gemini ask is recorded. Claude, the default, stays in place until both parties have asked for Gemini or the clause named it: neither party can choose Gemini alone.`,
       );
+      setLiveRun(await loadLiveRun(id));
+    });
+
+  const doAskCrossCheck = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await askCrossCheck(id);
+      changes.current += 1;
+      setDispute(answer);
+      setLiveMessage(
+        `Your cross-check ask is recorded: above $1M a second model — the other provider (${answer.model === "Claude" ? "Gemini" : "Claude"}) — will produce a merits number beside the first model's, symmetrically within itself. If the two differ by more than 10% the proposal escalates to a human reviewer, who sees both numbers; the proposal you receive states only whether the cross-check ran and whether it escalated.`,
+      );
+      setLiveRun(await loadLiveRun(id));
+    });
+
+  const doWithdrawCrossCheck = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await withdrawCrossCheck(id);
+      changes.current += 1;
+      setDispute(answer);
+      setLiveMessage("Your cross-check ask is withdrawn before the first run: this dispute runs on its first model alone, unless the clause turned the cross-check on.");
       setLiveRun(await loadLiveRun(id));
     });
 
@@ -1635,6 +1659,23 @@ export function App() {
               {dispute.modelAsks.length > 0 && (dispute.askedModel !== dispute.model || dispute.modelAsks.length < 2) && (
                 <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. {dispute.askedModel === "Claude" ? "Asking for Claude, the default, takes effect at once, so Claude is already the model in place and either party can choose it alone." : "Choosing Gemini takes both parties or the clause; neither party can choose Gemini alone."}</p>
               )}
+              {!dispute.demo && (
+                <p data-testid="cross-check-choice">
+                  Cross-check for disputes over $1M: {dispute.amount > 1000000 ? (dispute.terms.crossCheck ? "the clause turned it on, so the other provider runs as a second model beside this dispute's model" : dispute.crossCheckAsked ? "a party asked for it, so the other provider will run as a second model beside this dispute's model" : "neither the clause nor a party has turned it on, so only this dispute's model runs") : "this dispute is not over $1M, so no cross-check runs on it"}
+                  {dispute.amount > 1000000 && dispute.crossCheckAsked && !dispute.terms.crossCheck ? ", and it can be withdrawn before the first run" : ""}
+                  {dispute.amount > 1000000 ? `. If the two merits numbers differ by more than 10%, the proposal escalates to a human reviewer, who sees both numbers before approving; the one proposal both parties receive states whether the cross-check ran and whether it escalated, and carries no second number.` : ""}
+                </p>
+              )}
+              {!dispute.demo && canAskCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && !dispute.crossCheckAsked && !dispute.terms.crossCheck && (
+                <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAskCrossCheck()}>
+                  Ask for a cross-check (second model)
+                </button>
+              )}
+              {!dispute.demo && dispute.crossCheckAsked && !dispute.terms.crossCheck && canWithdrawCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && (
+                <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doWithdrawCrossCheck()}>
+                  Withdraw my cross-check ask (before the first run)
+                </button>
+              )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">
                   Held for a human reviewer (visible here as a flag only, with no tier 2 text or passage): no proposal was
@@ -1671,6 +1712,17 @@ export function App() {
                   {liveProposal.proposal.respondentAbsent && <p>Respondent did not participate: this proposal is labelled accordingly and binds nobody while they are absent.</p>}
                   <p data-testid="review-label">
                     Review label: <strong>{liveProposal.proposal.reviewLabel}</strong> — this label is inside the canonical proposal bytes, so both parties receive the same one.
+                  </p>
+                  <p data-testid="cross-check-statement">
+                    Cross-check:{" "}
+                    <strong>
+                      {liveProposal.proposal.crossCheckRan
+                        ? liveProposal.proposal.escalated
+                          ? "a second model checked this proposal and the gap between the two merits numbers escalated it to a human reviewer before approval"
+                          : "a second model checked this proposal and did not escalate it"
+                        : "no second-model cross-check ran on this proposal"}
+                    </strong>{" "}
+                    — this statement is inside the canonical proposal bytes, so both parties receive the same one, and no second merits number is in it.
                   </p>
                   <p>
                     Merits number: <strong data-testid="live-merits">{money(liveProposal.proposal.merits.number)}</strong>
@@ -2045,6 +2097,12 @@ export function App() {
                     <p>
                       Waiting because: {reviewDetail.entry.reason}; version {reviewDetail.entry.version}
                       {reviewDetail.sampleDrawn ? `; sample drawn: ${reviewDetail.sampled ? "sampled for review" : "not sampled"}` : ""}.
+                    </p>
+                  )}
+                  {reviewDetail.crossCheck !== null && (
+                    <p data-testid="review-cross-check">
+                      Cross-check (reviewer only): the second model {reviewDetail.crossCheck.provider} ({reviewDetail.crossCheck.model}) produced merits {money(reviewDetail.crossCheck.merits)} beside the first model&apos;s {money(reviewDetail.crossCheck.firstMerits)}
+                      {reviewDetail.crossCheck.escalated ? "; the gap above 10% escalated this proposal to you before approval" : "; the gap did not exceed 10%"}. The second number is shown only here, never in the parties&apos; proposal.
                     </p>
                   )}
                   {reviewDetail.original !== null && (

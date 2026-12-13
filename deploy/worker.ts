@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -35,6 +35,7 @@
 //   POST /api/disputes/:id/clock           local operator-dev step: advance a filed dispute's clock; never on the public events route
 //   POST /api/disputes/:id/go-ahead-without  local operator-dev step: go ahead without the respondent once the joining deadline has passed
 //   GET|POST /api/disputes/:id/submissions  a filed dispute party's own scoped submissions (src/submissions.ts), session-gated
+//   POST /api/disputes/:id/cross-check      a filed dispute party asks for, or before the first run withdraws, a second-model cross-check, session-gated
 //   POST /api/disputes/:id/live-run/start   a filed dispute party starts the live Mode B run (src/proposal.ts), session-gated;
 //   POST /api/disputes/:id/live-run/step    one resumable step of it at a time; the deal step leak-checks and drafts, the last
 //                                           step delivers only when the machine's deliver guard allows it
@@ -67,6 +68,7 @@ import {
   type Dispute,
 } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
+import { otherProvider, type Provider } from "../gen/models.ts";
 import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import {
   ACTING_AS,
@@ -108,6 +110,8 @@ import {
 import {
   buildProposalContent,
   canonicalProposalBytes,
+  crossCheckAppliesTo,
+  crossCheckRunGate,
   leakCheck,
   liveRunStartGate,
   providerRunGate,
@@ -115,8 +119,10 @@ import {
   proposalHash,
   resolveDealTerms,
   reviewLabelFor,
+  runCrossCheck,
   withReviewEdit,
   withReviewLabel,
+  type CrossCheckRun,
   type ProposalContent,
 } from "../src/proposal.ts";
 import { drawSampleOutcome, parseReviewEdit, reviewQueueEntry, reviewStatusOf, shouldDrawSample } from "../src/review.ts";
@@ -200,11 +206,20 @@ type LiveStage =
   | "awaiting-review"
   | "held-for-reviewer";
 
+/** The reviewer-only cross-check record kept beside a live run: the second provider, its version, its merits number and whether the gap escalated. Never stripped into a party view, never in the parties' proposal. */
+interface StoredCrossCheck {
+  provider: Provider;
+  model: string;
+  merits: number;
+  escalated: boolean;
+}
+
 interface StoredLiveRun {
   stage: LiveStage;
   claimantCase?: AdvocateOutput;
   respondentCase?: AdvocateOutput;
   neutral?: NeutralOutput;
+  crossCheck?: StoredCrossCheck;
   dealTerms?: string;
   regenerated?: boolean;
   leakStatus?: "passed" | "regenerated-passed" | "held-for-reviewer";
@@ -1332,14 +1347,36 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   private partyRunView(state: Dispute, run: StoredLiveRun | undefined): StoredLiveRun | undefined {
     if (run === undefined) return undefined;
-    if (this.proposalDeliveredFor(state, run.proposalVersion)) return run;
-    const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...rest } = run;
+    const { crossCheck: _crossCheck, ...withoutCrossCheck } = run;
+    if (this.proposalDeliveredFor(state, run.proposalVersion)) return withoutCrossCheck;
+    const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...rest } = withoutCrossCheck;
     return rest;
   }
 
   private partyStateView(state: Dispute): Dispute {
     if (this.proposalDeliveredFor(state, state.current.version)) return state;
     return { ...state, current: { ...state.current, merits: 0 } };
+  }
+
+  /** Runs the second model's symmetric merits run for the reviewer only, or answers why nothing was drafted: the gate first (the second provider switched off for real disputes), then the other provider's recorded client over tier 1 alone. */
+  private async crossCheckFor(
+    state: Dispute,
+    documents: Awaited<ReturnType<EncryptedDocumentStore["listDocuments"]>>,
+    firstMerits: number,
+  ): Promise<{ readonly ok: true; readonly crossCheck: StoredCrossCheck } | { readonly ok: false; readonly message: string }> {
+    const gate = crossCheckRunGate(state, uploadGate.realAllowed("Gemini"));
+    if (!gate.ok) return { ok: false, message: gate.message };
+    const second = otherProvider(state.model);
+    const outcome = await runCrossCheck({
+      documents,
+      model: recordedModel(second, uploadGate.providerStatus(second).termsConfirmed),
+      provider: second,
+      firstMerits,
+      amount: state.amount,
+    });
+    if (!outcome.ok) return { ok: false, message: `The cross-check could not complete: ${outcome.message}. Nothing was drafted.` };
+    const run: CrossCheckRun = outcome.run;
+    return { ok: true, crossCheck: { provider: run.provider, model: run.model, merits: run.merits, escalated: run.escalated } };
   }
 
   private liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Response {
@@ -1495,6 +1532,19 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const modelCallStage =
       run.stage === "claimant-merits" || run.stage === "respondent-merits" || run.stage === "neutral-merits" || run.stage === "deal-terms";
     const providerGate = providerRunGate(runState, uploadGate.realAllowed("Gemini"));
+    const crossGate = crossCheckRunGate(runState, uploadGate.realAllowed("Gemini"));
+    if (modelCallStage && !crossGate.ok) {
+      return json(
+        {
+          accepted: false,
+          error: crossGate.message,
+          state: this.partyStateView(runState),
+          run: this.partyRunView(runState, run) ?? null,
+          config: this.configFor(runState),
+        },
+        409,
+      );
+    }
     if (modelCallStage && !providerGate.ok) {
       return json(
         {
@@ -1580,7 +1630,25 @@ export class DisputeObject extends DurableObject<AppEnv> {
           );
         }
         const citationLog = [...run.citationLog, ...(await checked("neutral", neutral.citations))];
-        const next: StoredLiveRun = { ...run, neutral, stage: "deal-terms", citationLog };
+        let crossCheck = run.crossCheck;
+        if (crossCheckAppliesTo(state)) {
+          const outcome = await this.crossCheckFor(state, documents, neutral.merits);
+          if (!outcome.ok) {
+            const errorState = await this.stateNow();
+            return json(
+              {
+                accepted: false,
+                error: outcome.message,
+                state: this.partyStateView(errorState),
+                run: this.partyRunView(errorState, run) ?? null,
+                config: this.configFor(errorState),
+              },
+              409,
+            );
+          }
+          crossCheck = outcome.crossCheck;
+        }
+        const next: StoredLiveRun = { ...run, neutral, crossCheck, stage: "deal-terms", citationLog };
         this.saveLiveRun(next);
         return this.liveAnswer(await this.stateNow(), next);
       }
@@ -1598,6 +1666,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
             { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: this.configFor(dealState) },
             409,
           );
+        }
+        let crossCheck = run.crossCheck;
+        if (crossCheckAppliesTo(dealState) && crossCheck === undefined) {
+          const outcome = await this.crossCheckFor(dealState, documents, merits.merits);
+          if (!outcome.ok) {
+            return json(
+              { accepted: false, error: outcome.message, state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: this.configFor(dealState) },
+              409,
+            );
+          }
+          crossCheck = outcome.crossCheck;
         }
         const claimantDealBuilt = advocateRequest(documents, "Claimant", "DealTerms");
         const respondentDealBuilt = advocateRequest(documents, "Respondent", "DealTerms");
@@ -1629,6 +1708,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
           const stateNow = await this.stateNow();
           const next: StoredLiveRun = {
             ...run,
+            crossCheck,
             stage: "held-for-reviewer",
             leakStatus: "held-for-reviewer",
             regenerated: resolution.regenerated,
@@ -1645,7 +1725,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
           return this.liveAnswer(stateNow, next);
         }
         const citationLog = [...run.citationLog, ...(await checked("neutral", resolution.citations))];
-        const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: merits.merits }, by);
+        const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: crossCheck?.merits ?? merits.merits }, by);
         if ("error" in drafted) return this.liveAnswer(drafted.state, run, drafted.status);
         if (drafted.state.current.merits !== merits.merits) {
           return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: this.partyStateView(drafted.state), run: this.partyRunView(drafted.state, run) ?? null, config: this.configFor(drafted.state) }, 500);
@@ -1660,6 +1740,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
           limitsSignal,
           respondentAbsent: drafted.state.respondentAbsent,
           reviewLabel: reviewLabelFor(false),
+          crossCheckRan: drafted.state.current.crossCheckRan,
+          escalated: drafted.state.current.escalated,
         });
         const bytes = canonicalProposalBytes(content);
         const hash = await proposalHash(bytes);
@@ -1685,6 +1767,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         });
         const next: StoredLiveRun = {
           ...run,
+          crossCheck,
           stage: "delivery",
           dealTerms: resolution.dealText,
           regenerated: resolution.regenerated,
@@ -1717,8 +1800,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return this.liveAnswer(delivered.state, next);
     } catch (error) {
       const errorState = await this.stateNow().catch(() => undefined);
-      const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...partyRun } = run;
-      return json({ error: error instanceof Error ? error.message : "the live run failed", run: errorState !== undefined && this.proposalDeliveredFor(errorState, run.proposalVersion) ? run : partyRun, config: this.configFor(errorState ?? runState) }, 500);
+      const { crossCheck: _crossCheck, ...withoutCrossCheck } = run;
+      const { dealTerms: _dealTerms, neutral: _neutral, limitsSignal: _limitsSignal, proposalHash: _proposalHash, proposalVersion: _proposalVersion, heldDealTerms: _heldDealTerms, ...partyRun } = withoutCrossCheck;
+      return json({ error: error instanceof Error ? error.message : "the live run failed", run: errorState !== undefined && this.proposalDeliveredFor(errorState, run.proposalVersion) ? withoutCrossCheck : partyRun, config: this.configFor(errorState ?? runState) }, 500);
     }
   }
 
@@ -1769,6 +1853,16 @@ export class DisputeObject extends DurableObject<AppEnv> {
       assignedReviewerEmail: record?.assignedReviewerEmail ?? null,
       assignedNeutralName: this.neutralIdentity(state).neutralName,
       assignedVia: this.neutralIdentity(state).assignedVia,
+      crossCheck:
+        run?.crossCheck !== undefined
+          ? {
+              provider: run.crossCheck.provider,
+              model: run.crossCheck.model,
+              merits: run.crossCheck.merits,
+              escalated: run.crossCheck.escalated,
+              firstMerits: record?.originalBytes !== undefined ? (JSON.parse(record.originalBytes) as ProposalContent).merits.number : state.current.merits,
+            }
+          : null,
     });
   }
 
@@ -1874,7 +1968,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
           outcome: "sent-back",
           reviewerEmail: reviewerEmail !== "" ? reviewerEmail : record?.reviewerEmail,
         });
-        const next: StoredLiveRun = { ...run, stage: run.neutral !== undefined ? "deal-terms" : "claimant-merits", heldDealTerms: undefined, leakStatus: undefined };
+        const next: StoredLiveRun = { ...run, crossCheck: undefined, stage: run.neutral !== undefined ? "deal-terms" : "claimant-merits", heldDealTerms: undefined, leakStatus: undefined };
         this.saveLiveRun(next);
         return this.reviewAnswer(state, next);
       }
@@ -1904,6 +1998,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (run !== undefined) {
         const next: StoredLiveRun = {
           ...run,
+          crossCheck: undefined,
           stage: run.neutral !== undefined ? "deal-terms" : "claimant-merits",
           proposalHash: undefined,
           proposalVersion: undefined,
@@ -1945,7 +2040,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (check.flagged) {
         return this.reviewAnswer(state, run, 409, { error: "The edited deal terms still flag against a party's confidential material, so nothing was drafted or approved. Edit further or send it back." });
       }
-      const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: merits.merits }, platform);
+      let heldCrossCheck = run.crossCheck;
+      if (crossCheckAppliesTo(state) && heldCrossCheck === undefined) {
+        const outcome = await this.crossCheckFor(state, documents, merits.merits);
+        if (!outcome.ok) return this.reviewAnswer(state, run, 409, { error: outcome.message });
+        heldCrossCheck = outcome.crossCheck;
+      }
+      const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: heldCrossCheck?.merits ?? merits.merits }, platform);
       if ("error" in drafted) return this.reviewAnswer(drafted.state, run, drafted.status, { error: drafted.error });
       let current = drafted.state;
       let sampleDrawn = false;
@@ -1972,6 +2073,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
         limitsSignal,
         respondentAbsent: current.respondentAbsent,
         reviewLabel: reviewLabelFor(false),
+        crossCheckRan: current.current.crossCheckRan,
+        escalated: current.current.escalated,
       });
       const editedContent = withReviewEdit(originalContent, edit, label);
       const originalBytes = canonicalProposalBytes(originalContent);
@@ -1998,6 +2101,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       });
       const next: StoredLiveRun = {
         ...run,
+        crossCheck: heldCrossCheck,
         stage: "delivery",
         neutral: merits,
         dealTerms: editedContent.dealTerms,
@@ -3050,6 +3154,44 @@ export default {
       }
       return answer;
     }
+    const crossCheckMatch = /^\/api\/disputes\/([^/]+)\/cross-check$/.exec(url.pathname);
+    if (crossCheckMatch) {
+      const id = crossCheckMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; a cross-check is asked for a filed dispute's parties" }, 404);
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!parsed.ok) return parsed.response;
+      const action = (parsed.value as { action?: unknown } | null)?.action;
+      if (action !== "ask" && action !== "withdraw") {
+        return json({ error: "ask for a cross-check or withdraw the ask: nothing was recorded" }, 400);
+      }
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          body: JSON.stringify({ type: action === "ask" ? "askCrossCheck" : "withdrawCrossCheck" }),
+        }),
+      );
+      if (answer.ok) {
+        try {
+          const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+          if (state !== undefined) await syncRegistryState(env, id, state);
+        } catch {
+          // The dashboard index sync is best-effort beside the dispute's own answer.
+        }
+      }
+      return answer;
+    }
     const roundsMatch = /^\/api\/disputes\/([^/]+)\/(rounds|release)\/(respond|extension|failure-notice|notices)$/.exec(url.pathname);
     if (roundsMatch) {
       const id = roundsMatch[1] ?? "";
@@ -3189,6 +3331,8 @@ export default {
             "a filed dispute's proposal is drafted only by the live run's model steps over the shared record; a direct draft event records nothing and injects no merits number",
           askCrossCheck:
             "a cross-check for a filed dispute is asked through a party's verified session; a direct askCrossCheck event records nothing",
+          withdrawCrossCheck:
+            "a cross-check ask for a filed dispute is withdrawn through a party's verified session before the first run; a direct withdrawCrossCheck event records nothing",
           giveFailureNotice:
             "written notice of failure for a filed dispute is given through the giving party's verified session; a direct giveFailureNotice event records nothing and releases nothing",
           askExtension:

@@ -1,25 +1,28 @@
-// spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"
+// spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "A model other than the default takes both parties or the clause"; spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"
 // The live Mode B proposal at the model boundary (src/proposal.ts over src/model.ts and the encrypted store in
 // src/submissions.ts): merits inputs carry no tier 2 or tier 3 canary, cited evidence stays on tier 1, the deal
 // step cannot move the merits, the leak check flags planted passages and holds, and the canonical bytes are one
 // byte-identical content for both parties. Every canary below is invented for these tests.
 import { describe, expect, it } from "vitest";
-import { agree, canChooseModel, canDeliver, canGoAheadWithout, canPay, canSign, chooseModel, clock, deliver, disclosuresSufficient, draft, enabled, feesPaid, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, startRun, initial as disputeInitial } from "../gen/dispute.ts";
+import { agree, alwaysModelIsDefaultClauseOrJoint, canAskCrossCheck, canChooseModel, canDeliver, canGoAheadWithout, canPay, canSign, canWithdrawCrossCheck, chooseModel, clock, deliver, disclosuresSufficient, draft, enabled, feesPaid, file, goAheadWithout, join, pay, recordService, acknowledge, openDemo, reviewRequired, secondProviderOf, startRun, askCrossCheck, withdrawCrossCheck, assignNeutral, approve, recordConflictCheck, recordDisclosuresShown, initial as disputeInitial } from "../gen/dispute.ts";
 import { citesOnlySharedRecord } from "../gen/submissions.ts";
 import { CITATION_JACOB_YOUNGS, CITATION_MADE_UP, checkCitations, citationLabel, presentsAsEstablished, recordedCitationChecker } from "../src/citations.ts";
 import { EncryptedDocumentStore, memoryAdapter, type DocumentView, type StorageAdapter } from "../src/documents.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
-import { buildAdvocatePrompt, buildNeutralPrompt, meritsNumber, recordedModel, type DealTermsRequest } from "../src/model.ts";
+import { buildAdvocatePrompt, buildNeutralPrompt, meritsNumber, recordedModel, type DealTermsRequest, type ModelClient } from "../src/model.ts";
 import {
   LEAK_NEAR_RATIO,
   LEAK_VERBATIM_TOKENS,
   buildProposalContent,
   canonicalProposalBytes,
+  crossCheckAppliesTo,
+  crossCheckRunGate,
   leakCheck,
   liveRunStartGate,
   meritsEvidenceOnSharedRecord,
   proposalHash,
   resolveDealTerms,
+  runCrossCheck,
   type ProposalContent,
 } from "../src/proposal.ts";
 import {
@@ -388,6 +391,8 @@ describe("live Mode B proposal", () => {
       },
       version: first.version,
       reviewLabel: first.reviewLabel,
+      crossCheckRan: first.crossCheckRan,
+      escalated: first.escalated,
     };
     const firstBytes = canonicalProposalBytes(first);
     expect(canonicalProposalBytes(second)).toBe(firstBytes);
@@ -602,5 +607,135 @@ describe("live Mode B proposal", () => {
     });
     expect(content.respondentAbsent).toBe(true);
     expect(canonicalProposalBytes(content)).toContain('"respondentAbsent":true');
+  });
+
+  // spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/models.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/models.md, "A gap above X% between the two merits numbers escalates to the reviewer"; spec/dispute.md, "A model other than the default takes both parties or the clause"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"
+  it("runs the second model symmetrically over tier 1 alone above $1M, escalates a gap above X% to the reviewer, and states ran/escalated on the parties' proposal with no second number", async () => {
+    const { store } = await seeded({ claimant: CLAIMANT_T2_TEXT, respondent: RESPONDENT_T2_TEXT });
+    const documents = await store.listDocuments();
+    const secondMerits = 424242;
+    const recordedGemini = recordedModel("Gemini");
+    const prompts: string[] = [];
+    const boundary: ModelClient = {
+      config: recordedGemini.config,
+      advocate: async (request) => {
+        prompts.push(request.prompt);
+        return recordedGemini.advocate(request);
+      },
+      neutral: async (request) => {
+        prompts.push(request.prompt);
+        const out = await recordedGemini.neutral(request);
+        return { ...out, merits: secondMerits };
+      },
+      dealTerms: (request) => recordedGemini.dealTerms(request),
+      translate: (request) => recordedGemini.translate(request),
+    };
+    const far = await runCrossCheck({ documents, model: boundary, provider: "Gemini", firstMerits: 300000, amount: 2000000 });
+    expect(far.ok).toBe(true);
+    if (!far.ok) throw new Error(far.message);
+    expect(far.run.provider).toBe("Gemini");
+    expect(far.run.model).toBe("gemini-2.5-pro");
+    expect(far.run.merits).toBe(secondMerits);
+    expect(far.run.escalated).toBe(true);
+    expect(far.run.claimantCase.side).toBe("Claimant");
+    expect(far.run.respondentCase.side).toBe("Respondent");
+    expect(far.run.claimantCase.evidence).toEqual([1, 3]);
+    expect(far.run.respondentCase.evidence).toEqual([1, 3]);
+    expect(prompts.length).toBe(3);
+    expect(prompts[0]).toContain("advocate for the Claimant");
+    expect(prompts[1]).toContain("advocate for the Respondent");
+    for (const prompt of prompts) {
+      expect(prompt).toContain(SHARED_TEXT);
+      expect(prompt).not.toContain(CLAIMANT_T2_TEXT);
+      expect(prompt).not.toContain(CLAIMANT_T2_TITLE);
+      expect(prompt).not.toContain(RESPONDENT_T2_TEXT);
+      expect(prompt).not.toContain(RESPONDENT_T2_TITLE);
+      expect(prompt).not.toContain(String(CLAIMANT_LIMIT));
+      expect(prompt).not.toContain(String(RESPONDENT_LIMIT));
+    }
+    const close = await runCrossCheck({ documents, model: boundary, provider: "Gemini", firstMerits: 420000, amount: 2000000 });
+    expect(close.ok).toBe(true);
+    if (!close.ok) throw new Error(close.message);
+    expect(close.run.escalated).toBe(false);
+    const wrongClient = await runCrossCheck({ documents, model: recordedModel("Claude"), provider: "Gemini", firstMerits: 300000, amount: 2000000 });
+    expect(wrongClient.ok).toBe(false);
+
+    const largeClauseTerms = { ...sampleFiling.terms, crossCheck: true, review: "ReviewOff" as const };
+    const largeFiling = { ...sampleFiling, amount: 2000000, terms: largeClauseTerms };
+    const filedLarge = file(disputeInitial, "Claimant", largeFiling);
+    const servedLarge = recordService(pay(filedLarge, "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const joinedLarge = join(pay(acknowledge(servedLarge, "Respondent"), "Respondent"), "Respondent");
+    expect(secondProviderOf(joinedLarge)).toBe("Gemini");
+    expect(crossCheckAppliesTo(joinedLarge)).toBe(true);
+    expect(crossCheckRunGate(joinedLarge, false).ok).toBe(false);
+    expect(crossCheckRunGate(joinedLarge, true)).toEqual({ ok: true });
+    expect(canAskCrossCheck(joinedLarge, "Claimant")).toBe(true);
+    const asked = askCrossCheck(joinedLarge, "Claimant");
+    expect(asked.crossCheckAsked).toBe(true);
+    expect(canWithdrawCrossCheck(asked, "Respondent")).toBe(true);
+    expect(withdrawCrossCheck(asked, "Respondent").crossCheckAsked).toBe(false);
+    // The clause turned this cross-check on, so withdrawing a party ask cannot turn it off.
+    expect(crossCheckAppliesTo(withdrawCrossCheck(asked, "Respondent"))).toBe(true);
+    const partyTerms = { ...sampleFiling.terms, review: "ReviewOff" as const };
+    const partyFiled = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 2000000, terms: partyTerms });
+    const partyServed = recordService(pay(partyFiled, "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const partyJoined = join(pay(acknowledge(partyServed, "Respondent"), "Respondent"), "Respondent");
+    expect(crossCheckAppliesTo(partyJoined)).toBe(false);
+    const partyAsked = askCrossCheck(partyJoined, "Respondent");
+    expect(crossCheckAppliesTo(partyAsked)).toBe(true);
+    expect(crossCheckAppliesTo(withdrawCrossCheck(partyAsked, "Claimant"))).toBe(false);
+
+    const escalated = draft(startRun(asked, "Platform"), "Platform", 300000, [1], secondMerits);
+    expect(escalated.current.crossCheckRan).toBe(true);
+    expect(escalated.current.escalated).toBe(true);
+    expect(reviewRequired(escalated)).toBe(true);
+    expect(canDeliver(escalated, "Platform")).toBe(false);
+    const assigned = assignNeutral(recordDisclosuresShown(recordConflictCheck(escalated, "Platform", 1, true), "Platform", 1), "Platform", 1, "ByPlatform");
+    const approved = approve(assigned, "Neutral", false);
+    expect(approved.current.reviewedByPerson).toBe(true);
+    expect(canDeliver(approved, "Platform")).toBe(true);
+    const notEscalated = draft(startRun(asked, "Platform"), "Platform", 420000, [1], secondMerits);
+    expect(notEscalated.current.crossCheckRan).toBe(true);
+    expect(notEscalated.current.escalated).toBe(false);
+    expect(reviewRequired(notEscalated)).toBe(false);
+
+    const atFloor = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 1000000, terms: largeClauseTerms });
+    expect(canAskCrossCheck(atFloor, "Claimant")).toBe(false);
+    expect(crossCheckAppliesTo(atFloor)).toBe(false);
+    const demoLarge = openDemo(disputeInitial, "Platform", 2000000);
+    expect(canAskCrossCheck(demoLarge, "Claimant")).toBe(false);
+    expect(crossCheckAppliesTo(demoLarge)).toBe(false);
+
+    // The restored model rule: a joint Gemini choice keeps the cross-check on Claude as second model, gated by neither rule.
+    const geminiOne = chooseModel(asked, "Claimant", "Gemini");
+    expect(geminiOne.model).toBe("Claude");
+    expect(alwaysModelIsDefaultClauseOrJoint(geminiOne)).toBe(true);
+    const geminiBoth = chooseModel(geminiOne, "Respondent", "Gemini");
+    expect(geminiBoth.model).toBe("Gemini");
+    expect(alwaysModelIsDefaultClauseOrJoint(geminiBoth)).toBe(true);
+    expect(geminiBoth.log).toContainEqual({ tag: "ModelChosen", provider: "Gemini", modelVersion: "gemini-2.5-pro" });
+    expect(secondProviderOf(geminiBoth)).toBe("Claude");
+    expect(crossCheckAppliesTo(geminiBoth)).toBe(true);
+    expect(crossCheckRunGate(geminiBoth, false)).toEqual({ ok: true });
+    expect(disclosuresSufficient(geminiBoth, true, false)).toBe(false);
+    expect(disclosuresSufficient(geminiBoth, false, true)).toBe(false);
+
+    const run = await meritsRun(documents);
+    const content = buildProposalContent({
+      version: 1,
+      merits: run.neutral,
+      dealTerms: "Payable in three monthly instalments.",
+      citations: [],
+      limitsSignal: "NotWithinBothLimits",
+      respondentAbsent: false,
+      crossCheckRan: true,
+      escalated: true,
+    });
+    const bytes = canonicalProposalBytes(content);
+    expect(bytes).toContain('"crossCheckRan":true');
+    expect(bytes).toContain('"escalated":true');
+    expect(bytes).not.toContain(String(secondMerits));
+    expect(content.crossCheckRan).toBe(true);
+    expect(content.escalated).toBe(true);
   });
 });
