@@ -19,6 +19,7 @@ import {
   submitSubmission,
   submissionAuditEntries,
   viewSubmissionsFor,
+  withdrawSubmission,
   type Party,
 } from "../src/submissions.ts";
 import { PRIVILEGE_WARNING_TEXT } from "../src/uploads.ts";
@@ -261,5 +262,19 @@ describe("three-tier submissions", () => {
     expect(await mismatchStore.listDocuments()).toEqual([]);
     expect(parseSubmissionInput({ tier: "Tier3PrivateLimit", kind: "document", title: "Nope", privilegeWarningSeen: true }).ok).toBe(false);
     expect(parseSubmissionInput({ tier: "Tier3PrivateLimit", amount: 5, text: "no document in tier 3", privilegeWarningSeen: true }).ok).toBe(false);
+  });
+
+  // spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"
+  it("withdraws only the owner's own uncited submission while submissions are open, and never confirms the other side's tier 2", async () => {
+    const { store } = await seeded();
+    expect(await withdrawSubmission(store, "Claimant", 4, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
+    expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 2, 3, 4]);
+    const withdrawn = await withdrawSubmission(store, "Claimant", 2, { submissionsOpen: true, citedIds: [] });
+    expect(withdrawn).toMatchObject({ ok: true, view: { id: 2, owner: "Claimant", tier: "Tier2Confidential" } });
+    expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 3, 4]);
+    expect(await withdrawSubmission(store, "Respondent", 3, { submissionsOpen: true, citedIds: [3] })).toMatchObject({ ok: false, reason: "already-cited" });
+    expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 3, 4]);
+    expect(await withdrawSubmission(store, "Claimant", 1, { submissionsOpen: false, citedIds: [] })).toMatchObject({ ok: false, reason: "not-open" });
+    expect(await withdrawSubmission(store, "Claimant", 99, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
   });
 });

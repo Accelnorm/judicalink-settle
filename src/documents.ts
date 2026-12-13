@@ -619,6 +619,29 @@ export class EncryptedDocumentStore {
     return (await this.index(false))?.amount;
   }
 
+  /** Removes one stored document and its index entry, returning its view; undefined where no such document stands. */
+  async removeDocument(id: number): Promise<DocumentView | undefined> {
+    const index = await this.index(false);
+    if (index === undefined || !index.ids.includes(id)) return undefined;
+    const raw = await this.adapter.get(documentKey(id));
+    if (raw === undefined) return undefined;
+    const payload = await this.decryptJson<StoredPayload>(raw);
+    await this.adapter.delete(documentKey(id));
+    await this.adapter.put(INDEX_STORAGE_KEY, await this.encryptJson({ ...index, ids: index.ids.filter((existing) => existing !== id) }));
+    return {
+      id: payload.id,
+      title: payload.title,
+      owner: payload.owner,
+      tier: payload.tier,
+      language: payload.language,
+      extractedText: payload.extractedText,
+      extraction: payload.extraction,
+      translation: payload.translation,
+      authoritativeText: "original",
+      submissionKind: payload.submissionKind,
+    };
+  }
+
   /** This dispute's documents, decrypted for this dispute only; an empty list where nothing is stored or the upload was deleted. */
   async listDocuments(): Promise<DocumentView[]> {
     const index = await this.index(false);

@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/dispute.md, "At most 3 rounds"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -61,6 +61,10 @@
 //                                          audit log through the machine's verifyCompany event, sender Platform
 //   GET  /api/disputes/:id/settlement-agreement  the signed settlement agreement either party can download, once settled
 //   GET  /api/roster                        the dev roster's public profiles (licence and jurisdiction, no affiliations)
+//   GET /v1/disputes/:id/submissions        the party API's scoped submission list (ticket 32; tier 3 never listed)
+//   DELETE /v1/disputes/:id/submissions/:subId  withdraw the party's own tier 1/2 submission while allowed (ticket 32)
+//   GET /v1/disputes/:id/proposal          the party API's sanitized proposal reading: quoted party material only in marked fields (ticket 32)
+//   POST /v1/disputes/:id/rounds/respond  the party API's round response: new material or "no response" (ticket 32)
 //   GET|POST /api/disputes/:id/roster[...]  roster selection (src/roster.ts): operator profile checks and platform
 //                                          conflict/assignment steps are localhost dev steps; parties view disclosures
 //                                          (a shown event per party), choose jointly, or strike and finish striking
@@ -144,10 +148,13 @@ import {
 import {
   allowedActionsFor,
   apiErrorBody,
+  apiSubmissionsList,
   BINDING_RULE_NAME,
   humanStepsFor,
   isBindingApiAction,
   mergeEvents,
+  parseRoundResponse,
+  proposalApiView,
   type Party as ApiParty,
   type TokenAuditEntry,
 } from "../src/partyapi.ts";
@@ -204,7 +211,9 @@ import {
   proposalSignalFor,
   scopedPayload,
   submitSubmission,
+  withdrawSubmission as withdrawSubmissionRecord,
   type Party as SubmissionParty,
+  type SubmissionView,
 } from "../src/submissions.ts";
 import {
   buildProposalContent,
@@ -1325,10 +1334,34 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   private async scopedView(request: Request): Promise<Response> {
     const viewer = request.headers.get(SUBMISSION_VIEWER);
-    if (viewer !== "Claimant" && viewer !== "Respondent") return json({ error: "no scoped viewer" }, 403);
+    if (viewer !== "Claimant" && viewer !== "Respondent" && viewer !== "Neutral") return json({ error: "no scoped viewer" }, 403);
+    if (viewer === "Neutral" && new URL(request.url).hostname !== "dispute") return json({ error: "no scoped viewer" }, 403);
     const state = await this.stateNow();
     const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
     return json(await scopedPayload(this.documentStore(), kvAdapter(this.ctx.storage.kv), viewer, proposalMerits));
+  }
+
+  private async withdrawSubmission(request: Request, submissionId: number): Promise<Response> {
+    const by = actingAs(request.headers.get(ACTING_AS));
+    if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "a submission is withdrawn by the party that sent it" }, 403);
+    const party = by as unknown as SubmissionParty;
+    const state = await this.stateNow();
+    if (state.phase === "Draft" || isClosed(state.phase)) {
+      return json({ error: "submissions are open for a filed dispute before it closes; nothing was withdrawn", state: this.partyStateView(state) }, 409);
+    }
+    const citedIds = new Set<number>(state.current.version > 0 ? state.current.evidence : []);
+    for (const entry of state.log) {
+      if (entry.tag === "ProposalEntry") for (const id of entry.evidence) citedIds.add(id);
+    }
+    const verdict = await withdrawSubmissionRecord(this.documentStore(), party, submissionId, { submissionsOpen: true, citedIds: [...citedIds] });
+    if (!verdict.ok) {
+      return json({ accepted: false, error: verdict.message }, verdict.reason === "not-found" ? 404 : 409);
+    }
+    const store = this.documentStore();
+    const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
+    const payload = await scopedPayload(store, kvAdapter(this.ctx.storage.kv), party, proposalMerits);
+    return json({ accepted: true, withdrawn: verdict.view, submissions: apiSubmissionsList(payload.submissions) });
   }
 
   override async alarm(): Promise<void> {
@@ -3111,6 +3144,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (submissions !== null) return this.submissions(request);
     const scoped = /^\/api\/disputes\/[^/]+\/submission-view$/.exec(new URL(request.url).pathname);
     if (scoped !== null) return this.scopedView(request);
+    const withdrawRoute = /^\/api\/disputes\/[^/]+\/submissions\/(\d+)$/.exec(new URL(request.url).pathname);
+    if (withdrawRoute !== null) {
+      return request.method === "DELETE" ? this.withdrawSubmission(request, Number(withdrawRoute[1] ?? "0")) : json({ error: "method not allowed" }, 405);
+    }
     const upload = /^\/api\/disputes\/[^/]+\/demo-upload$/.exec(new URL(request.url).pathname);
     if (upload !== null) return this.demoUpload(request);
     const demo = /^\/api\/disputes\/[^/]+\/demo-run(?:\/(start|step))?$/.exec(new URL(request.url).pathname);
@@ -3459,7 +3496,18 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
     const cursor = Number(cursorParam);
     if (!Number.isSafeInteger(cursor) || cursor < 0) return apiError("invalid_cursor", "The cursor must be a whole number of events already seen.", 400, undefined, rate);
     const merged = mergeEvents(state.log, audit, cursor);
-    return withRateHeaders(json({ events: merged.events, nextCursor: merged.nextCursor, cursor }), rate);
+    return withRateHeaders(
+      json({
+        events: merged.events,
+        nextCursor: merged.nextCursor,
+        cursor,
+        phase: state.phase,
+        round: state.round,
+        deadline: state.deadline >= 0 ? state.deadline : null,
+        joinBy: state.joinBy >= 0 ? state.joinBy : null,
+      }),
+      rate,
+    );
   }
 
   if (url.pathname === "/v1/disputes" && request.method === "POST") {
@@ -3589,6 +3637,58 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
   }
 
   const submissionsMatch = /^\/v1\/disputes\/([^/]+)\/submissions$/.exec(url.pathname);
+  if (submissionsMatch !== null && request.method === "GET") {
+    const id = submissionsMatch[1] ?? "";
+    const ctx = await partyContextOf(env, auth, id, rate);
+    if ("response" in ctx) return ctx.response;
+    const stub = stubFor(env, id);
+    if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
+    const answer = await stub.fetch(new Request(`http://dispute/api/disputes/${id}/submission-view`, { headers: { [SUBMISSION_VIEWER]: ctx.party } }));
+    if (!answer.ok) return apiError("submission_refused", "The submissions could not be read for this party. Nothing was revealed.", answer.status, "Story: Submit material in three tiers", rate);
+    const scoped = (await answer.json()) as {
+      submissions?: SubmissionView[];
+      submissionLog?: { tier?: string }[];
+      privilegeWarning?: string;
+    };
+    return withRateHeaders(
+      json({
+        submissions: apiSubmissionsList(scoped.submissions ?? []),
+        submissionLog: (scoped.submissionLog ?? []).filter((entry) => entry.tier !== "Tier3PrivateLimit"),
+        privilegeWarning: scoped.privilegeWarning,
+      }),
+      rate,
+    );
+  }
+  const withdrawMatch = /^\/v1\/disputes\/([^/]+)\/submissions\/(\d+)$/.exec(url.pathname);
+  if (withdrawMatch !== null && request.method === "DELETE") {
+    const id = withdrawMatch[1] ?? "";
+    const subId = Number(withdrawMatch[2] ?? "0");
+    const handler = async (): Promise<Response> => {
+      const ctx = await partyContextOf(env, auth, id, rate);
+      if ("response" in ctx) return ctx.response;
+      if (auth.access === "read-only") return apiError("read_only_token", "This token is read-only. Nothing was withdrawn.", 403, undefined, rate);
+      const stub = stubFor(env, id);
+      if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
+      const before = await stateOfDispute(stub);
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/submissions/${subId}`, {
+          method: "DELETE",
+          headers: { [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
+        }),
+      );
+      const body = (await answer.json()) as { error?: string; accepted?: boolean; withdrawn?: unknown; submissions?: unknown };
+      const after = await stateOfDispute(stub);
+      await appendTokenAudit(env, id, auth, ctx.party, "withdrawSubmission", answer.ok && body.accepted !== false, before.log.length, after.log.length);
+      if (!answer.ok || body.accepted === false) {
+        return apiError("withdrawal_refused", body.error ?? "The submission could not be withdrawn. Nothing was withdrawn.", answer.status === 200 ? 409 : answer.status, "Story: Submit material in three tiers", rate);
+      }
+      return withRateHeaders(json({ accepted: true, withdrawn: body.withdrawn, submissions: body.submissions }), rate);
+    };
+    if (idempotencyKeyOf(request.headers.get("idempotency-key")) !== undefined) {
+      return withIdempotency(env, request, auth, rate, "", handler);
+    }
+    return handler();
+  }
   if (submissionsMatch !== null && request.method === "POST") {
     const id = submissionsMatch[1] ?? "";
     const read = await readRaw();
@@ -3620,6 +3720,117 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       await appendTokenAudit(env, id, auth, ctx.party, "submit", answer.ok, before.log.length, before.log.length);
       if (!answer.ok) return apiError("submission_refused", body.error ?? "The submission was refused. Nothing was stored.", answer.status, "Story: Submit material in three tiers", rate);
       return json({ accepted: true, ...(body as Record<string, unknown>) }, 201);
+    });
+  }
+
+  const proposalMatch = /^\/v1\/disputes\/([^/]+)\/proposal$/.exec(url.pathname);
+  if (proposalMatch !== null && request.method === "GET") {
+    const id = proposalMatch[1] ?? "";
+    const ctx = await partyContextOf(env, auth, id, rate);
+    if ("response" in ctx) return ctx.response;
+    const stub = stubFor(env, id);
+    if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
+    const answer = await stub.fetch(new Request(`http://dispute/api/disputes/${id}/proposal`, { headers: { [ACTING_AS]: ctx.party } }));
+    const body = (await answer.json()) as { proposal: ProposalContent | null; hash: string | null; version: number };
+    const state = await stateOfDispute(stub);
+    const signSteps = await humanStepsWithLinks(
+      env,
+      id,
+      humanStepsFor(state, ctx.party).filter((step) => step.kind === "sign"),
+      Date.now(),
+    );
+    const signingLink = typeof signSteps[0]?.link === "string" ? signSteps[0].link : null;
+    const webLink = `/#${id}`;
+    if (body.proposal === null) {
+      return withRateHeaders(
+        json({
+          proposal: null,
+          version: body.version ?? 0,
+          hash: null,
+          quotedPassages: [],
+          limitsSignal: null,
+          reviewStatus: { label: null, reviewedByPerson: state.current.reviewedByPerson, status: state.current.reviewedByPerson ? "reviewed" : "not-reviewed-by-a-person" },
+          links: { web: webLink, signing: signingLink },
+          humanSteps: signSteps,
+        }),
+        rate,
+      );
+    }
+    const scopedAnswer = await stub.fetch(new Request(`http://dispute/api/disputes/${id}/submission-view`, { headers: { [SUBMISSION_VIEWER]: "Neutral" } }));
+    const allDocuments = scopedAnswer.ok ? (((await scopedAnswer.json()) as { submissions?: SubmissionView[] }).submissions ?? []) : [];
+    const view = proposalApiView({
+      proposal: body.proposal,
+      documents: allDocuments,
+      viewer: ctx.party,
+      reviewedByPerson: state.current.reviewedByPerson,
+      webLink,
+      signingLink,
+    });
+    return withRateHeaders(json({ proposal: view, hash: body.hash, humanSteps: signSteps }), rate);
+  }
+
+  const roundMatch = /^\/v1\/disputes\/([^/]+)\/rounds\/respond$/.exec(url.pathname);
+  if (roundMatch !== null && request.method === "POST") {
+    const id = roundMatch[1] ?? "";
+    const read = await readRaw();
+    if ("response" in read) return read.response;
+    return withIdempotency(env, request, auth, rate, read.raw, async () => {
+      const ctx = await partyContextOf(env, auth, id, rate);
+      if ("response" in ctx) return ctx.response;
+      if (auth.access === "read-only") return apiError("read_only_token", "This token is read-only. Nothing was stored and no round was opened.", 403, undefined, rate);
+      const parsed = parseRoundResponse(read.value);
+      if (!parsed.ok) return apiError("invalid_round_response", parsed.message, 400, "At most 3 rounds", rate);
+      const stub = stubFor(env, id);
+      if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
+      const before = await stateOfDispute(stub);
+      if (!canRespond(before, ctx.party)) {
+        await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
+        return apiError(
+          "precondition_refused",
+          "A round response is sent only while a proposal stands delivered, within the round limits and before the deadline: the rules do not allow responding now. Nothing was stored and no round was opened.",
+          409,
+          "At most 3 rounds",
+          rate,
+        );
+      }
+      let submissionView: unknown;
+      if (parsed.response.kind === "submission") {
+        const submission = parsed.response.submission;
+        if (isBindingApiAction("submit", submission)) {
+          const steps = await humanStepsWithLinks(env, id, [{ kind: "set-private-limit", needed: "Set or change this party's private limit (optional, tier 3).", party: ctx.party, deadline: before.deadline >= 0 ? before.deadline : null }], Date.now());
+          await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
+          return apiError("binding_act_requires_person", "Setting or changing a private limit comes from a verified person, never from an API token. Open the human-step link signed in as yourself and act in the web app; the link alone grants nothing.", 403, BINDING_RULE_NAME, rate, { humanSteps: steps });
+        }
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/submissions`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
+            body: JSON.stringify(submission),
+          }),
+        );
+        const subBody = (await answer.json()) as { error?: string; submission?: unknown };
+        if (!answer.ok) {
+          await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
+          return apiError("submission_refused", subBody.error ?? "The round-response submission was refused. Nothing was stored and no round was opened.", answer.status, "Story: Submit material in three tiers", rate);
+        }
+        submissionView = subBody.submission;
+      }
+      const answer = await stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
+          body: JSON.stringify({ type: "respond" }),
+        }),
+      );
+      const body = (await answer.json()) as { accepted?: boolean; error?: string; state?: Dispute };
+      const after = body.state ?? (await stateOfDispute(stub));
+      await appendTokenAudit(env, id, auth, ctx.party, "respond", answer.ok && body.accepted !== false, before.log.length, after.log.length);
+      if (!answer.ok || body.accepted === false) {
+        return apiError("precondition_refused", body.error ?? "The rules do not allow responding now. Nothing was opened.", answer.status === 200 ? 409 : answer.status, "At most 3 rounds", rate);
+      }
+      if (ctx.record !== undefined) await syncRegistryState(env, id, after);
+      const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
+      return json({ accepted: true, action: "respond", responseKind: parsed.response.kind, ...(submissionView === undefined ? {} : { submission: submissionView }), ...status });
     });
   }
 

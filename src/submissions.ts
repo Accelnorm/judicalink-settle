@@ -285,6 +285,35 @@ export async function submitSubmission(
   return { ok: true, view: documentViewOf(stored), entry };
 }
 
+export type WithdrawVerdict =
+  | { readonly ok: true; readonly view: SubmissionView }
+  | { readonly ok: false; readonly reason: "not-open" | "not-found" | "already-cited"; readonly message: string };
+
+/** Withdraws one of the acting party's own tier 1 or tier 2 documents while submissions are open and no proposal cites it: another party's document is answered as not found, so its existence and tier are never confirmed. */
+export async function withdrawSubmission(
+  store: EncryptedDocumentStore,
+  actor: Party,
+  id: number,
+  opts: { readonly submissionsOpen: boolean; readonly citedIds: readonly number[] },
+): Promise<WithdrawVerdict> {
+  if (!opts.submissionsOpen) {
+    return { ok: false, reason: "not-open", message: "Submissions are open for a filed dispute before it closes; withdrawal is no longer allowed. Nothing was withdrawn." };
+  }
+  const documents = await store.listDocuments();
+  const found = documents.find((doc) => doc.id === id);
+  if (found === undefined || found.owner !== actor) {
+    return { ok: false, reason: "not-found", message: "There is no such submission of yours in this dispute. Nothing was withdrawn." };
+  }
+  if (opts.citedIds.includes(id)) {
+    return { ok: false, reason: "already-cited", message: "This document is cited by a proposal version, so it stays on the record while that version stands. Nothing was withdrawn." };
+  }
+  const removed = await store.removeDocument(id);
+  if (removed === undefined) {
+    return { ok: false, reason: "not-found", message: "There is no such submission of yours in this dispute. Nothing was withdrawn." };
+  }
+  return { ok: true, view: documentViewOf(removed) };
+}
+
 /** One advocate's request built by the generated builder from tier 1 and, for deal terms only, this side's own tier 2: no tier 3 parameter exists on this path. */
 export function advocateRequest(documents: readonly DocumentView[], side: Actor, purpose: Purpose): { input: AdvocateInput; evidence: DemoEvidence[]; prompt: string } {
   const input = advocateInput(docsOf(documents), side, purpose);
