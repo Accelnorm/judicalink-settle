@@ -706,6 +706,7 @@ describe("the sealed record of a rejected proposal", () => {
       { label: "ECDSA P-384 ecdsa-with-SHA384", authority: await recordedAuthority("DigiCert", await ecPair("P-384"), { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.10045.4.3.3" }) },
       { label: "ECDSA P-384 ecPublicKey + SHA-384", authority: await recordedAuthority("DigiCert", await ecPair("P-384"), { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.10045.2.1" }) },
       { label: "ECDSA P-521 ecdsa-with-SHA512", authority: await recordedAuthority("DigiCert", await ecPair("P-521"), { digestHash: "SHA-512", signatureAlgorithmOid: "1.2.840.10045.4.3.4" }) },
+      { label: "sha256WithRSAEncryption signature with SHA-384 digestAlgorithm", authority: await recordedAuthority("Sectigo", await rsaPair("SHA-256"), { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.113549.1.1.11" }) },
     ];
     for (const { label, authority } of shapes) {
       const token = await authority.requestTimestamp(hashHex);
@@ -821,6 +822,36 @@ describe("the sealed record of a rejected proposal", () => {
     const tampered = Buffer.from(FIXTURE_DIGICERT_B64, "base64");
     tampered[tampered.length - 12] = (tampered[tampered.length - 12] ?? 0) ^ 0xff;
     expect(await verifyTimestampToken({ ...digicert, tokenBase64: tampered.toString("base64") }, FIXTURE_HASH_HEX)).toBe(false);
+  });
+
+  // spec/records.md, "The seal is timestamped by two independent authorities"
+  it("verifies an ECDSA token whose chain carries a smaller-curve authority-named certificate first", async () => {
+    const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    const hashBytes = Uint8Array.from(Buffer.from(hashHex, "hex"));
+    const signer = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, false, ["sign", "verify"])) as CryptoKeyPair;
+    const chain = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"])) as CryptoKeyPair;
+    const spki = new Uint8Array(await crypto.subtle.exportKey("spki", signer.publicKey));
+    const chainSpki = new Uint8Array(await crypto.subtle.exportKey("spki", chain.publicKey));
+    const authority = new HttpTimestampAuthority("DigiCert", "https://tsa.example.test/DigiCert", async (_url, init) => {
+      const nonceHex = timestampRequestNonceHex(init.body) ?? "";
+      const minted = await mintSignedTimestampToken({
+        hashBytes,
+        genTimeMs: GEN_TIME_MS,
+        authorityName: "DigiCert",
+        privateKey: signer.privateKey,
+        publicSpki: spki,
+        nonceBytes: Uint8Array.from(Buffer.from(nonceHex, "hex")),
+        digestHash: "SHA-384",
+        signatureAlgorithmOid: "1.2.840.10045.4.3.3",
+        realFormatExtras: true,
+        chainPublicSpki: chainSpki,
+        chainAuthorityName: "DigiCert TimeStamping CA",
+      });
+      return { ok: true, status: 200, arrayBuffer: async () => minted.slice().buffer as ArrayBuffer };
+    });
+    const token = await authority.requestTimestamp(hashHex);
+    expect(token).toBeDefined();
+    if (token !== undefined) expect(await verifyTimestampToken(token, hashHex)).toBe(true);
   });
 
   // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"

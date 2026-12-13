@@ -403,9 +403,10 @@ function derEcdsaSignature(rawSignature: Uint8Array): Uint8Array<ArrayBuffer> | 
  * digest of the exact eContent bytes under the SignerInfo's digestAlgorithm, and the signature over
  * them must verify under a certificate carried in the token whose validity window covers the
  * generation time. RSA signers may name `rsaEncryption` (hash from the digestAlgorithm) or a
- * `sha*WithRSAEncryption` algorithm (hash implied by the OID, which must agree with the
- * digestAlgorithm); ECDSA signers may name `ecdsa-with-SHA*` or the `ecPublicKey` OID with the
- * digestAlgorithm carrying the hash, the curve read from the certificate's key. The echoed nonce
+ * `sha*WithRSAEncryption` algorithm (signature hash implied by the OID); ECDSA signers may name
+ * `ecdsa-with-SHA*` or the `ecPublicKey` OID with the digestAlgorithm carrying the hash, the curve
+ * read from the certificate's key. The messageDigest is always computed with the digestAlgorithm,
+ * which RFC 5652 does not require to match the signature algorithm's implied hash. The echoed nonce
  * must be the nonce sent, and the certificate's subject must name the authority. (Chaining that
  * certificate to a pinned authority root is the owner's live trust-anchor setup; the signature
  * itself is always checked.)
@@ -434,22 +435,22 @@ async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampTo
   const digestAlgNode = signedAttrsIndex >= 1 ? signerInfo.children[signedAttrsIndex - 1] : undefined;
   const digestOid = digestAlgNode?.tag === 0x30 ? oidText(digestAlgNode.children[0]?.content ?? new Uint8Array(0)) : undefined;
   const digestName = digestOid !== undefined ? digestNameByOid[digestOid] : undefined;
-  let scheme: { readonly kind: "rsa"; readonly hash: DigestHashName } | { readonly kind: "ecdsa"; readonly hash: DigestHashName } | undefined;
+  let scheme: { readonly kind: "rsa"; readonly hash: DigestHashName; readonly digestHash: DigestHashName } | { readonly kind: "ecdsa"; readonly hash: DigestHashName; readonly digestHash: DigestHashName } | undefined;
   if (algOid !== undefined && algOid === OID_RSA_ENCRYPTION) {
-    scheme = digestName !== undefined ? { kind: "rsa", hash: digestName } : undefined;
+    scheme = digestName !== undefined ? { kind: "rsa", hash: digestName, digestHash: digestName } : undefined;
   } else if (algOid !== undefined && rsaSignatureHashByOid[algOid] !== undefined) {
     const hash = rsaSignatureHashByOid[algOid] as DigestHashName;
-    scheme = digestName === hash ? { kind: "rsa", hash } : undefined;
+    scheme = digestName !== undefined ? { kind: "rsa", hash, digestHash: digestName } : undefined;
   } else if (algOid !== undefined && ecdsaSignatureHashByOid[algOid] !== undefined) {
     const hash = ecdsaSignatureHashByOid[algOid] as DigestHashName;
-    scheme = digestName === hash ? { kind: "ecdsa", hash } : undefined;
+    scheme = digestName !== undefined ? { kind: "ecdsa", hash, digestHash: digestName } : undefined;
   } else if (algOid !== undefined && algOid === OID_EC_PUBLIC_KEY) {
-    scheme = digestName !== undefined ? { kind: "ecdsa", hash: digestName } : undefined;
+    scheme = digestName !== undefined ? { kind: "ecdsa", hash: digestName, digestHash: digestName } : undefined;
   }
   if (scheme === undefined) return false;
   let digestMatches = false;
   let contentTypeMatches = false;
-  const eContentDigest = new Uint8Array(await crypto.subtle.digest(scheme.hash, tstOctet.content.slice().buffer as ArrayBuffer));
+  const eContentDigest = new Uint8Array(await crypto.subtle.digest(scheme.digestHash, tstOctet.content.slice().buffer as ArrayBuffer));
   for (const attr of signedAttrs.children) {
     if (attr.tag !== 0x30) continue;
     const attrOid = oidText(attr.children[0]?.content ?? new Uint8Array(0));
@@ -482,7 +483,7 @@ async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampTo
     const curve = spkiNamedCurve(identified.spki);
     if (curve === undefined) continue;
     const rawSignature = ecdsaRawSignature(signatureNode.content, curve.componentSize);
-    if (rawSignature === undefined) return false;
+    if (rawSignature === undefined) continue;
     let key: CryptoKey;
     try {
       key = await crypto.subtle.importKey("spki", identified.spki.slice().buffer as ArrayBuffer, { name: "ECDSA", namedCurve: curve.namedCurve }, false, ["verify"]);
@@ -533,6 +534,8 @@ export async function mintSignedTimestampToken(input: {
   readonly digestHash?: DigestHashName;
   readonly signatureAlgorithmOid?: string;
   readonly realFormatExtras?: boolean;
+  readonly chainPublicSpki?: Uint8Array;
+  readonly chainAuthorityName?: string;
 }): Promise<Uint8Array<ArrayBuffer>> {
   const tstParts: Uint8Array[] = [
     derInteger(1),
@@ -580,7 +583,10 @@ export async function mintSignedTimestampToken(input: {
     derOctet(signatureDer),
   );
   const contentInfo = derSeq(derOid(OID_TST_INFO), tlv(0xa0, derOctet(tstInfo)));
-  const certs = input.realFormatExtras === true ? concatBytes(cert, buildSignerCertificateDer(input.publicSpki, "Example Root CA", input.genTimeMs)) : cert;
+  const certs =
+    input.realFormatExtras === true
+      ? concatBytes(buildSignerCertificateDer(input.chainPublicSpki ?? input.publicSpki, input.chainAuthorityName ?? "Example Root CA", input.genTimeMs), cert)
+      : cert;
   const signedData = derSeq(derInteger(1), derSet(algorithmIdentifier(digestOid)), contentInfo, tlv(0xa0, certs), derSet(signerInfo));
   return derSeq(derSeq(derInteger(0)), derSeq(derOid(OID_SIGNED_DATA), tlv(0xa0, signedData)));
 }
