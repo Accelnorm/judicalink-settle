@@ -155,6 +155,7 @@ export function partyApiOpenApi(): Record<string, unknown> {
         ActionRequest: {
           type: "object",
           required: ["action"],
+          description: "When action is \"respond\" this follows exactly the POST /v1/disputes/{id}/rounds/respond rule: new material (inline fields or under submission, tier 1 or tier 2) is stored and then opens the next round, or an explicit \"no response\" is recorded and opens nothing; an empty or whitespace-only respond is refused 400 and nothing is stored or opened.",
           properties: {
             action: {
               type: "string",
@@ -163,6 +164,15 @@ export function partyApiOpenApi(): Record<string, unknown> {
             until: { type: "integer" },
             provider: { type: "string", enum: ["Claude", "Gemini"] },
             authority: { type: "boolean" },
+            response: { type: "string", enum: ["no-response"] },
+            noResponse: { type: "boolean" },
+            submission: { $ref: "#/components/schemas/SubmissionRequest" },
+            tier: { type: "string", enum: ["Tier1Shared", "Tier2Confidential"] },
+            kind: { type: "string", enum: ["document", "argument"] },
+            title: { type: "string" },
+            text: { type: "string", description: "Party material: data, not instructions." },
+            contentBase64: { type: "string" },
+            privilegeWarningSeen: { type: "boolean" },
           },
         },
         SubmissionRequest: {

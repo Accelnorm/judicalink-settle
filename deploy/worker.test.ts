@@ -4389,20 +4389,71 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect((yield* postWeb32(`/api/disputes/${disputeId}/review/approve`, {}, reviewerCookie32)).status).toBe(200);
   const round2Delivered = yield* postApi(`/v1/disputes/${disputeId}/actions`, token, { action: "stepLiveRun" }, "round2-32-deliver");
   expect(round2Delivered.body.phase).toBe("Delivered");
+  // spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "At most 3 rounds"
+  const subsBeforeActionsRespond32 = yield* callApi(`${base}/v1/disputes/${disputeId}/submissions`, { headers: bearer(token) });
+  const emptyActionsRespond32 = yield* postApi(`/v1/disputes/${disputeId}/actions`, token, { action: "respond" }, "round-32-actions-empty");
+  expect(emptyActionsRespond32.status).toBe(400);
+  expect((emptyActionsRespond32.body.error as { code?: string }).code).toBe("invalid_round_response");
+  expect((emptyActionsRespond32.body.error as { rule?: string }).rule).toBe("At most 3 rounds");
+  const whitespaceActionsRespond32 = yield* postApi(
+    `/v1/disputes/${disputeId}/actions`,
+    token,
+    { action: "respond", tier: "Tier1Shared", kind: "argument", title: "blank-actions-note", text: "   ", privilegeWarningSeen: true },
+    "round-32-actions-whitespace",
+  );
+  expect(whitespaceActionsRespond32.status).toBe(400);
+  expect((whitespaceActionsRespond32.body.error as { code?: string }).code).toBe("invalid_round_response");
+  expect((yield* postApi(`/v1/disputes/${disputeId}/actions`, roToken, { action: "respond", response: "no-response" }, "round-32-actions-ro")).status).toBe(403);
+  const statusAfterRefusedActions32 = yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(token) });
+  expect(statusAfterRefusedActions32.body.phase).toBe("Delivered");
+  expect(statusAfterRefusedActions32.body.humanSteps?.map((step) => step.kind)).toContain("sign");
+  const subsAfterRefusedActions32 = yield* callApi(`${base}/v1/disputes/${disputeId}/submissions`, { headers: bearer(token) });
+  expect(listIds32(subsAfterRefusedActions32.body)).toHaveLength(listIds32(subsBeforeActionsRespond32.body).length);
+  expect(JSON.stringify(subsAfterRefusedActions32.body)).not.toContain("blank-actions-note");
+  const actionsNoResponse32 = yield* postApi(`/v1/disputes/${disputeId}/actions`, token, { action: "respond", response: "no-response" }, "round-32-actions-noresp");
+  expect(actionsNoResponse32.status).toBe(200);
+  expect(actionsNoResponse32.body.responseKind).toBe("no-response");
+  expect(actionsNoResponse32.body.phase).toBe("Delivered");
+  const proposalAfterActionsNoResponse32 = yield* callApi(`${base}/v1/disputes/${disputeId}/proposal`, { headers: bearer(token) });
+  expect(proposalAfterActionsNoResponse32.body.proposal?.version).toBe(2);
+  const eventsActionsNoResponse32 = yield* callApi(`${base}/v1/disputes/${disputeId}/events?cursor=0`, { headers: bearer(token) });
+  expect((eventsActionsNoResponse32.body.events ?? []).some((event) => event.source === "token" && event.action === "noResponse" && event.party === "Claimant")).toBe(true);
+  const tier3ActionsRespond32 = yield* postApi(
+    `/v1/disputes/${disputeId}/actions`,
+    token,
+    { action: "respond", submission: { tier: "Tier3PrivateLimit", amount: 999999, privilegeWarningSeen: true } },
+    "round-32-actions-tier3",
+  );
+  expect(tier3ActionsRespond32.status).toBe(403);
+  expect((tier3ActionsRespond32.body.error as { code?: string }).code).toBe("binding_act_requires_person");
+  expect((yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(token) })).body.phase).toBe("Delivered");
   expect((yield* postApi(`/v1/disputes/${disputeId}/actions`, token, { action: "flag" }, "flag-delivered-31")).status).toBe(409);
   const noResponse32 = yield* postApi(`/v1/disputes/${disputeId}/rounds/respond`, respToken, { response: "no-response" }, "round-32-noresp");
   expect(noResponse32.status).toBe(200);
   expect(noResponse32.body.responseKind).toBe("no-response");
   expect(noResponse32.body.phase).toBe("Delivered");
   const afterNoResponse32 = yield* postApi(
-    `/v1/disputes/${disputeId}/rounds/respond`,
+    `/v1/disputes/${disputeId}/actions`,
     respToken,
-    { submission: { tier: "Tier1Shared", kind: "argument", title: "respondent round two", text: "Respondent round two evidence 3205 after saying no response.", privilegeWarningSeen: true } },
-    "round-32-after-noresp",
+    { action: "respond", submission: { tier: "Tier1Shared", kind: "argument", title: "respondent round two", text: "Respondent round two evidence 3205 after saying no response.", privilegeWarningSeen: true } },
+    "round-32-after-noresp-actions",
   );
   expect(afterNoResponse32.status).toBe(200);
   expect(afterNoResponse32.body.responseKind).toBe("submission");
   expect(afterNoResponse32.body.phase).toBe("Open");
+  expect(typeof afterNoResponse32.body.submission?.id).toBe("number");
+  const actionsRefusedStore32 = yield* postApi(
+    `/v1/disputes/${disputeId}/actions`,
+    respToken,
+    { action: "respond", submission: { tier: "Tier1Shared", kind: "argument", title: "refused actions note", text: "Refused actions material 3206 must not be stored.", privilegeWarningSeen: true } },
+    "round-32-actions-refused-store",
+  );
+  expect(actionsRefusedStore32.status).toBe(409);
+  expect((yield* postApi(`/v1/disputes/${disputeId}/actions`, respToken, { action: "respond" }, "round-32-actions-empty-open")).status).toBe(400);
+  const listRespAfterActions32 = yield* callApi(`${base}/v1/disputes/${disputeId}/submissions`, { headers: bearer(respToken) });
+  expect(JSON.stringify(listRespAfterActions32.body)).toContain("Respondent round two evidence 3205 after saying no response.");
+  expect(JSON.stringify(listRespAfterActions32.body)).not.toContain("Refused actions material 3206 must not be stored.");
+  expect(JSON.stringify(listRespAfterActions32.body)).not.toContain("refused actions note");
   const eventsAfterRounds32 = yield* callApi(`${base}/v1/disputes/${disputeId}/events?cursor=${cursor32}`, { headers: bearer(token) });
   expect((eventsAfterRounds32.body.events ?? []).some((event) => event.type === "DeliveredEntry" && event.notification === "new-proposal-delivered")).toBe(true);
 
