@@ -27,6 +27,7 @@ lemma bindAnchorSigner_ensures(r: Records, by_: submissions_Actor, party: submis
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysDemoUploadGoneAfterSevenDays(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysRecordsKeptSevenYears(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysRecordsGoAfterSevenYears(bindAnchorSigner(r, by_, party, chain, signer)))
+  ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysAuditLogKeptAfterRecordsGo(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSealOnlyWithCostPenalty(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSealHashLogged(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSealTimestampedTwice(bindAnchorSigner(r, by_, party, chain, signer)))
@@ -35,6 +36,7 @@ lemma bindAnchorSigner_ensures(r: Records, by_: submissions_Actor, party: submis
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSignerBoundToAtMostOneParty(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysAnchorPartyHasBoundSigner(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysJointReleaseHadBothAsks(bindAnchorSigner(r, by_, party, chain, signer)))
+  ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> stepEndingTheDemoClockEndsNoStart(r, bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> stepEveryDeletionIsLogged(r, bindAnchorSigner(r, by_, party, chain, signer), []))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> stepOnlyTheseReleaseTheSeal(r, bindAnchorSigner(r, by_, party, chain, signer)))
 {
@@ -53,6 +55,45 @@ lemma bindAnchorSigner_ensures(r: Records, by_: submissions_Actor, party: submis
       ensures x in kept
     {
       keptBindingsMembership(r.anchorSigners, [], party, chain, x);
+    }
+  }
+}
+
+// spec/records.md, "Records are kept for 7 years"
+lemma clock_ensures(r: Records, by_: submissions_Actor, day: int)
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysNothingHappensBeforeTheStart(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysADemoIsNeverClosedOrKept(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAClosedRecordHasStarted(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysDocumentsGoWhenDue(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysDocumentsStayUntilDue(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysDemoUploadGoneAfterSevenDays(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysRecordsKeptSevenYears(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysRecordsGoAfterSevenYears(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAuditLogKeptAfterRecordsGo(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSealOnlyWithCostPenalty(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSealHashLogged(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSealTimestampedTwice(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAnchorsCarryTheSealHash(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysOneSignerPerPartyAndChain(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSignerBoundToAtMostOneParty(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAnchorPartyHasBoundSigner(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysJointReleaseHadBothAsks(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> stepEndingTheDemoClockEndsNoStart(r, clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> stepEveryDeletionIsLogged(r, clock(r, by_, day).state, clock(r, by_, day).out))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> stepOnlyTheseReleaseTheSeal(r, clock(r, by_, day).state))
+{
+  if inv(r) && canClock(r, by_, day) {
+    var after := clock(r, by_, day);
+    var dropRecords := r.recordsHeld && r.closed && day >= r.since + RECORD_DAYS;
+    if (after.state.closed && !after.state.recordsHeld) {
+      if (dropRecords) {
+        assert Deleted(Archive, day) in after.state.log;
+        assert isArchiveDeletedEntry(Deleted(Archive, day));
+      } else {
+        assert after.state.recordsHeld == r.recordsHeld;
+        assert after.state.closed == r.closed;
+        assert alwaysAuditLogKeptAfterRecordsGo(r);
+      }
     }
   }
 }

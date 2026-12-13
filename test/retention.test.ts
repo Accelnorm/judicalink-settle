@@ -5,15 +5,21 @@
 // (the sealed final proposal under the kept key, the stored final proposal, the signature envelopes) after
 // 7 years — while the deletion log holds only what was deleted and the day. Storage keys beyond the document
 // store's own are named exactly as the worker names them (liveRun the AI working file, liveProposal and
-// deliveredProposal the final proposal, esignEnvelope: the signature records). All material is invented.
+// deliveredProposal the final proposal, esignEnvelope: the signature records), and the 7-year records are
+// written through the store's encrypted record path exactly as the worker writes them, so their raw storage
+// holds no plaintext. All material is invented.
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  alwaysAuditLogKeptAfterRecordsGo,
   alwaysDocumentsGoWhenDue,
   alwaysDocumentsStayUntilDue,
   alwaysRecordsGoAfterSevenYears,
   alwaysRecordsKeptSevenYears,
+  stepEndingTheDemoClockEndsNoStart,
 } from "../gen/records.ts";
-import { DAY_MS, EncryptedDocumentStore, memoryAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
+import { DAY_MS, EncryptedDocumentStore, encryptedDisputeStateStore, memoryAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
+import { LocalFakeESignProvider, awardSignatureFor, signAwardEnvelope } from "../src/signatures.ts";
 
 const CANARY = "retention canary 4821: the delivered price schedule";
 
@@ -54,9 +60,9 @@ async function closedStore(): Promise<{ adapter: StorageAdapter; store: Encrypte
   await store.setPrivateLimit("Claimant", { given: true, amount: 12345 });
   await store.putSealedRecord({ proposalBytes: CANARY, saltHex: "ab".repeat(16), hashHex: "cd".repeat(32) });
   await adapter.put("liveRun", JSON.stringify({ stage: "done", note: CANARY }));
-  await adapter.put("liveProposal", JSON.stringify({ bytes: CANARY, version: 1 }));
-  await adapter.put("deliveredProposal", JSON.stringify({ bytes: CANARY, version: 1 }));
-  await adapter.put("esignEnvelope:xyz", JSON.stringify({ documentHash: "cd".repeat(32) }));
+  await store.putEncryptedText("liveProposal", JSON.stringify({ bytes: CANARY, version: 1 }));
+  await store.putEncryptedText("deliveredProposal", JSON.stringify({ bytes: CANARY, version: 1 }));
+  await store.encryptedAdapter().put("esignEnvelope:xyz", JSON.stringify({ documentHash: "cd".repeat(32) }));
   await store.recordClose(10, true, false);
   return { adapter, store };
 }
@@ -164,5 +170,269 @@ describe("retention after close", () => {
     const { store: closed } = await closedStore();
     expect([...(await closed.askToKeepDocuments("Platform")).keepAsks]).toEqual([]);
     expect([...(await closed.askToKeepDocuments("Operator")).keepAsks]).toEqual([]);
+  });
+
+  // spec/records.md, "Records are kept for 7 years"
+  it("keeps every 7-year record encrypted under the dispute key, reads it back, migrates legacy plaintext on read, and deletes it all with the key at 7 years", async () => {
+    const { adapter, store } = await closedStore();
+    const encrypted = store.encryptedAdapter();
+    const company = "Canary Company 4821 Ltd";
+    await store.putEncryptedText("reviewRecord", JSON.stringify({ version: 1, originalBytes: CANARY, reviewerEmail: "reviewer-canary@example.test" }));
+    await store.putEncryptedText("awardDisclosure", JSON.stringify({ version: 1, items: [CANARY], arbitratorEmail: "arbitrator-canary@example.test" }));
+    await store.putEncryptedText("companyChecks", JSON.stringify([{ party: "Claimant", companyName: company, status: "passed" }]));
+    await store.putEncryptedText("companyName:Claimant", company);
+    await store.putEncryptedText("fakeChainAnchors", JSON.stringify({ ethereum: { tx1: { finalized: true, signer: "0xcanarysigner" } } }));
+    const provider = new LocalFakeESignProvider(encrypted);
+    const signed = await provider.signEnvelope({ disputeId: "dispute-canary", party: "Claimant", version: 1, documentHash: "cd".repeat(32), nowMs: 123 });
+    const awardSigned = await signAwardEnvelope(encrypted, {
+      disputeId: "dispute-canary",
+      neutralId: 3,
+      arbitratorEmail: "award-signer-canary@example.test",
+      version: 1,
+      documentHash: "cd".repeat(32),
+      nowMs: 456,
+    });
+
+    const rawAll = async () => {
+      const named = ["liveProposal", "deliveredProposal", "proposalQuotedDocIds", "reviewRecord", "awardDisclosure", "companyChecks", "fakeChainAnchors"];
+      const prefixed = ["esignEnvelope:", "awardSignature:", "companyName:", "anchorSigner:", "releaseNotice:"];
+      const keys = [...named, ...(await Promise.all(prefixed.map((prefix) => adapter.keysWithPrefix(prefix)))).flat()];
+      return (await Promise.all(keys.map(async (key) => (await adapter.get(key)) ?? ""))).join("\n");
+    };
+    const raw = await rawAll();
+    expect(raw).not.toContain(CANARY);
+    expect(raw).not.toContain(company);
+    expect(raw).not.toContain("reviewer-canary@example.test");
+    expect(raw).not.toContain("arbitrator-canary@example.test");
+    expect(raw).not.toContain("award-signer-canary@example.test");
+    expect(raw).not.toContain("I have authority to bind");
+    expect(raw).not.toContain("0xcanarysigner");
+
+    expect(JSON.parse((await store.encryptedText("liveProposal")) ?? "{}")).toMatchObject({ bytes: CANARY, version: 1 });
+    expect(JSON.parse((await store.encryptedText("deliveredProposal")) ?? "{}")).toMatchObject({ bytes: CANARY, version: 1 });
+    expect(JSON.parse((await store.encryptedText("reviewRecord")) ?? "{}")).toMatchObject({ originalBytes: CANARY });
+    expect(JSON.parse((await store.encryptedText("awardDisclosure")) ?? "{}")).toMatchObject({ items: [CANARY] });
+    expect(JSON.parse((await store.encryptedText("companyChecks")) ?? "[]")).toEqual([{ party: "Claimant", companyName: company, status: "passed" }]);
+    expect(await store.encryptedText("companyName:Claimant")).toBe(company);
+    expect(await provider.recordFor({ disputeId: "dispute-canary", party: "Claimant", version: 1, documentHash: "cd".repeat(32) })).toMatchObject({
+      id: signed.id,
+      status: "completed",
+    });
+    expect(
+      await awardSignatureFor(encrypted, { disputeId: "dispute-canary", version: 1, documentHash: "cd".repeat(32) }),
+    ).toMatchObject({ id: awardSigned.id, arbitratorEmail: "award-signer-canary@example.test" });
+
+    const allRecords = {
+      recordKeys: [...EXTRA.recordKeys, "reviewRecord", "awardDisclosure", "companyChecks", "proposalQuotedDocIds", "fakeChainAnchors"],
+      recordPrefixes: [...EXTRA.recordPrefixes, "awardSignature:", "companyName:", "anchorSigner:", "releaseNotice:"],
+      documentKeys: EXTRA.documentKeys,
+    } as const;
+    const atNinety = await store.sweep(0, 100, allRecords);
+    expect(atNinety.documentsDeleted).toBe(true);
+    expect(await store.encryptedText("liveProposal")).toContain(CANARY);
+    expect(await adapter.get("encryptionKey")).toBeDefined();
+
+    const atSevenYears = await store.sweep(0, 2565, allRecords);
+    expect(atSevenYears.recordsDeleted).toBe(true);
+    for (const key of ["liveProposal", "deliveredProposal", "reviewRecord", "awardDisclosure", "companyChecks", "fakeChainAnchors", "companyName:Claimant", "encryptionKey", "sealedRecord"]) {
+      expect(await adapter.get(key)).toBeUndefined();
+    }
+    expect(await adapter.keysWithPrefix("esignEnvelope:")).toEqual([]);
+    expect(await adapter.keysWithPrefix("awardSignature:")).toEqual([]);
+    expect(await store.encryptedText("liveProposal")).toBeUndefined();
+    expect(await store.sealedRecord()).toBeUndefined();
+    expect((await store.retentionView()).recordsHeld).toBe(false);
+    expect((await store.recordsState()).log).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
+  });
+
+  // spec/records.md, "Records are kept for 7 years"
+  it("migrates a legacy plaintext 7-year record to encrypted storage on read", async () => {
+    const adapter = memoryAdapter();
+    const store = new EncryptedDocumentStore(adapter);
+    await store.addContractDocuments(
+      [{ title: "contract.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes(CANARY), extractedText: CANARY, extraction: "extracted" }],
+      60000,
+    );
+    await adapter.put("liveProposal", JSON.stringify({ bytes: CANARY, version: 1 }));
+    await adapter.put("companyName:Respondent", "Legacy Canary Company 4821");
+    expect((await adapter.get("liveProposal")) ?? "").toContain(CANARY);
+    expect(JSON.parse((await store.encryptedText("liveProposal")) ?? "{}")).toMatchObject({ bytes: CANARY, version: 1 });
+    expect(await store.encryptedText("companyName:Respondent")).toBe("Legacy Canary Company 4821");
+    const rawLive = (await adapter.get("liveProposal")) ?? "";
+    const rawCompany = (await adapter.get("companyName:Respondent")) ?? "";
+    expect(rawLive).not.toContain(CANARY);
+    expect(rawCompany).not.toContain("Legacy Canary Company 4821");
+    expect(JSON.parse((await store.encryptedText("liveProposal")) ?? "{}")).toMatchObject({ bytes: CANARY, version: 1 });
+  });
+
+  // spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A dispute's material is held from the start, and retention counts from close"
+  it("still deletes a genuine demo-only upload within 7 days", async () => {
+    const demoOnlyAdapter = memoryAdapter();
+    const demoOnly = new EncryptedDocumentStore(demoOnlyAdapter);
+    await demoOnly.addDocuments(
+      [{ title: "demo.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes("demo canary"), extractedText: "demo canary", extraction: "extracted" }],
+      1000,
+      20800 * DAY_MS,
+    );
+    expect((await demoOnly.retentionView()).documentsDueDay).toBe(20807);
+    const beforeDue = await demoOnly.sweep(20806 * DAY_MS, 20806, EXTRA);
+    expect(beforeDue.documentsDeleted).toBe(false);
+    expect((await demoOnly.listDocuments()).map((doc) => doc.title)).toEqual(["demo.txt"]);
+    const demoSwept = await demoOnly.sweep(20807 * DAY_MS, 20807, EXTRA);
+    expect(demoSwept.documentsDeleted).toBe(true);
+    expect(demoSwept.log).toEqual([{ tag: "Deleted", what: "Documents", day: 20807 }]);
+    expect(await demoOnly.listDocuments()).toEqual([]);
+    expect(await demoOnlyAdapter.get("encryptionKey")).toBeUndefined();
+  });
+
+  // spec/records.md, "Real material ends a demo upload"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"
+  it("ends a pre-filing demo upload when real material arrives, then deletes the real documents 90 days after close and the records after 7 years", async () => {
+    const adapter = memoryAdapter();
+    const store = new EncryptedDocumentStore(adapter);
+    await store.addDocuments(
+      [{ title: "demo.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes("demo canary"), extractedText: "demo canary", extraction: "extracted" }],
+      1000,
+      20800 * DAY_MS,
+    );
+    expect(await adapter.get("document:1")).toBeDefined();
+    expect((await store.retentionView()).documentsDueDay).toBe(20807);
+    const demoStanding = await store.recordsState();
+    expect(demoStanding.today).toBe(20800);
+
+    await store.addContractDocuments(
+      [{ title: "contract.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes(CANARY), extractedText: CANARY, extraction: "extracted" }],
+      60000,
+    );
+    const afterRealArrival = await store.recordsState();
+    expect(stepEndingTheDemoClockEndsNoStart(demoStanding, afterRealArrival)).toBe(true);
+    expect(afterRealArrival.demo).toBe(false);
+    expect(afterRealArrival.started).toBe(false);
+    expect(afterRealArrival.today).toBe(0);
+    expect((await store.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
+    expect(await adapter.get("document:1")).toBeUndefined();
+    expect((await store.retentionView()).deletionLog).toEqual([{ tag: "Deleted", what: "Documents", day: 20800 }]);
+
+    await store.addSubmissionDocuments([
+      { title: "claim.txt", owner: "Claimant", tier: "Confidential", language: "en", bytes: textBytes(CANARY), extractedText: CANARY, extraction: "extracted" },
+    ]);
+    await store.setPrivateLimit("Claimant", { given: true, amount: 12345 });
+    await store.putSealedRecord({ proposalBytes: CANARY, saltHex: "ab".repeat(16), hashHex: "cd".repeat(32) });
+    await adapter.put("liveRun", JSON.stringify({ stage: "done", note: CANARY }));
+    await store.putEncryptedText("liveProposal", JSON.stringify({ bytes: CANARY, version: 1 }));
+    await store.putEncryptedText("deliveredProposal", JSON.stringify({ bytes: CANARY, version: 1 }));
+    await store.encryptedAdapter().put("esignEnvelope:xyz", JSON.stringify({ documentHash: "cd".repeat(32) }));
+
+    const atDemoDeadline = await store.sweep(7 * DAY_MS, 7, EXTRA);
+    expect(atDemoDeadline.documentsDeleted).toBe(false);
+    expect(atDemoDeadline.recordsDeleted).toBe(false);
+    expect((await store.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt", "claim.txt"]);
+    expect(await store.privateLimitOf("Claimant")).toEqual({ given: true, amount: 12345 });
+    expect(await adapter.get("encryptionKey")).toBeDefined();
+
+    const closed = await store.recordClose(10, true, false);
+    expect(closed.closed).toBe(true);
+    expect(closed.demo).toBe(false);
+    expect((await store.retentionView()).documentsDueDay).toBe(100);
+    expect((await store.retentionView()).recordsDueDay).toBe(2565);
+
+    const atNinety = await store.sweep(0, 100, EXTRA);
+    expect(atNinety.documentsDeleted).toBe(true);
+    expect(atNinety.recordsDeleted).toBe(false);
+    expect(await store.listDocuments()).toEqual([]);
+    expect(await adapter.keysWithPrefix("document:")).toEqual([]);
+    expect(await adapter.keysWithPrefix("privateLimit:")).toEqual([]);
+    expect(await adapter.get("documentIndex")).toBeUndefined();
+    expect(await adapter.get("liveRun")).toBeUndefined();
+    expect(await store.sealedRecord()).toMatchObject({ proposalBytes: CANARY });
+    expect(await adapter.get("encryptionKey")).toBeDefined();
+    expect(await adapter.get("liveProposal")).toBeDefined();
+    expect(await adapter.get("esignEnvelope:xyz")).toBeDefined();
+
+    const atSevenYears = await store.sweep(0, 2565, EXTRA);
+    expect(atSevenYears.recordsDeleted).toBe(true);
+    expect(atSevenYears.log).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
+    expect(await store.sealedRecord()).toBeUndefined();
+    expect(await adapter.get("encryptionKey")).toBeUndefined();
+    expect(await adapter.get("liveProposal")).toBeUndefined();
+    expect(await adapter.get("deliveredProposal")).toBeUndefined();
+    expect(await adapter.get("esignEnvelope:xyz")).toBeUndefined();
+    expect(alwaysAuditLogKeptAfterRecordsGo(await store.recordsState())).toBe(true);
+    expect((await store.retentionView()).recordsHeld).toBe(false);
+  });
+
+  // spec/records.md, "Real material ends a demo upload"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"
+  it("still keeps a pre-filing-demo dispute's documents past 90 days when both parties asked, until the records go", async () => {
+    const adapter = memoryAdapter();
+    const store = new EncryptedDocumentStore(adapter);
+    await store.addDocuments(
+      [{ title: "demo.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes("demo canary"), extractedText: "demo canary", extraction: "extracted" }],
+      1000,
+      20800 * DAY_MS,
+    );
+    await store.addContractDocuments(
+      [{ title: "contract.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes(CANARY), extractedText: CANARY, extraction: "extracted" }],
+      60000,
+    );
+    await store.setPrivateLimit("Respondent", { given: true, amount: 22222 });
+    await store.recordClose(10, true, false);
+    await store.askToKeepDocuments("Claimant");
+    await store.askToKeepDocuments("Respondent");
+    const pastDue = await store.sweep(0, 1000, EXTRA);
+    expect(pastDue.documentsDeleted).toBe(false);
+    expect((await store.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
+    expect(await store.privateLimitOf("Respondent")).toEqual({ given: true, amount: 22222 });
+    const atSevenYears = await store.sweep(0, 2565, EXTRA);
+    expect(atSevenYears.documentsDeleted).toBe(true);
+    expect(atSevenYears.recordsDeleted).toBe(true);
+    expect(await store.listDocuments()).toEqual([]);
+    expect(await adapter.keysWithPrefix("privateLimit:")).toEqual([]);
+    expect(await adapter.get("encryptionKey")).toBeUndefined();
+  });
+
+  // spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"
+  it("keeps both audit logs encrypted under the audit-log key, migrates legacy plaintext logs on read, and keeps them readable after the document key goes", async () => {
+    const { adapter, store } = await closedStore();
+
+    const rawRecords = (await adapter.get("records")) ?? "";
+    const recordsEnvelope = JSON.parse(rawRecords) as { iv?: unknown; data?: unknown };
+    expect(typeof recordsEnvelope.iv).toBe("string");
+    expect(typeof recordsEnvelope.data).toBe("string");
+    expect(rawRecords).not.toContain("sealHash");
+    expect(rawRecords).not.toContain(CANARY);
+    expect((await store.recordsState()).closed).toBe(true);
+
+    const kv = encryptedDisputeStateStore(store, "dispute");
+    const disputeLog = JSON.stringify({ phase: "Settled", log: [{ tag: "SignedEntry", marker: CANARY }] });
+    await Effect.runPromise(kv.set("dispute", disputeLog));
+    const rawDispute = (await adapter.get("dispute")) ?? "";
+    expect(rawDispute).not.toContain(CANARY);
+    expect(rawDispute).not.toContain("SignedEntry");
+    const disputeEnvelope = JSON.parse(rawDispute) as { iv?: unknown; data?: unknown };
+    expect(typeof disputeEnvelope.iv).toBe("string");
+    expect(typeof disputeEnvelope.data).toBe("string");
+    expect(await Effect.runPromise(kv.get("dispute"))).toBe(disputeLog);
+
+    const legacyDispute = JSON.stringify({ phase: "Filed", marker: `${CANARY} legacy` });
+    await adapter.put("dispute", legacyDispute);
+    expect(await Effect.runPromise(kv.get("dispute"))).toBe(legacyDispute);
+    expect((await adapter.get("dispute")) ?? "").not.toContain(CANARY);
+    expect(await Effect.runPromise(kv.get("dispute"))).toBe(legacyDispute);
+
+    const legacyRecords = { ...(await store.recordsState()), sealHash: CANARY };
+    await adapter.put("records", JSON.stringify(legacyRecords));
+    expect((await adapter.get("records")) ?? "").toContain(CANARY);
+    expect((await store.recordsState()).sealHash).toBe(CANARY);
+    expect((await adapter.get("records")) ?? "").not.toContain(CANARY);
+    expect((await store.recordsState()).sealHash).toBe(CANARY);
+
+    await adapter.put("sentinelUnnamed", "not a named record");
+    const atSevenYears = await store.sweep(0, 2565, EXTRA);
+    expect(atSevenYears.recordsDeleted).toBe(true);
+    expect(await adapter.get("encryptionKey")).toBeUndefined();
+    expect(await adapter.get("auditLogKey")).toBeDefined();
+    expect(await adapter.get("sentinelUnnamed")).toBe("not a named record");
+    expect(await Effect.runPromise(kv.get("dispute"))).toBe(legacyDispute);
+    expect((await store.recordsState()).log).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
+    expect(alwaysAuditLogKeptAfterRecordsGo(await store.recordsState())).toBe(true);
   });
 });

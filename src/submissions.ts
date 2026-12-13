@@ -17,7 +17,7 @@ import {
   type SecretLimit,
   type Signal,
 } from "../gen/submissions.ts";
-import { base64ToBytes, extractText, textBytes, type DocumentView, type EncryptedDocumentStore, type StorageAdapter } from "./documents.ts";
+import { base64ToBytes, extractText, textBytes, type DocumentView, type EncryptedDocumentStore } from "./documents.ts";
 import type { DemoEvidence } from "./demo.ts";
 import { buildAdvocatePrompt, buildNeutralPrompt, type AdvocateOutput } from "./model.ts";
 import { PRIVILEGE_WARNING_TEXT } from "./uploads.ts";
@@ -212,19 +212,19 @@ export function scopedSubmissionLogFor(entries: readonly SubmissionAuditEntry[],
   });
 }
 
-/** Every submission audit entry in this dispute's store, for the platform's own internal record; entries hold no content. */
-export async function submissionAuditEntries(store: StorageAdapter): Promise<SubmissionAuditEntry[]> {
-  const raw = await store.get(AUDIT_KEY);
+/** Every submission audit entry in this dispute's store, kept encrypted under the dispute's audit-log key, for the platform's own internal record; entries hold no content. */
+export async function submissionAuditEntries(store: EncryptedDocumentStore): Promise<SubmissionAuditEntry[]> {
+  const raw = await store.auditLogText(AUDIT_KEY);
   return raw === undefined ? [] : (JSON.parse(raw) as SubmissionAuditEntry[]);
 }
 
 const appendAuditEntry = async (
-  store: StorageAdapter,
+  store: EncryptedDocumentStore,
   entry: { readonly submissionId?: number; readonly owner: Party; readonly tier: SubmissionTier; readonly kind: SubmissionKind; readonly withdrawn?: boolean },
 ): Promise<SubmissionAuditEntry> => {
   const entries = await submissionAuditEntries(store);
   const full: SubmissionAuditEntry = { seq: entries.length + 1, submissionId: entry.submissionId ?? entries.length + 1, ...entry };
-  await store.put(AUDIT_KEY, JSON.stringify([...entries, full]));
+  await store.saveAuditLogText(AUDIT_KEY, JSON.stringify([...entries, full]));
   return full;
 };
 
@@ -245,7 +245,6 @@ export function proposalSignalFor(
 /** Takes one verified party's submission into this dispute's encrypted store: the privilege warning must have been seen, the owner is the acting party, and a tier 3 amount is stored for code alone. */
 export async function submitSubmission(
   store: EncryptedDocumentStore,
-  adapter: StorageAdapter,
   actor: Party,
   input: SubmissionInput,
 ): Promise<SubmissionVerdict> {
@@ -262,7 +261,7 @@ export async function submitSubmission(
   if (input.tier === "Tier3PrivateLimit") {
     const given = input.amount !== undefined;
     await store.setPrivateLimit(actor, { given, amount: given ? (input.amount as number) : 0 });
-    const entry = await appendAuditEntry(adapter, { owner: actor, tier: input.tier, kind: input.kind });
+    const entry = await appendAuditEntry(store, { owner: actor, tier: input.tier, kind: input.kind });
     return { ok: true, view: { id: entry.seq, owner: actor, tier: input.tier, kind: input.kind, given }, entry };
   }
   let bytes: Uint8Array;
@@ -286,7 +285,7 @@ export async function submitSubmission(
     },
   ]);
   if (stored === undefined) return { ok: false, reason: "invalid", message: "The submission could not be stored. Nothing was stored." };
-  const entry = await appendAuditEntry(adapter, { submissionId: stored.id, owner: actor, tier: input.tier, kind: input.kind });
+  const entry = await appendAuditEntry(store, { submissionId: stored.id, owner: actor, tier: input.tier, kind: input.kind });
   return { ok: true, view: documentViewOf(stored), entry };
 }
 
@@ -298,7 +297,6 @@ export type WithdrawVerdict =
 /** Withdraws one of the acting party's own tier 1 or tier 2 documents while submissions are open, no run is under way over the record, and no proposal cites or quotes it, by the generated guard, recording a withdrawn entry in the submission log: another party's document is answered as not found, so its existence and tier are never confirmed. */
 export async function withdrawSubmission(
   store: EncryptedDocumentStore,
-  adapter: StorageAdapter,
   actor: Party,
   id: number,
   opts: { readonly submissionsOpen: boolean; readonly citedIds: readonly number[]; readonly runInFlight?: boolean },
@@ -334,7 +332,7 @@ export async function withdrawSubmission(
     return { ok: false, reason: "not-found", message: "There is no such submission of yours in this dispute. Nothing was withdrawn." };
   }
   const view = documentViewOf(removed);
-  const entry = await appendAuditEntry(adapter, { submissionId: removed.id, owner: actor, tier: view.tier, kind: view.kind, withdrawn: true });
+  const entry = await appendAuditEntry(store, { submissionId: removed.id, owner: actor, tier: view.tier, kind: view.kind, withdrawn: true });
   return { ok: true, view, entry };
 }
 
@@ -370,12 +368,11 @@ export interface ScopedSubmissionsPayload {
 /** Builds one viewer's scoped payload inside this dispute: the other party's tier 2 and tier 3 never enter it, and no tier 3 amount ever leaves. */
 export async function scopedPayload(
   store: EncryptedDocumentStore,
-  adapter: StorageAdapter,
   viewer: Actor,
   proposalMerits: number | null,
 ): Promise<ScopedSubmissionsPayload> {
   const documents = await store.listDocuments();
-  const entries = await submissionAuditEntries(adapter);
+  const entries = await submissionAuditEntries(store);
   const limits: { owner: Party; given: boolean; id?: number }[] = [];
   for (const owner of ["Claimant", "Respondent"] as const) {
     const limit = await store.privateLimitOf(owner);

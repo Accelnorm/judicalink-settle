@@ -3854,6 +3854,7 @@ test("a closed dispute's documents go 90 days after close unless both parties as
     accepted?: boolean;
     state?: Dispute;
     retention?: Retention;
+    notices?: unknown[];
     user?: { email?: string; emailVerified?: boolean };
     inbox?: { email?: string; token?: string }[];
   };
@@ -3925,6 +3926,9 @@ test("a closed dispute's documents go 90 days after close unless both parties as
   const afterSevenYears = yield* retentionOf(id, claimant);
   expect(afterSevenYears.body.retention?.recordsHeld).toBe(false);
   expect(afterSevenYears.body.retention?.deletionLog).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
+  // spec/records.md, "Records are kept for 7 years": the release notices went with the records; reading them again re-issues nothing.
+  const noticeAfterRecords = yield* get(`/api/disputes/${id}/release/notices`, claimant);
+  expect(noticeAfterRecords.body.notices).toEqual([]);
 
   // Both parties ask: the documents stay past 90 days and go only with the records.
   const filedBoth = yield* post("/api/filings", filingBody, claimant);
