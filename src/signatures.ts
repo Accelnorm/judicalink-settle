@@ -393,7 +393,7 @@ export async function buildAwardDocument(input: {
     ...(state.california
       ? ["California (SB 574): the arbitrator confirmed they decide personally; the award is their own decision, not delegated to AI."]
       : []),
-    `Company verification: ${state.verified.includes("Claimant") && state.verified.includes("Respondent") ? "both parties' companies were verified" : "resolved by the arbitrator's recorded decision"}${input.companyNames?.claimant && input.companyNames?.respondent ? ` The companies checked were the claimant's ${input.companyNames.claimant} and the respondent's ${input.companyNames.respondent}.` : ""}`,
+    `Company verification: ${state.verified.includes("Claimant") && state.verified.includes("Respondent") ? "both parties' companies were verified" : "resolved by the arbitrator's recorded decision"}${input.companyNames?.claimant && input.companyNames?.respondent ? ` The companies checked were the claimant's ${input.companyNames.claimant} and the respondent's ${input.companyNames.respondent}` : ""}.`,
     "",
     "Adoption and signature:",
     `${input.arbitratorName} (${signature.arbitratorEmail}), the assigned arbitrator (neutral ${state.neutral}), adopted this AI-drafted award as their own reasoned award and signed it at ${new Date(signature.signedAtMs).toISOString()} (envelope ${signature.id}, provider ${signature.provider}, dev only: no real signature was made in this local build), stating: "${signature.statement}"`,

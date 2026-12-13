@@ -1577,6 +1577,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
     const neutral = (caller as string) === "Neutral";
     if (neutral) {
+      const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
+      if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
       if (suppliedName !== undefined) {
         return this.reviewAnswer(state, run, 403, {
           error: "Only the party themselves sets or corrects their company's legal name; the arbitrator runs the check on the name on file or the party's correction. Nothing was checked.",
@@ -1587,8 +1589,6 @@ export class DisputeObject extends DurableObject<AppEnv> {
           error: "Only the assigned arbitrator of a Mode D dispute runs a company check on either party; nothing was checked.",
         });
       }
-      const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
-      if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
     } else if ((caller as string) === "Claimant" || (caller as string) === "Respondent") {
       if ((caller as string) !== party) {
         return json({ accepted: false, error: "A party runs the company check only on their own company; nothing was checked.", state: this.partyStateView(state) }, 403);
