@@ -272,15 +272,15 @@ describe("retention after close", () => {
     await demoOnly.addDocuments(
       [{ title: "demo.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes("demo canary"), extractedText: "demo canary", extraction: "extracted" }],
       1000,
-      0,
+      20800 * DAY_MS,
     );
-    expect((await demoOnly.retentionView()).documentsDueDay).toBe(7);
-    const beforeDue = await demoOnly.sweep(6 * DAY_MS, 6, EXTRA);
+    expect((await demoOnly.retentionView()).documentsDueDay).toBe(20807);
+    const beforeDue = await demoOnly.sweep(20806 * DAY_MS, 20806, EXTRA);
     expect(beforeDue.documentsDeleted).toBe(false);
     expect((await demoOnly.listDocuments()).map((doc) => doc.title)).toEqual(["demo.txt"]);
-    const demoSwept = await demoOnly.sweep(7 * DAY_MS, 7, EXTRA);
+    const demoSwept = await demoOnly.sweep(20807 * DAY_MS, 20807, EXTRA);
     expect(demoSwept.documentsDeleted).toBe(true);
-    expect(demoSwept.log).toEqual([{ tag: "Deleted", what: "Documents", day: 7 }]);
+    expect(demoSwept.log).toEqual([{ tag: "Deleted", what: "Documents", day: 20807 }]);
     expect(await demoOnly.listDocuments()).toEqual([]);
     expect(await demoOnlyAdapter.get("encryptionKey")).toBeUndefined();
   });
@@ -292,11 +292,12 @@ describe("retention after close", () => {
     await store.addDocuments(
       [{ title: "demo.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes("demo canary"), extractedText: "demo canary", extraction: "extracted" }],
       1000,
-      0,
+      20800 * DAY_MS,
     );
     expect(await adapter.get("document:1")).toBeDefined();
-    expect((await store.retentionView()).documentsDueDay).toBe(7);
+    expect((await store.retentionView()).documentsDueDay).toBe(20807);
     const demoStanding = await store.recordsState();
+    expect(demoStanding.today).toBe(20800);
 
     await store.addContractDocuments(
       [{ title: "contract.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes(CANARY), extractedText: CANARY, extraction: "extracted" }],
@@ -306,9 +307,10 @@ describe("retention after close", () => {
     expect(stepEndingTheDemoClockEndsNoStart(demoStanding, afterRealArrival)).toBe(true);
     expect(afterRealArrival.demo).toBe(false);
     expect(afterRealArrival.started).toBe(false);
+    expect(afterRealArrival.today).toBe(0);
     expect((await store.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
     expect(await adapter.get("document:1")).toBeUndefined();
-    expect((await store.retentionView()).deletionLog).toEqual([{ tag: "Deleted", what: "Documents", day: 0 }]);
+    expect((await store.retentionView()).deletionLog).toEqual([{ tag: "Deleted", what: "Documents", day: 20800 }]);
 
     await store.addSubmissionDocuments([
       { title: "claim.txt", owner: "Claimant", tier: "Confidential", language: "en", bytes: textBytes(CANARY), extractedText: CANARY, extraction: "extracted" },
@@ -365,7 +367,7 @@ describe("retention after close", () => {
     await store.addDocuments(
       [{ title: "demo.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes("demo canary"), extractedText: "demo canary", extraction: "extracted" }],
       1000,
-      0,
+      20800 * DAY_MS,
     );
     await store.addContractDocuments(
       [{ title: "contract.txt", owner: "Claimant", tier: "Shared", language: "en", bytes: textBytes(CANARY), extractedText: CANARY, extraction: "extracted" }],

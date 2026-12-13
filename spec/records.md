@@ -113,11 +113,13 @@ pure def isDeletedEntry(e: Entry): bool = match e { | Deleted(_) => true | _ => 
 When real material arrives in a store that holds a demo upload — a contract
 or a party's submission or private limit landing there before any close —
 the demo upload's documents are deleted at once and the demo clock ends:
-the record is no longer a demo and has not started, so the dispute can
-thereafter close and retention counts from the close like any real dispute,
-with the real documents and private limits deleted at close + 90 days
-(unless both parties asked to keep them) and the records at close + 7
-years. The demo clock must never delete real material, and a demo upload
+the record is no longer a demo and has not started, and its clock is reset
+to the dispute's own day count (`today` back to 0, where the demo's epoch
+day would otherwise refuse every later close and clock step), so the
+dispute can thereafter close and retention counts from the close like any
+real dispute, with the real documents and private limits deleted at close
++ 90 days (unless both parties asked to keep them) and the records at
+close + 7 years. The demo clock must never delete real material, and a demo upload
 never shares a store with real material standing in it: the shell refuses a
 demo upload where real material already stands, and ends the demo clock
 before the first real material is stored.
@@ -125,10 +127,10 @@ before the first real material is stored.
 ```quint
 pure def canClearDemo(r: Records, by: Actor): bool = by == Platform and r.demo and not(r.closed)
 pure def clearDemo(r: Records, by: Actor): Records =
-  { ...r, demo: false, started: false, since: 0, docsHeld: true,
+  { ...r, demo: false, started: false, since: 0, today: 0, docsHeld: true,
     log: if (r.docsHeld) r.log.append(Deleted({ what: Documents, day: r.today })) else r.log }
 pure def stepEndingTheDemoClockEndsNoStart(before: Records, after: Records): bool =
-  (before.demo and not(after.demo)) implies (not(after.started) and not(after.closed) and after.docsHeld and after.recordsHeld)
+  (before.demo and not(after.demo)) implies (not(after.started) and not(after.closed) and after.today == 0 and after.docsHeld and after.recordsHeld)
 pure def sometimesDemoEndedForRealMaterial(r: Records): bool =
   not(r.demo) and not(r.started) and not(r.closed) and r.log.some(isDeletedEntry)
 pure val eval_witness_sometimesDemoEndedForRealMaterial = (("startDemo", Platform, 1), ("clearDemo", Platform))
