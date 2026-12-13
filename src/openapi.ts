@@ -22,7 +22,7 @@ export const PARTY_API_ROUTES: readonly ApiRoute[] = [
   { path: "/v1/disputes/{id}/submissions", method: "get", operationId: "listSubmissions", summary: "This party's visible submissions: the shared record and its own tier 2, each marked as party material; tier 3 is never listed here" },
   { path: "/v1/disputes/{id}/submissions/{subId}", method: "delete", operationId: "withdrawSubmission", summary: "Withdraw this party's own tier 1 or tier 2 submission while submissions are open and no proposal cites it" },
   { path: "/v1/disputes/{id}/proposal", method: "get", operationId: "getProposal", summary: "The current delivered proposal for this party: merits, deal terms, reasoning, cited evidence with citation-check results, review status and the limits signal; party material quoted in it appears only in marked quotedPassages" },
-  { path: "/v1/disputes/{id}/rounds/respond", method: "post", operationId: "respondInRound", summary: "Send this party's round response: new evidence or arguments as a submission (opens the next round), or an explicit \"no response\" (recorded, opens nothing, the proposal stays delivered); accepting a proposal is signing and stays a human step" },
+  { path: "/v1/disputes/{id}/rounds/respond", method: "post", operationId: "respondInRound", summary: "Send this party's round response: new evidence or arguments as a submission (opens the next round), or an explicit \"no response\" (recorded as a token action in the events stream, opens nothing, the proposal stays delivered); accepting a proposal is signing and stays a human step" },
 ];
 
 const errorSchema = {

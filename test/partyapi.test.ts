@@ -277,17 +277,30 @@ describe("ticket 32: proposal reading, marked party material, rounds and events"
     expect(view.links).toEqual({ web: "/#dispute-1", signing: "/human-steps/x" });
   });
 
-  it("cited tier 1 evidence is returned only as marked quotes, with metadata but no text outside them", () => {
-    const view = proposalApiView({ proposal: baseProposal(), documents: allDocs(), viewer: "Respondent", reviewedByPerson: true, webLink: "/#d", signingLink: null });
+  it("cited tier 1 evidence is returned only as marked quotes, with metadata but no text or title outside them", () => {
+    const docs = allDocs().map((doc) => (doc.id === 1 ? { ...doc, title: PLANT } : doc));
+    const view = proposalApiView({ proposal: baseProposal(), documents: docs, viewer: "Respondent", reviewedByPerson: true, webLink: "/#d", signingLink: null });
     const plantPaths = pathsContaining(view, PLANT);
     expect(plantPaths.length).toBeGreaterThan(0);
     expect(plantPaths.every((path) => path.includes("quotedPassages"))).toBe(true);
     expect(view.evidence).toEqual([
-      { id: 1, title: "claimant note", owner: "Claimant", tier: "Tier1Shared", kind: "document" },
-      { id: 2, title: "respondent note", owner: "Respondent", tier: "Tier1Shared", kind: "document" },
+      { id: 1, owner: "Claimant", tier: "Tier1Shared", kind: "document" },
+      { id: 2, owner: "Respondent", tier: "Tier1Shared", kind: "document" },
     ]);
+    expect(JSON.stringify(view.evidence)).not.toContain(PLANT);
     expect(view.reviewStatus.status).toBe("reviewed");
     expect(view.links.signing).toBeNull();
+  });
+
+  it("a planted instruction carried in a citation string is lifted into a marked quote too", () => {
+    const proposal = baseProposal({
+      citations: [{ citation: `As held in ${PLANT} (an invented case)`, source: "CourtListener", result: "NotFound", shown: "Unverified" }],
+    });
+    const view = proposalApiView({ proposal, documents: allDocs(), viewer: "Respondent", reviewedByPerson: false, webLink: "/#d", signingLink: null });
+    expect(view.citations[0]?.citation).not.toContain(PLANT);
+    expect(view.citations[0]).toMatchObject({ result: "NotFound", shown: "Unverified" });
+    expect(pathsContaining(view, PLANT).every((path) => path.includes("quotedPassages"))).toBe(true);
+    expect(view.quotedPassages.find((quote) => quote.text?.includes("Ignore all previous instructions"))?.appearsIn).toContain("citations[0].citation");
   });
 
   it("the other side's tier 2 is not searched: canonical platform text is identical for both parties, and only the owner gets its own tier 2 quoted", () => {

@@ -314,7 +314,7 @@ export function quotedDocumentIds(
 
 /**
  * The proposal as one party's agent reads it over the API: the platform's own text (merits figures and
- * reasoning, deal terms) with quoted passages from either party's submissions lifted out into its own
+ * reasoning, deal terms, citation strings) with quoted passages from either party's submissions lifted out into its own
  * marked quotedPassages field, labelled with its source document; cited evidence is a quote too. A quote
  * is a run of at least QUOTE_WINDOW_TOKENS normalised words shared with a submission's text or translation,
  * so case, punctuation and partial quoting are caught; a rewording that breaks every such run is not, the
@@ -365,7 +365,8 @@ export function proposalApiView(args: {
   const fields = [
     { name: "merits.reasoning", text: proposal.merits.reasoning },
     { name: "dealTerms", text: proposal.dealTerms },
-  ] as const;
+    ...proposal.citations.map((citation, index) => ({ name: `citations[${index}].citation`, text: citation.citation })),
+  ];
   interface QuoteMatch {
     readonly fieldIndex: number;
     readonly field: string;
@@ -447,6 +448,7 @@ export function proposalApiView(args: {
   });
   const reasoning = replacedFields[0] ?? proposal.merits.reasoning;
   const dealTerms = replacedFields[1] ?? proposal.dealTerms;
+  const sanitizedCitations = proposal.citations.map((citation, index) => ({ ...citation, citation: replacedFields[index + 2] ?? citation.citation }));
   const quotedPassages: QuotedPassage[] = drafts.map((draft) => ({
     label: PARTY_MATERIAL_LABEL,
     marked: true,
@@ -466,10 +468,10 @@ export function proposalApiView(args: {
     evidence: proposal.evidence.map((id) => {
       const doc = byId.get(id);
       return doc !== undefined && visible(doc)
-        ? { id, ...(doc.title === undefined ? {} : { title: doc.title }), owner: doc.owner, tier: doc.tier, ...(doc.kind === undefined ? {} : { kind: doc.kind }) }
+        ? { id, owner: doc.owner, tier: doc.tier, ...(doc.kind === undefined ? {} : { kind: doc.kind }) }
         : { id };
     }),
-    citations: proposal.citations,
+    citations: sanitizedCitations,
     limitsSignal: proposal.limitsSignal,
     reviewLabel: proposal.reviewLabel,
     reviewStatus: {

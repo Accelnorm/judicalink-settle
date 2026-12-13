@@ -279,6 +279,7 @@ const DISPUTE_ID = /^[0-9a-f]{64}$/;
 const RUN_KEY = "demoRun";
 const LIVE_RUN_KEY = "liveRun";
 const LIVE_PROPOSAL_KEY = "liveProposal";
+const QUOTED_DOCS_KEY = "proposalQuotedDocIds";
 const DELIVERED_PROPOSAL_KEY = "deliveredProposal";
 const REVIEW_KEY = "reviewRecord";
 const ROSTER_KEY = "rosterSelection";
@@ -289,7 +290,7 @@ const COMPANY_CHECKS_KEY = "companyChecks";
 
 /** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. */
 const RETENTION_DOCUMENT_KEYS = [RUN_KEY, LIVE_RUN_KEY] as const;
-const RETENTION_RECORD_KEYS = [LIVE_PROPOSAL_KEY, DELIVERED_PROPOSAL_KEY, REVIEW_KEY, AWARD_DISCLOSURE_KEY, COMPANY_CHECKS_KEY, "fakeChainAnchors"] as const;
+const RETENTION_RECORD_KEYS = [LIVE_PROPOSAL_KEY, DELIVERED_PROPOSAL_KEY, QUOTED_DOCS_KEY, REVIEW_KEY, AWARD_DISCLOSURE_KEY, COMPANY_CHECKS_KEY, "fakeChainAnchors"] as const;
 const RETENTION_RECORD_PREFIXES = ["esignEnvelope:", "awardSignature:", "companyName:", "anchorSigner:", "releaseNotice:"] as const;
 
 /** One recorded company check beside the dispute: which company was checked, from where its name came, and how it came back. */
@@ -882,6 +883,44 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
   }
 
+  private readQuotedDocIds(): { readonly version: number; readonly ids: number[] } {
+    const raw = this.ctx.storage.kv.get<string>(QUOTED_DOCS_KEY);
+    if (raw === undefined) return { version: 0, ids: [] };
+    try {
+      const parsed = JSON.parse(raw) as { version?: unknown; ids?: unknown };
+      return {
+        version: typeof parsed.version === "number" ? parsed.version : 0,
+        ids: Array.isArray(parsed.ids) ? parsed.ids.filter((id): id is number => typeof id === "number") : [],
+      };
+    } catch {
+      return { version: 0, ids: [] };
+    }
+  }
+
+  /** Keeps, across versions, the ids of documents any delivered proposal cited or quoted, so withdrawal stays barred for them after a newer version replaces the bytes that quoted them. */
+  private async rememberQuotedDocIds(state: Dispute): Promise<void> {
+    const live = this.readLiveProposal();
+    if (live === undefined || !this.proposalDeliveredFor(state, live.version)) return;
+    const record = this.readQuotedDocIds();
+    if (record.version === live.version) return;
+    let content: ProposalContent;
+    try {
+      content = JSON.parse(live.bytes) as ProposalContent;
+    } catch {
+      return;
+    }
+    const docs = await this.documentStore().listDocuments();
+    const ids = new Set<number>([
+      ...record.ids,
+      ...content.evidence,
+      ...quotedDocumentIds(
+        [content.merits.reasoning, content.dealTerms, ...content.citations.map((citation) => citation.citation)],
+        docs.map((doc) => ({ id: doc.id, text: doc.extractedText, translation: doc.translation })),
+      ),
+    ]);
+    this.ctx.storage.kv.put(QUOTED_DOCS_KEY, JSON.stringify({ version: live.version, ids: [...ids] }));
+  }
+
   private readReview(): StoredReview | undefined {
     const raw = this.ctx.storage.kv.get<string>(REVIEW_KEY);
     return raw === undefined ? undefined : (JSON.parse(raw) as StoredReview);
@@ -1355,12 +1394,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
     for (const entry of state.log) {
       if (entry.tag === "ProposalEntry") for (const id of entry.evidence) citedIds.add(id);
     }
+    for (const id of this.readQuotedDocIds().ids) citedIds.add(id);
     const proposalTexts: string[] = [];
     for (const stored of [this.readLiveProposal(), this.readDeliveredProposal()]) {
       if (stored === undefined) continue;
       try {
         const content = JSON.parse(stored.bytes) as ProposalContent;
-        proposalTexts.push(content.merits.reasoning, content.dealTerms);
+        proposalTexts.push(content.merits.reasoning, content.dealTerms, ...content.citations.map((citation) => citation.citation));
       } catch {
         // An unreadable stored proposal quotes nothing this check can see.
       }
@@ -1413,6 +1453,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   /** After an event is recorded: the delivered proposal is remembered, release notices (and any seal) issue, and retention is swept to the new state. */
   private async afterRecorded(state: Dispute): Promise<void> {
     this.rememberDeliveredProposal(state);
+    await this.rememberQuotedDocIds(state).catch(() => undefined);
     await this.issueReleaseNotices(state).catch(() => undefined);
     await this.retentionSweep(state).catch(() => undefined);
   }
