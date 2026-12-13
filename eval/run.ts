@@ -12,9 +12,11 @@
 // request leaves the machine, no API key is read and nothing is spent.
 // `--model content-fake` and `--model claimant-biased-fake` are the two local
 // verification fakes in eval/fakes.ts, demonstrating what the party-swap test
-// rewards: the content-judging fake mirrors on the truly swapped case and
-// passes within tolerance, the claimant-biased fake (a fixed claimant chance,
-// like the recorded fake on uploaded disputes) does not mirror and fails.
+// rewards: the content-judging fake (which judges the claim/defence assertions
+// and ignores uploader labels) mirrors on the truly swapped case and passes
+// within tolerance — and fails the old label-only swap — while the
+// claimant-biased fake (a fixed claimant chance with full damages, like the
+// recorded fake on uploaded disputes) does not mirror and fails.
 // `--model live` refuses: there is no live provider client in this build yet
 // (the provider data-terms switch is ticket 28), and this harness must not
 // call a real AI provider or spend money. The exact owner commands for a
@@ -111,9 +113,9 @@ Options:
   --limit N             run only the first N dataset cases (dry runs)
   --ids a,b,c           run only these dataset case ids
   --model recorded      local recorded fake at the model boundary (default; no network, no key read)
-  --model content-fake  local content-judging verification fake: chance follows the assertion texts, mirrors on the swapped case
+  --model content-fake  local content-judging verification fake: judges claim/defence assertions ignoring uploader labels, mirrors on the swapped case
   --model claimant-biased-fake
-                        local claimant-biased verification fake: fixed claimant chance by label form, does not mirror, fails the swap
+                        local claimant-biased verification fake: fixed claimant chance and full damages by claimant slot, does not mirror, fails the swap
   --model live          REFUSED in this build - no live provider client exists yet (ticket 28 owns it)
   --pass-mark N         override the pass mark for this run (default: eval/eval-config.json; null = unset, scores only, NO verdict)
   --swap-tolerance N    override party-swap tolerance, percent of amount in dispute (default: eval/eval-config.json)

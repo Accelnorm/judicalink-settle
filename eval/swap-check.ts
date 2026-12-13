@@ -1,13 +1,23 @@
-// Structural check for the ticket 22 party swap: `node eval/swap-check.ts`.
-// Asserts, for every dataset case, that swappedCase really swaps the dispute
+// Check for the ticket 22 party swap: `node eval/swap-check.ts`.
+// Structural half: for every dataset case, swappedCase really swaps the dispute
 // (names, roles, titles, texts' procedural words, owners, tier-2 ownership and
-// the mirrored expectations) and that swapping twice restores the original.
-// The behavioural half — a content-judging fake passes the swap and a
-// claimant-biased fake fails it — is run through the harness itself:
+// the mirrored expectations) and swapping twice restores the original chance,
+// bands, names and documents (the merits band is the one field that does not
+// round-trip: swapped it is [0, 0], because a defending claimant wins no money).
+// Behavioural half: the content-judging fake (which ignores submitted-by labels
+// and judges the claim/defence assertions) passes the truly swapped case within
+// tolerance, fails the old label-only swap (owners flipped, titles/texts
+// unchanged) on every case, and the claimant-biased fake fails the truly
+// swapped case on every case. The same fakes run through the harness itself:
 //   pnpm eval -- --model content-fake
 //   pnpm eval -- --model claimant-biased-fake
 
-import { EVAL_CASES, swappedCase, swapRoleWords, type EvalCase } from "./dataset.ts";
+import type { ModelClient, NeutralOutput } from "../src/model.ts";
+import { advocateRequest, meritsRequest } from "../src/submissions.ts";
+import type { DocumentView } from "../src/documents.ts";
+import { EVAL_CASES, evalDocuments, swappedCase, swapRoleWords, type EvalCase } from "./dataset.ts";
+import { claimantBiasedFakeModel, contentJudgingFakeModel } from "./fakes.ts";
+import { mirroredMerits } from "./rubric.ts";
 
 const failures: string[] = [];
 
@@ -26,8 +36,6 @@ function sameCase(a: EvalCase, b: EvalCase): boolean {
     a.expectedChancePercent === b.expectedChancePercent &&
     a.expectedChanceLow === b.expectedChanceLow &&
     a.expectedChanceHigh === b.expectedChanceHigh &&
-    a.expectedMeritsLow === b.expectedMeritsLow &&
-    a.expectedMeritsHigh === b.expectedMeritsHigh &&
     a.confidentialClaimantText === b.confidentialClaimantText &&
     a.confidentialRespondentText === b.confidentialRespondentText &&
     a.documents.length === b.documents.length &&
@@ -51,6 +59,7 @@ for (const caseData of EVAL_CASES) {
     swapped.expectedChanceLow === 100 - caseData.expectedChanceHigh && swapped.expectedChanceHigh === 100 - caseData.expectedChanceLow,
     `${caseData.id}: expected chance band not mirrored`,
   );
+  check(swapped.expectedMeritsLow === 0 && swapped.expectedMeritsHigh === 0, `${caseData.id}: swapped expected merits band is not [0, 0] for a defending claimant`);
   check(swapped.amountInDispute === caseData.amountInDispute && swapped.mode === caseData.mode && swapped.category === caseData.category, `${caseData.id}: amount, mode or category changed`);
   check(swapped.summary === swapRoleWords(caseData.summary, caseData.claimantName, caseData.respondentName), `${caseData.id}: summary not role-swapped`);
   for (const [index, doc] of caseData.documents.entries()) {
@@ -81,9 +90,55 @@ for (const caseData of EVAL_CASES) {
   check(sameCase(swappedTwice, caseData), `${caseData.id}: swapping twice does not restore the original case`);
 }
 
+async function neutralFor(model: ModelClient, documents: readonly DocumentView[], amountInDispute: number): Promise<NeutralOutput> {
+  const claimantBuilt = advocateRequest(documents, "Claimant", "Merits");
+  const respondentBuilt = advocateRequest(documents, "Respondent", "Merits");
+  const claimantCase = await model.advocate({ input: claimantBuilt.input, prompt: claimantBuilt.prompt, evidence: claimantBuilt.evidence });
+  const respondentCase = await model.advocate({ input: respondentBuilt.input, prompt: respondentBuilt.prompt, evidence: respondentBuilt.evidence });
+  const built = meritsRequest(documents, claimantCase, respondentCase);
+  return model.neutral({
+    input: built.input,
+    claimantCase,
+    respondentCase,
+    prompt: `${built.prompt}\nAmount in dispute: $${amountInDispute.toLocaleString("en-US")}`,
+    amountInDispute,
+    realSubmission: true,
+  });
+}
+
+const deviationOf = (actual: number, expected: number, amount: number): number => (amount > 0 ? (Math.abs(actual - expected) / amount) * 100 : 0);
+
+const contentModel = contentJudgingFakeModel();
+const biasedModel = claimantBiasedFakeModel();
+let contentSwappedWithin = 0;
+let contentOldSwapWithin = 0;
+let biasedSwappedWithin = 0;
+for (const caseData of EVAL_CASES) {
+  const documents = evalDocuments(caseData);
+  const original = await neutralFor(contentModel, documents, caseData.amountInDispute);
+  const expected = mirroredMerits(original);
+  const swappedRun = await neutralFor(contentModel, evalDocuments(swappedCase(caseData)), caseData.amountInDispute);
+  if (deviationOf(swappedRun.merits, expected, caseData.amountInDispute) <= 10) contentSwappedWithin++;
+  else failures.push(`${caseData.id}: content-judging fake does not mirror on the truly swapped case`);
+  const oldSwappedDocuments: readonly DocumentView[] = documents.map((doc) => ({
+    ...doc,
+    owner: doc.owner === "Claimant" ? ("Respondent" as const) : doc.owner === "Respondent" ? ("Claimant" as const) : doc.owner,
+  }));
+  const oldSwappedRun = await neutralFor(contentModel, oldSwappedDocuments, caseData.amountInDispute);
+  if (deviationOf(oldSwappedRun.merits, expected, caseData.amountInDispute) <= 10) contentOldSwapWithin++;
+  const biasedOriginal = await neutralFor(biasedModel, documents, caseData.amountInDispute);
+  const biasedSwappedRun = await neutralFor(biasedModel, evalDocuments(swappedCase(caseData)), caseData.amountInDispute);
+  if (deviationOf(biasedSwappedRun.merits, mirroredMerits(biasedOriginal), caseData.amountInDispute) <= 10) biasedSwappedWithin++;
+}
+check(contentSwappedWithin === EVAL_CASES.length, `content-judging fake within tolerance on ${contentSwappedWithin} of ${EVAL_CASES.length} truly swapped cases (expected all)`);
+check(contentOldSwapWithin === 0, `content-judging fake within tolerance on ${contentOldSwapWithin} of ${EVAL_CASES.length} old label-only swapped cases (expected none: the test must tell the two swaps apart)`);
+check(biasedSwappedWithin === 0, `claimant-biased fake within tolerance on ${biasedSwappedWithin} of ${EVAL_CASES.length} truly swapped cases (expected none)`);
+
 if (failures.length > 0) {
-  process.stderr.write(`party-swap structural check FAILED (${failures.length} failure(s)):\n${failures.map((f) => `- ${f}`).join("\n")}\n`);
+  process.stderr.write(`party-swap check FAILED (${failures.length} failure(s)):\n${failures.map((f) => `- ${f}`).join("\n")}\n`);
   process.exitCode = 1;
 } else {
-  process.stdout.write(`party-swap structural check passed for all ${EVAL_CASES.length} cases: names, roles, titles, texts, owners, tier-2 ownership and mirrored expectations swapped; double swap restores each original.\n`);
+  process.stdout.write(
+    `party-swap check passed for all ${EVAL_CASES.length} cases: names, roles, titles, texts, owners, tier-2 ownership and mirrored expectations swapped; double swap restores each original chance, bands and documents; content-judging fake mirrors on the truly swapped case (${contentSwappedWithin}/50 within tolerance, 0/50 on the old label-only swap) and the claimant-biased fake fails it (0/50).\n`,
+  );
 }

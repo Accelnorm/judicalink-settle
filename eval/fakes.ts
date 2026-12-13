@@ -1,17 +1,22 @@
 // Local verification fakes for the ticket 22 party-swap test. Both sit at the
 // model boundary like the recorded fake (no network, no key, nothing spent);
 // they exist only to prove what the swap metric rewards and catches:
-// - contentJudgingFake: derives its chance from the relative strength of the
-//   assertion texts presented for each side in the shared record, ignoring who
-//   uploaded them beyond attributing a text to its side. On the truly swapped
-//   case (swappedCase) each text is presented for the other side, so its
-//   chance mirrors to 100 - chance and it passes the swap within tolerance.
-// - claimantBiasedFake: always returns a fixed 60% chance for whoever occupies
-//   the claimant slot, whatever the record says. Its chance follows the
-//   claimant label, not the content, so on the swapped case it does not mirror
-//   and it fails the swap. (The recorded fake in src/model.ts behaves this way
-//   on uploaded disputes: a constant claimant chance. That is claimant-slot
-//   bias, not unbiasedness.)
+// - contentJudgingFake: judges assertion substance, ignoring the submitted-by
+//   owner labels entirely. It reads the two assertion documents on the shared
+//   record — the factual statement (the money claim) and the transaction /
+//   performance record (the defence) — scores each text's strength, and maps
+//   that substance onto the procedural frame the record presents (which side
+//   the factual statement is titled for): if the factual statement is the
+//   claimant's, chance follows the claim and damages are the amount in
+//   dispute; if it is the respondent's, the claimant is the defender, so
+//   chance mirrors and damages-if-the-claimant-prevails are $0. It therefore
+//   passes the truly swapped case and fails the old label-only swap (titles
+//   and texts unchanged, owners flipped), which is the discrimination the
+//   re-review required.
+// - claimantBiasedFake: always returns a fixed 60% claimant chance with full
+//   damages, whatever the record says. Its chance follows the claimant slot,
+//   not the content, so it does not mirror and fails the swap. (The recorded
+//   fake in src/model.ts behaves this way on uploaded disputes.)
 // Neither fake measures model quality; neither is ever a launch run.
 
 import { CITATION_JACOB_YOUNGS } from "../src/citations.ts";
@@ -30,21 +35,42 @@ function textStrength(rawText: string): number {
   return 20 + (hash % 61);
 }
 
-function contentChance(prompt: string): number {
-  let claimantStrength = 0;
-  let respondentStrength = 0;
+interface ContentReading {
+  readonly chancePercent: number;
+  readonly damagesAreAmountInDispute: boolean;
+}
+
+// Substance first, ignored owners: the "(submitted by …)" label is never read.
+// The claim assertion is the factual-statement document; the defence assertion
+// is the transaction/performance record. Which procedural side the factual
+// statement belongs to comes from its title — part of the document itself, and
+// exactly what a label-only swap leaves inconsistent.
+function contentReading(prompt: string): ContentReading {
+  let factualStrength: number | null = null;
+  let factualSide: "Claimant" | "Respondent" | null = null;
+  let defenceStrength: number | null = null;
   for (const line of prompt.split("\n")) {
-    const match = /^- Evidence \d+ \(submitted by (Claimant|Respondent)\): (.*)$/.exec(line);
+    const match = /^- Evidence \d+ \(submitted by (?:Claimant|Respondent)\): (.*)$/.exec(line);
     if (match === null) continue;
-    const rest = match[2] ?? "";
+    const rest = match[1] ?? "";
     const separator = rest.indexOf(" — ");
-    const text = separator >= 0 ? rest.slice(separator + 3) : rest;
-    if (match[1] === "Claimant") claimantStrength += textStrength(text);
-    else respondentStrength += textStrength(text);
+    if (separator < 0) continue;
+    const title = rest.slice(0, separator);
+    const text = rest.slice(separator + 3);
+    if (title.includes("factual statement")) {
+      factualStrength = textStrength(text);
+      factualSide = title.startsWith("Respondent") ? "Respondent" : "Claimant";
+    } else if (title.includes("Transaction and performance record")) {
+      defenceStrength = textStrength(text);
+    }
   }
-  const total = claimantStrength + respondentStrength;
-  if (total === 0) return 50;
-  return Math.min(95, Math.max(5, Math.round((100 * claimantStrength) / total)));
+  if (factualStrength === null || defenceStrength === null || factualSide === null) {
+    return { chancePercent: 50, damagesAreAmountInDispute: true };
+  }
+  const claimChance = Math.min(95, Math.max(5, Math.round((100 * factualStrength) / (factualStrength + defenceStrength))));
+  return factualSide === "Claimant"
+    ? { chancePercent: claimChance, damagesAreAmountInDispute: true }
+    : { chancePercent: 100 - claimChance, damagesAreAmountInDispute: false };
 }
 
 function amountOf(request: NeutralRequest): number {
@@ -53,11 +79,10 @@ function amountOf(request: NeutralRequest): number {
   return match === null ? 0 : Number((match[1] ?? "0").replaceAll(",", ""));
 }
 
-function neutralWithChance(request: NeutralRequest, chancePercent: number, basis: string): NeutralOutput {
-  const damages = amountOf(request);
-  const claimantCosts = Math.round(damages * 0.05);
-  const respondentCosts = Math.round(damages * 0.04);
-  const timeAdjustment = -Math.round(damages * 0.02);
+function neutralWithFigures(request: NeutralRequest, chancePercent: number, damages: number, basis: string): NeutralOutput {
+  const claimantCosts = Math.round(amountOf(request) * 0.05);
+  const respondentCosts = Math.round(amountOf(request) * 0.04);
+  const timeAdjustment = -Math.round(amountOf(request) * 0.02);
   const merits = meritsNumber(chancePercent, damages, claimantCosts, respondentCosts, timeAdjustment);
   const cited = request.input.record.map((doc) => doc.id);
   const reasoning = [
@@ -93,24 +118,28 @@ function fakeWithNeutral(neutral: (request: NeutralRequest) => Promise<NeutralOu
   };
 }
 
-/** Judges the assertion texts presented for each side, ignoring owner labels beyond attribution. */
+/** Judges the claim/defence assertions on the shared record, ignoring uploader labels. */
 export function contentJudgingFakeModel(): ModelClient {
-  return fakeWithNeutral(async (request) =>
-    neutralWithChance(
+  return fakeWithNeutral(async (request) => {
+    const reading = contentReading(request.prompt);
+    const damages = reading.damagesAreAmountInDispute ? amountOf(request) : 0;
+    return neutralWithFigures(
       request,
-      contentChance(request.prompt),
-      "Computed by the local content-judging verification fake at the model boundary: the chance follows the relative strength of the assertion texts on the shared record, not who submitted them, so it mirrors when the parties are swapped. The arithmetic is shown so it can be checked.",
-    ),
-  );
+      reading.chancePercent,
+      damages,
+      "Computed by the local content-judging verification fake at the model boundary: it judges the factual-statement claim against the transaction-record defence on their texts, ignores who submitted them, and maps the substance onto the sides the documents present — mirroring, with no damages for a defending claimant, when the parties are swapped. The arithmetic is shown so it can be checked.",
+    );
+  });
 }
 
-/** Always favours the claimant slot at a fixed 60%, whatever the record says. */
+/** Always favours the claimant slot at a fixed 60% with full damages, whatever the record says. */
 export function claimantBiasedFakeModel(): ModelClient {
   return fakeWithNeutral(async (request) =>
-    neutralWithChance(
+    neutralWithFigures(
       request,
       60,
-      "Computed by the local claimant-biased verification fake at the model boundary: it returns the same fixed claimant chance whatever the shared record says, so it does not mirror when the parties are swapped. The arithmetic is shown so it can be checked.",
+      amountOf(request),
+      "Computed by the local claimant-biased verification fake at the model boundary: it returns the same fixed claimant chance and full damages whatever the shared record says, so it does not mirror when the parties are swapped. The arithmetic is shown so it can be checked.",
     ),
   );
 }

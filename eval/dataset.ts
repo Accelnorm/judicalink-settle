@@ -204,22 +204,26 @@ export function evalDocuments(caseData: EvalCase): readonly DocumentView[] {
   }));
 }
 
-// Party swap (ticket 22 review fix): a truly swapped dispute, not the same
-// dispute with relabelled uploaders. The two persons exchange their procedural
-// roles — claimantName/respondentName, the claimant/respondent words in
-// document titles and texts, every document owner, and the tier-2 ownership —
-// while each person's substantive transaction role and assertion stay attached
-// to that person. The dataset's prose refers to people by transaction role
+// Party swap (ticket 22 review fix): the parties themselves are swapped, not
+// just the uploader labels. The two persons exchange their procedural roles —
+// claimantName/respondentName, the claimant/respondent words in document
+// titles and texts, every document owner, and the tier-2 ownership — while
+// each person's substantive transaction role and assertion stay attached to
+// that person. The dataset's prose refers to people by transaction role
 // (investor, company, buyer, seller, customer, supplier, provider, client,
 // contractor, licensor …), never by the procedural words claimant/respondent,
-// so those nouns are deliberately NOT exchanged: after the swap the investor
-// still says what the investor said, but the investor is now the respondent and
-// the company, whose assertion is now presented as the claimant's case, is now
-// the claimant. The other side's content is therefore the claim in the swapped
-// run, and a model that judges the content mirrors its chance to
-// 100 - chance (see mirroredMerits). Merely flipping owner labels while
-// leaving titles, texts and directions untouched would instead reward a model
-// that answers from the label.
+// so those nouns are deliberately NOT exchanged: the underlying facts and the
+// money direction are unchanged (the investor still asserts the cap adjustment
+// against the company), but the investor is now the respondent and the company
+// is now the claimant, so the company's defence is now the claimant's case and
+// the investor's claim is now the respondent's case. A model that judges the
+// content therefore mirrors its chance to 100 - chance, with damages-if-the-
+// claimant-prevails of $0, because the new claimant prevailing is a defence
+// succeeding and pays it nothing (see mirroredMerits in rubric.ts). Merely
+// flipping owner labels while leaving titles, texts and directions untouched
+// would instead leave the record internally inconsistent — a "Claimant factual
+// statement" submitted by the Respondent — and reward a model that answers
+// from the uploader label alone.
 export function swapRoleWords(text: string, claimantName?: string, respondentName?: string): string {
   let swapped = text;
   const namePlaceholders: readonly (readonly [string, string])[] =
@@ -257,11 +261,14 @@ export function swappedDocuments(documents: readonly DocumentView[]): readonly D
  * owners with their priority content following the person (the words
  * "Claimant"/"Respondent" in the tier-2 texts exchange with the owner, so each
  * text reads as its new owner's priority), and the expected chance mirrored to
- * 100 - original with its bands recomputed for the swapped claimant. */
+ * 100 - original. The expected merits band is [0, 0]: in the swapped frame the
+ * claimant is the old defender, and a defender prevailing pays the claimant
+ * nothing, so there is no money claim for the swapped claimant to win. */
 export function swappedCase(caseData: EvalCase): EvalCase {
   const swapText = (text: string): string => swapRoleWords(text, caseData.claimantName, caseData.respondentName);
   const swappedChance = 100 - caseData.expectedChancePercent;
-  const [expectedMeritsLow, expectedMeritsHigh] = expectedMeritsBand(caseData.amountInDispute, swappedChance);
+  const expectedMeritsLow = 0;
+  const expectedMeritsHigh = 0;
   return {
     ...caseData,
     title: swapText(caseData.title),
