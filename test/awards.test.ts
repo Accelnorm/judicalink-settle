@@ -132,6 +132,9 @@ describe("Mode D award adoption", () => {
     expect(awarded.log).toContainEqual({ tag: "ClosedEntry", phase: "Awarded", day: awarded.closedOn });
     expect(alwaysAwardAdoptedByANamedArbitrator(awarded)).toBe(true);
     expect(alwaysAwardRestsOnEvidence(awarded)).toBe(true);
+    expect(reviewQueueEntry({ disputeId: "d-gate", state: disclosed, stage: "awaiting-review", sampleDrawn: false })?.reason).toBe("Mode D: awaiting the arbitrator's adoption");
+    expect(reviewQueueEntry({ disputeId: "d-gate", state: awarded, stage: "awaiting-review", sampleDrawn: false })).toBeUndefined();
+    expect(reviewStatusOf(awarded, "done", false)).toBe("approved");
   });
 
   // spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"
@@ -147,6 +150,9 @@ describe("Mode D award adoption", () => {
     expect(awarded.phase).toBe("Awarded");
     expect(awarded.california).toBe(true);
     expect(alwaysCaliforniaAwardConfirmed(awarded)).toBe(true);
+    expect(awaitingAdoption(disclosed)).toBe(true);
+    expect(reviewStatusOf(confirmed, "awaiting-review", false)).toBe("awaiting-review");
+    expect(reviewQueueEntry({ disputeId: "d-ca", state: awarded, stage: "done", sampleDrawn: false })).toBeUndefined();
 
     const newYork = proposedModeD(20000, false);
     expect(canConfirmPersonalDecision(newYork, "Neutral")).toBe(false);
@@ -178,6 +184,9 @@ describe("Mode D award adoption", () => {
     expect(awarded.current.evidence).toEqual([1]);
     expect(awarded.signatures).toEqual([]);
     expect(alwaysAwardRestsOnEvidence(awarded)).toBe(true);
+    expect(reviewStatusOf(state, "awaiting-review", false)).toBe("awaiting-review");
+    expect(reviewQueueEntry({ disputeId: "d-absent", state, stage: "awaiting-review", sampleDrawn: false })?.reason).toBe("Mode D: awaiting the arbitrator's adoption");
+    expect(reviewStatusOf(awarded, "done", false)).toBe("approved");
   });
 
   // spec/dispute.md, "No Mode D award without a named arbitrator's adoption"
