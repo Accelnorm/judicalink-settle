@@ -132,6 +132,13 @@ describe("MCP OAuth sign-in against the ticket 31 token machinery", () => {
     if (!reuse.ok) expect(reuse.message).toContain("already used");
   });
 
+  it("caps a long client name so the ticket 31 token name built from it still fits its limit", async () => {
+    const store = memoryAdapter();
+    const registered = await registerOAuthClient(store, { clientName: "A".repeat(100), redirectUris: ["https://assistant.example/callback"] });
+    expect(registered.ok).toBe(true);
+    if (registered.ok) expect(registered.client.clientName.length).toBe(84);
+  });
+
   it("refuses read-write approval for a client that asked only to read", async () => {
     const store = memoryAdapter();
     const registered = await registerOAuthClient(store, { redirectUris: ["https://assistant.example/callback"], scope: "disputes:read" });

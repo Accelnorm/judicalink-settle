@@ -98,7 +98,7 @@ export async function registerOAuthClient(
   }
   const scopes = parseRequestedScopes(typeof input.scope === "string" ? input.scope : null);
   if (!scopes.ok) return { ok: false, message: `${scopes.message} Nothing was registered.` };
-  const clientName = typeof input.clientName === "string" && input.clientName.trim() !== "" ? input.clientName.trim().slice(0, 100) : "MCP assistant";
+  const clientName = typeof input.clientName === "string" && input.clientName.trim() !== "" ? input.clientName.trim().slice(0, 84) : "MCP assistant";
   const client: OAuthClientRecord = {
     clientId: randomHex(16),
     clientName,

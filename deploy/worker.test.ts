@@ -4506,6 +4506,9 @@ test("the MCP server: every tool over the party API in demo mode, OAuth approval
   };
   const mcpExpectedTools = ["file_dispute", "create_demo_dispute", "get_dispute_status", "list_dispute_events", "upload_submission", "get_proposal", "send_round_response", "list_pending_human_steps"];
 
+  const rootPage = yield* callJson(`${base}/`);
+  expect(rootPage.headers.get("x-frame-options")).toBe("DENY");
+  expect(rootPage.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
   const protectedResource = yield* callJson(`${base}/.well-known/oauth-protected-resource`);
   expect(protectedResource.status).toBe(200);
   expect(protectedResource.body.resource).toBe(`${base}/mcp`);

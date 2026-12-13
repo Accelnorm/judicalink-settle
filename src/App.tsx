@@ -208,7 +208,7 @@ export function App() {
   const [inbox, setInbox] = useState<readonly DevInboxEntry[]>([]);
   const [dashboard, setDashboard] = useState<readonly DashboardEntry[]>([]);
   const mcpAuthorizeParams = typeof window !== "undefined" && window.location.hash.startsWith("#mcp-authorize?") ? new URLSearchParams(window.location.hash.slice("#mcp-authorize?".length)) : undefined;
-  const [mcpAccess, setMcpAccess] = useState<"read-only" | "read-write">(() => ((mcpAuthorizeParams?.get("scope") ?? "").includes("disputes:write") ? "read-write" : "read-only"));
+  const [mcpAccess, setMcpAccess] = useState<"read-only" | "read-write">("read-only");
   const [mcpScopeMode, setMcpScopeMode] = useState<"all" | "chosen">("all");
   const [mcpDisputes, setMcpDisputes] = useState("");
   const [mcpMessage, setMcpMessage] = useState<string>();

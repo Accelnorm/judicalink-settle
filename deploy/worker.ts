@@ -3859,7 +3859,7 @@ async function handleOAuth(request: Request, env: AppEnv, url: URL): Promise<Res
       body: JSON.stringify({
         userId: record.userId,
         email: record.email,
-        tokenInput: { name: `MCP assistant (${client?.clientName ?? clientId})`, access: record.access, scope: record.scope, disputeIds: record.disputeIds },
+        tokenInput: { name: `MCP assistant (${(client?.clientName ?? clientId).slice(0, 84)})`, access: record.access, scope: record.scope, disputeIds: record.disputeIds },
       }),
     });
     const createdBody = (await created.json()) as { token?: string; error?: string };
