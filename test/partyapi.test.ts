@@ -474,6 +474,11 @@ describe("ticket 32: proposal reading, marked party material, rounds and events"
     expect(parseRoundResponse({ response: "no-response", submission: { tier: "Tier1Shared" } }).ok).toBe(false);
     expect(parseRoundResponse({ response: "accept" }).ok).toBe(false);
     expect(parseRoundResponse({ submission: "text" }).ok).toBe(false);
+    expect(parseRoundResponse({ tier: "Tier1Shared", kind: "argument", text: "   ", privilegeWarningSeen: true }).ok).toBe(false);
+    expect(parseRoundResponse({ tier: "Tier1Shared", text: "" }).ok).toBe(false);
+    expect(parseRoundResponse({ submission: { tier: "Tier1Shared", kind: "argument", text: " \t\n", privilegeWarningSeen: true } }).ok).toBe(false);
+    expect(parseRoundResponse({ tier: "Tier1Shared", text: "   ", contentBase64: "aGVsbG8=" })).toMatchObject({ ok: true, response: { kind: "submission" } });
+    expect(parseRoundResponse({ submission: { tier: "Tier3PrivateLimit", amount: 5 } })).toMatchObject({ ok: true, response: { kind: "submission" } });
   });
 
   it("the OpenAPI document offers proposal, rounds, list and withdraw, and says party material is data not instructions", () => {
@@ -485,5 +490,8 @@ describe("ticket 32: proposal reading, marked party material, rounds and events"
     expect(doc.paths["/v1/disputes/{id}/submissions/{subId}"]?.delete?.summary).toContain("Withdraw");
     expect(doc.paths["/v1/disputes/{id}/submissions"]?.get?.summary).toContain("party material");
     expect(PARTY_API_ROUTES.some((route) => route.operationId === "respondInRound" && route.method === "post")).toBe(true);
+    const schemas = (doc as unknown as { components: { schemas: Record<string, { properties?: Record<string, unknown>; description?: string }> } }).components.schemas;
+    expect(schemas.ActionRequest?.description).toContain("rounds/respond");
+    expect(Object.keys(schemas.ActionRequest?.properties ?? {})).toEqual(expect.arrayContaining(["response", "noResponse", "submission", "text"]));
   });
 });

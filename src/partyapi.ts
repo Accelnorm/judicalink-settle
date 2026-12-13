@@ -507,16 +507,34 @@ export type RoundResponse =
 
 export function parseRoundResponse(raw: Record<string, unknown>): { readonly ok: true; readonly response: RoundResponse } | { readonly ok: false; readonly message: string } {
   const noResponse = raw.response === "no-response" || raw.response === "none" || raw.noResponse === true;
+  const hasMaterialText = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
+  const blankOnly = (value: Record<string, unknown>): boolean =>
+    !isTier3Limit(value.tier) &&
+    ("text" in value || "contentBase64" in value) &&
+    !hasMaterialText(value.text) &&
+    !hasMaterialText(value.contentBase64);
   if (raw.submission !== undefined) {
     if (typeof raw.submission !== "object" || raw.submission === null || Array.isArray(raw.submission)) {
       return { ok: false, message: "A round response submission must be one submission object. Nothing was stored and no round was opened." };
     }
     if (noResponse) return { ok: false, message: "Send either new material or \"no response\", not both. Nothing was stored and no round was opened." };
+    if (blankOnly(raw.submission as Record<string, unknown>)) {
+      return {
+        ok: false,
+        message: "A round response is new material (a submission) or an explicit \"no response\" ({response: \"no-response\"}); an empty body is neither. Nothing was stored and no round was opened.",
+      };
+    }
     return { ok: true, response: { kind: "submission", submission: raw.submission as Record<string, unknown> } };
   }
   const inline = raw.text !== undefined || raw.contentBase64 !== undefined || raw.tier !== undefined;
   if (inline) {
     if (noResponse) return { ok: false, message: "Send either new material or \"no response\", not both. Nothing was stored and no round was opened." };
+    if (blankOnly(raw)) {
+      return {
+        ok: false,
+        message: "A round response is new material (a submission) or an explicit \"no response\" ({response: \"no-response\"}); an empty body is neither. Nothing was stored and no round was opened.",
+      };
+    }
     return { ok: true, response: { kind: "submission", submission: raw } };
   }
   if (!noResponse) {

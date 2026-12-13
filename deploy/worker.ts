@@ -3647,6 +3647,76 @@ const personCanFor = (action: string, state: Dispute, party: ApiParty, body: Rec
 const canRuleFor = (action: string): string =>
   ({ pay: "canPay", sign: "canSign", agree: "canAgree", acknowledge: "canAcknowledge", adopt: "canAdopt", consentModeD: "canAdopt", setPrivateLimit: "canSetPrivateLimit" })[action] ?? "canRefuse";
 
+type PartyContextOk = Extract<PartyContext, { readonly party: ApiParty }>;
+type ParsedRoundResponse = Extract<ReturnType<typeof parseRoundResponse>, { readonly ok: true }>;
+
+async function roundResponseOutcome(args: {
+  readonly env: AppEnv;
+  readonly auth: TokenAuth;
+  readonly rate: Record<string, string>;
+  readonly id: string;
+  readonly ctx: PartyContextOk;
+  readonly before: Dispute;
+  readonly stub: DurableObjectStub;
+  readonly sealMode: string;
+  readonly parsed: ParsedRoundResponse;
+}): Promise<Response> {
+  const { env, auth, rate, id, ctx, before, stub, sealMode, parsed } = args;
+  if (!canRespond(before, ctx.party)) {
+    await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
+    return apiError(
+      "precondition_refused",
+      "A round response is sent only while a proposal stands delivered, within the round limits and before the deadline: the rules do not allow responding now. Nothing was stored and no round was opened.",
+      409,
+      "At most 3 rounds",
+      rate,
+    );
+  }
+  if (parsed.response.kind === "no-response") {
+    await appendTokenAudit(env, id, auth, ctx.party, "noResponse", true, before.log.length, before.log.length);
+    const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
+    return json({ accepted: true, action: "respond", responseKind: "no-response", ...status });
+  }
+  let submissionView: unknown;
+  if (parsed.response.kind === "submission") {
+    const submission = parsed.response.submission;
+    if (isBindingApiAction("submit", submission)) {
+      const steps = await humanStepsWithLinks(env, id, [{ kind: "set-private-limit", needed: "Set or change this party's private limit (optional, tier 3).", party: ctx.party, deadline: before.deadline >= 0 ? before.deadline : null }], Date.now());
+      await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
+      return apiError("binding_act_requires_person", "Setting or changing a private limit comes from a verified person, never from an API token. Open the human-step link signed in as yourself and act in the web app; the link alone grants nothing.", 403, BINDING_RULE_NAME, rate, { humanSteps: steps });
+    }
+    const answer = await stub.fetch(
+      new Request(`http://dispute/api/disputes/${id}/submissions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
+        body: JSON.stringify(submission),
+      }),
+    );
+    const subBody = (await answer.json()) as { error?: string; submission?: unknown };
+    if (!answer.ok) {
+      await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
+      return apiError("submission_refused", subBody.error ?? "The round-response submission was refused. Nothing was stored and no round was opened.", answer.status, "Story: Submit material in three tiers", rate);
+    }
+    submissionView = subBody.submission;
+  }
+  const answer = await stub.fetch(
+    new Request(`http://dispute/api/disputes/${id}/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken", "x-seal-mode": sealMode },
+      body: JSON.stringify({ type: "respond" }),
+    }),
+  );
+  const body = (await answer.json()) as { accepted?: boolean; error?: string; state?: Dispute };
+  const after = body.state ?? (await stateOfDispute(stub));
+  await appendTokenAudit(env, id, auth, ctx.party, "respond", answer.ok && body.accepted !== false, before.log.length, after.log.length);
+  if (!answer.ok || body.accepted === false) {
+    return apiError("precondition_refused", body.error ?? "The rules do not allow responding now. Nothing was opened.", answer.status === 200 ? 409 : answer.status, "At most 3 rounds", rate);
+  }
+  if (ctx.record !== undefined) await syncRegistryState(env, id, after);
+  const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
+  return json({ accepted: true, action: "respond", responseKind: parsed.response.kind, ...(submissionView === undefined ? {} : { submission: submissionView }), ...status });
+}
+
 const idemChains = new Map<string, Promise<unknown>>();
 
 async function withIdempotency(
@@ -4062,10 +4132,17 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
         }
         return apiError("precondition_refused", "The rules do not allow this act now, for a person either. Nothing was changed.", 409, canRuleFor(action), rate);
       }
+      if (action === "respond") {
+        const roundRaw: Record<string, unknown> = { ...read.value };
+        delete roundRaw.action;
+        const parsed = parseRoundResponse(roundRaw);
+        if (!parsed.ok) return apiError("invalid_round_response", parsed.message, 400, "At most 3 rounds", rate);
+        return roundResponseOutcome({ env, auth, rate, id, ctx, before, stub, sealMode, parsed });
+      }
       const eventFor = (): unknown => {
         if (action === "askExtension") return typeof read.value.until === "number" ? { type: "askExtension", until: read.value.until } : undefined;
         if (action === "chooseModel") return read.value.provider === "Claude" || read.value.provider === "Gemini" ? { type: "chooseModel", provider: read.value.provider } : undefined;
-        const types: Record<string, string> = { join: "join", respond: "respond", giveFailureNotice: "giveFailureNotice", flag: "flag", askReviewOff: "askReviewOff", askCrossCheck: "askCrossCheck", withdrawCrossCheck: "withdrawCrossCheck" };
+        const types: Record<string, string> = { join: "join", giveFailureNotice: "giveFailureNotice", flag: "flag", askReviewOff: "askReviewOff", askCrossCheck: "askCrossCheck", withdrawCrossCheck: "withdrawCrossCheck" };
         const type = types[action];
         return type === undefined ? undefined : { type };
       };
@@ -4082,7 +4159,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
         return json({ accepted: true, action, ...status });
       }
       const event = eventFor();
-      if (event === undefined) return apiError("invalid_action", "Name a dispute action this party may send: join, respond, askExtension (with until), giveFailureNotice, flag, askReviewOff, chooseModel (with provider), askCrossCheck, withdrawCrossCheck, startLiveRun or stepLiveRun.", 400, undefined, rate);
+      if (event === undefined) return apiError("invalid_action", "Name a dispute action this party may send: join, respond (with new material, or {response: \"no-response\"}), askExtension (with until), giveFailureNotice, flag, askReviewOff, chooseModel (with provider), askCrossCheck, withdrawCrossCheck, startLiveRun or stepLiveRun.", 400, undefined, rate);
       if (action === "flag" || action === "askReviewOff") {
         const suffix = action === "flag" ? "/review/flag" : "/review/ask-off";
         const answer = await stub.fetch(
@@ -4270,59 +4347,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       const stub = stubFor(env, id);
       if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
       const before = await stateOfDispute(stub);
-      if (!canRespond(before, ctx.party)) {
-        await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
-        return apiError(
-          "precondition_refused",
-          "A round response is sent only while a proposal stands delivered, within the round limits and before the deadline: the rules do not allow responding now. Nothing was stored and no round was opened.",
-          409,
-          "At most 3 rounds",
-          rate,
-        );
-      }
-      if (parsed.response.kind === "no-response") {
-        await appendTokenAudit(env, id, auth, ctx.party, "noResponse", true, before.log.length, before.log.length);
-        const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
-        return json({ accepted: true, action: "respond", responseKind: "no-response", ...status });
-      }
-      let submissionView: unknown;
-      if (parsed.response.kind === "submission") {
-        const submission = parsed.response.submission;
-        if (isBindingApiAction("submit", submission)) {
-          const steps = await humanStepsWithLinks(env, id, [{ kind: "set-private-limit", needed: "Set or change this party's private limit (optional, tier 3).", party: ctx.party, deadline: before.deadline >= 0 ? before.deadline : null }], Date.now());
-          await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
-          return apiError("binding_act_requires_person", "Setting or changing a private limit comes from a verified person, never from an API token. Open the human-step link signed in as yourself and act in the web app; the link alone grants nothing.", 403, BINDING_RULE_NAME, rate, { humanSteps: steps });
-        }
-        const answer = await stub.fetch(
-          new Request(`http://dispute/api/disputes/${id}/submissions`, {
-            method: "POST",
-            headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
-            body: JSON.stringify(submission),
-          }),
-        );
-        const subBody = (await answer.json()) as { error?: string; submission?: unknown };
-        if (!answer.ok) {
-          await appendTokenAudit(env, id, auth, ctx.party, "respond", false, before.log.length, before.log.length);
-          return apiError("submission_refused", subBody.error ?? "The round-response submission was refused. Nothing was stored and no round was opened.", answer.status, "Story: Submit material in three tiers", rate);
-        }
-        submissionView = subBody.submission;
-      }
-      const answer = await stub.fetch(
-        new Request(`http://dispute/api/disputes/${id}/events`, {
-          method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken", "x-seal-mode": sealMode },
-          body: JSON.stringify({ type: "respond" }),
-        }),
-      );
-      const body = (await answer.json()) as { accepted?: boolean; error?: string; state?: Dispute };
-      const after = body.state ?? (await stateOfDispute(stub));
-      await appendTokenAudit(env, id, auth, ctx.party, "respond", answer.ok && body.accepted !== false, before.log.length, after.log.length);
-      if (!answer.ok || body.accepted === false) {
-        return apiError("precondition_refused", body.error ?? "The rules do not allow responding now. Nothing was opened.", answer.status === 200 ? 409 : answer.status, "At most 3 rounds", rate);
-      }
-      if (ctx.record !== undefined) await syncRegistryState(env, id, after);
-      const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
-      return json({ accepted: true, action: "respond", responseKind: parsed.response.kind, ...(submissionView === undefined ? {} : { submission: submissionView }), ...status });
+      return roundResponseOutcome({ env, auth, rate, id, ctx, before, stub, sealMode, parsed });
     });
   }
 
