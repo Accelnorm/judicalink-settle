@@ -68,7 +68,7 @@ type Dispute = {
   rulesVersion: int, amount: int, fee: int, paid: Set[Actor], noticeAcknowledged: Set[Actor],
   today: int, joinBy: int, serviceMethod: str, serviceRecipient: str, serviceServedAtMs: int, serviceEvidence: str,
   joined: bool, respondentAbsent: bool,
-  modelAsks: Set[Actor], askedModel: Provider, model: Provider, crossCheckAsked: bool,
+  modelAsks: Set[Actor], askedModel: Provider, model: Provider, crossCheckAsks: Set[Actor],
   round: int, current: Proposal, deadline: int, extensionAsks: Set[Actor], extensionTo: int,
   reviewOffAsks: Set[Actor], flagged: bool, sampled: bool, approved: bool, neutral: int,
   signatures: Set[Actor], verified: Set[Actor], verificationDecided: bool,
@@ -85,7 +85,7 @@ pure val initial: Dispute = {
   rulesVersion: 0, amount: 0, fee: 0, paid: Set(), noticeAcknowledged: Set(),
   today: 0, joinBy: -1, serviceMethod: "", serviceRecipient: "", serviceServedAtMs: -1, serviceEvidence: "",
   joined: false, respondentAbsent: false,
-  modelAsks: Set(), askedModel: Claude, model: Claude, crossCheckAsked: false,
+  modelAsks: Set(), askedModel: Claude, model: Claude, crossCheckAsks: Set(),
   round: 0, current: noProposal, deadline: -1, extensionAsks: Set(), extensionTo: -1,
   reviewOffAsks: Set(), flagged: false, sampled: false, approved: false, neutral: -1,
   signatures: Set(), verified: Set(), verificationDecided: false,
@@ -110,7 +110,7 @@ pure def alwaysADraftIsBlank(d: Dispute): bool =
   d.phase == Draft implies
     (not(d.demo) and d.terms == defaultTerms and d.model == Claude and d.modelAsks.size() == 0 and d.paid.size() == 0
       and d.serviceMethod == "" and d.serviceRecipient == "" and d.serviceServedAtMs < 0 and d.serviceEvidence == ""
-      and not(d.joined) and not(d.respondentAbsent) and d.deadline < 0 and d.closedOn < 0 and not(d.crossCheckAsked))
+      and not(d.joined) and not(d.respondentAbsent) and d.deadline < 0 and d.closedOn < 0 and d.crossCheckAsks.size() == 0)
 pure def alwaysNothingRunsBeforeOpen(d: Dispute): bool =
   isBeforeOpen(d.phase) implies
     (d.round == 0 and d.current.version == 0 and not(d.current.crossCheckRan) and not(d.current.escalated)
@@ -473,7 +473,7 @@ pure val evidenceValues = Set(List(), List(1), List(1, 2))
 pure def canDraft(d: Dispute, by: Actor, merits: int, evidence: List[int], second: int): bool =
   by == Platform and d.phase == Drafting and evidence.length() > 0 and merits >= 0
 pure def draft(d: Dispute, by: Actor, merits: int, evidence: List[int], second: int): Dispute =
-  val ran = not(d.demo) and crossCheckApplies(d.amount, d.terms.crossCheck or d.crossCheckAsked)
+  val ran = not(d.demo) and crossCheckApplies(d.amount, d.terms.crossCheck or d.crossCheckAsks.size() > 0)
   val p = { version: d.current.version + 1, merits: merits, evidence: evidence, plan: runPlan(d.model), modelVersion: modelVersion(d.model),
             crossCheckRan: ran, escalated: ran and gapEscalates(merits, second),
             reviewedByPerson: false, respondentAbsent: d.respondentAbsent, demoStamp: d.demo }
@@ -526,13 +526,17 @@ pure val eval_witness_sometimesDemoProposalDelivered = (("openDemo", Platform, 1
 
 ### The cross-check runs only above $1M, when a party or the clause turned it on
 
-A party may ask before the first run, and may withdraw that ask before
-the first run too, so a party-asked cross-check whose second provider
-is switched off for real disputes never strands a dispute: withdrawing
-it lets the first model run alone where the clause did not turn the
-cross-check on. The draft records whether the cross-check ran,
-from the amount, the clause (`terms.crossCheck`) or a party's ask
-(`crossCheckAsked`) on the state `draft` was applied to. The second
+A party may ask before the first run, and may withdraw their own ask
+before the first run too: each party's ask is recorded separately, so
+neither party can withdraw the other's ask, and the cross-check runs
+while the clause turned it on or any party's ask is still in place.
+Withdrawing their own ask lets a party-asked cross-check whose second
+provider is switched off for real disputes not strand the dispute:
+where the clause did not turn the cross-check on and no other party's
+ask remains, withdrawing lets the first model run alone. The draft
+records whether the cross-check ran, from the amount, the clause
+(`terms.crossCheck`) or a party's ask (`crossCheckAsks`) on the state
+`draft` was applied to. The second
 model is the other provider (`secondProviderOf`); its full run, built
 by the shell from the tier-1-only builders, is outside-world behaviour
 tested at the boundary. The second merits number reaches the reviewer
@@ -542,16 +546,21 @@ only whether the cross-check ran and whether it escalated.
 ```quint
 pure def canAskCrossCheck(d: Dispute, by: Actor): bool =
   isParty(by) and not(d.demo) and d.amount > CROSS_CHECK_FLOOR and d.round == 0 and not(isClosed(d.phase)) and d.phase != Draft
-pure def askCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsked: true }
+pure def askCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsks: d.crossCheckAsks.union(Set(by)) }
 pure def canWithdrawCrossCheck(d: Dispute, by: Actor): bool =
   isParty(by) and not(d.demo) and d.amount > CROSS_CHECK_FLOOR and d.round == 0 and not(isClosed(d.phase)) and d.phase != Draft
-pure def withdrawCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsked: false }
+    and d.crossCheckAsks.contains(by)
+pure def withdrawCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsks: d.crossCheckAsks.exclude(Set(by)) }
+pure def lawOnlyOwnCrossCheckAskWithdraws(d: Dispute, by: Actor): bool =
+  isParty(by) implies
+    ((d.crossCheckAsks.contains(otherParty(by)) implies withdrawCrossCheck(d, by).crossCheckAsks.contains(otherParty(by)))
+      and not(withdrawCrossCheck(d, by).crossCheckAsks.contains(by)))
 pure def secondProviderOf(d: Dispute): Provider = otherProvider(d.model)
 pure def alwaysCrossCheckOnlyWhenApplies(d: Dispute): bool =
-  d.current.crossCheckRan implies (d.amount > CROSS_CHECK_FLOOR and (d.terms.crossCheck or d.crossCheckAsked))
+  d.current.crossCheckRan implies (d.amount > CROSS_CHECK_FLOOR and (d.terms.crossCheck or d.crossCheckAsks.size() > 0))
 pure def stepDraftingRecordsTheCrossCheck(before: Dispute, after: Dispute): bool =
   (before.phase == Drafting and after.current.version != before.current.version) implies
-    (after.current.crossCheckRan == (not(before.demo) and crossCheckApplies(before.amount, before.terms.crossCheck or before.crossCheckAsked)))
+    (after.current.crossCheckRan == (not(before.demo) and crossCheckApplies(before.amount, before.terms.crossCheck or before.crossCheckAsks.size() > 0)))
 pure def sometimesCrossCheckEscalated(d: Dispute): bool = d.current.escalated
 pure val eval_witness_sometimesCrossCheckEscalated = (("file", Claimant, sampleFiling(Services, true, { ...defaultTerms, crossCheck: true, review: ReviewOff }, 2000000, false)), ("pay", Claimant), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent), ("pay", Respondent), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 1))
 ```

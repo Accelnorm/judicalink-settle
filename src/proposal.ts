@@ -83,9 +83,9 @@ export function providerRunGate(state: Dispute, geminiRealAllowed: boolean): Liv
   return { ok: true };
 }
 
-/** Whether the cross-check applies to this dispute, by the generated definition: above $1M, not a demo, and the clause or a party turned it on. */
+/** Whether the cross-check applies to this dispute, by the generated definition: above $1M, not a demo, and the clause or any party's ask still in place turned it on. */
 export function crossCheckAppliesTo(state: Dispute): boolean {
-  return !state.demo && crossCheckApplies(state.amount, state.terms.crossCheck || state.crossCheckAsked);
+  return !state.demo && crossCheckApplies(state.amount, state.terms.crossCheck || state.crossCheckAsks.length > 0);
 }
 
 /**
@@ -103,7 +103,7 @@ export function crossCheckRunGate(state: Dispute, geminiRealAllowed: boolean): L
       reason: "cross-check-provider-off",
       message: state.terms.crossCheck
         ? "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. The clause turned the cross-check on, so it runs once Gemini is switched on."
-        : "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. A party may withdraw the cross-check ask before the first run so this dispute can run on its first model alone.",
+        : "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. The party who asked may withdraw the cross-check ask before the first run so this dispute can run on its first model alone.",
     };
   }
   return { ok: true };

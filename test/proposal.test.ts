@@ -671,19 +671,28 @@ describe("live Mode B proposal", () => {
     expect(crossCheckRunGate(joinedLarge, true)).toEqual({ ok: true });
     expect(canAskCrossCheck(joinedLarge, "Claimant")).toBe(true);
     const asked = askCrossCheck(joinedLarge, "Claimant");
-    expect(asked.crossCheckAsked).toBe(true);
-    expect(canWithdrawCrossCheck(asked, "Respondent")).toBe(true);
-    expect(withdrawCrossCheck(asked, "Respondent").crossCheckAsked).toBe(false);
+    expect(asked.crossCheckAsks).toEqual(["Claimant"]);
+    // Only the party who asked may withdraw their own ask; the other party cannot cancel it.
+    expect(canWithdrawCrossCheck(asked, "Respondent")).toBe(false);
+    expect(withdrawCrossCheck(asked, "Respondent").crossCheckAsks).toEqual(["Claimant"]);
+    expect(canWithdrawCrossCheck(asked, "Claimant")).toBe(true);
+    expect(withdrawCrossCheck(asked, "Claimant").crossCheckAsks).toEqual([]);
     // The clause turned this cross-check on, so withdrawing a party ask cannot turn it off.
-    expect(crossCheckAppliesTo(withdrawCrossCheck(asked, "Respondent"))).toBe(true);
+    expect(crossCheckAppliesTo(withdrawCrossCheck(asked, "Claimant"))).toBe(true);
     const partyTerms = { ...sampleFiling.terms, review: "ReviewOff" as const };
     const partyFiled = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 2000000, terms: partyTerms });
     const partyServed = recordService(pay(partyFiled, "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     const partyJoined = join(pay(acknowledge(partyServed, "Respondent"), "Respondent"), "Respondent");
     expect(crossCheckAppliesTo(partyJoined)).toBe(false);
     const partyAsked = askCrossCheck(partyJoined, "Respondent");
+    expect(partyAsked.crossCheckAsks).toEqual(["Respondent"]);
     expect(crossCheckAppliesTo(partyAsked)).toBe(true);
-    expect(crossCheckAppliesTo(withdrawCrossCheck(partyAsked, "Claimant"))).toBe(false);
+    expect(canWithdrawCrossCheck(partyAsked, "Claimant")).toBe(false);
+    expect(crossCheckAppliesTo(withdrawCrossCheck(partyAsked, "Claimant"))).toBe(true);
+    expect(crossCheckAppliesTo(withdrawCrossCheck(partyAsked, "Respondent"))).toBe(false);
+    const bothAsked = askCrossCheck(partyAsked, "Claimant");
+    expect(bothAsked.crossCheckAsks).toEqual(["Respondent", "Claimant"]);
+    expect(crossCheckAppliesTo(withdrawCrossCheck(bothAsked, "Claimant"))).toBe(true);
 
     const escalated = draft(startRun(asked, "Platform"), "Platform", 300000, [1], secondMerits);
     expect(escalated.current.crossCheckRan).toBe(true);

@@ -3017,16 +3017,19 @@ test("the cross-check: a party asks above $1M through their session, the gated s
   expect((yield* post(`/api/disputes/${id}/cross-check`, { action: "maybe" }, claimantCookie)).status).toBe(400);
   const directAsk = yield* send(base, id, "Claimant", { type: "askCrossCheck" });
   expect(directAsk.status).toBe(409);
-  expect(directAsk.body.state?.crossCheckAsked).toBe(false);
+  expect(directAsk.body.state?.crossCheckAsks).toEqual([]);
   const asked = yield* post(`/api/disputes/${id}/cross-check`, { action: "ask" }, claimantCookie);
   expect(asked.status).toBe(200);
-  expect(asked.body.state?.crossCheckAsked).toBe(true);
-  const withdrawn = yield* post(`/api/disputes/${id}/cross-check`, { action: "withdraw" }, respondentCookie);
+  expect(asked.body.state?.crossCheckAsks).toEqual(["Claimant"]);
+  const otherWithdraw = yield* post(`/api/disputes/${id}/cross-check`, { action: "withdraw" }, respondentCookie);
+  expect(otherWithdraw.status).toBe(409);
+  expect(otherWithdraw.body.state?.crossCheckAsks).toEqual(["Claimant"]);
+  const withdrawn = yield* post(`/api/disputes/${id}/cross-check`, { action: "withdraw" }, claimantCookie);
   expect(withdrawn.status).toBe(200);
-  expect(withdrawn.body.state?.crossCheckAsked).toBe(false);
+  expect(withdrawn.body.state?.crossCheckAsks).toEqual([]);
   const reAsked = yield* post(`/api/disputes/${id}/cross-check`, { action: "ask" }, respondentCookie);
   expect(reAsked.status).toBe(200);
-  expect(reAsked.body.state?.crossCheckAsked).toBe(true);
+  expect(reAsked.body.state?.crossCheckAsks).toEqual(["Respondent"]);
 
   expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text: "Shared t16 claimant note: the invoice was due.", privilegeWarningSeen: true }, claimantCookie)).status).toBe(201);
   expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "argument", text: "Shared t16 respondent note: the work was delivered.", privilegeWarningSeen: true }, respondentCookie)).status).toBe(201);

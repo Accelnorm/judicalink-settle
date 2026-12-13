@@ -604,7 +604,7 @@ export function App() {
       const answer = await withdrawCrossCheck(id);
       changes.current += 1;
       setDispute(answer);
-      setLiveMessage("Your cross-check ask is withdrawn before the first run: this dispute runs on its first model alone, unless the clause turned the cross-check on.");
+      setLiveMessage("Your cross-check ask is withdrawn before the first run: only your own ask was removed, and this dispute runs on its first model alone unless the clause turned the cross-check on or the other party's ask remains.");
       setLiveRun(await loadLiveRun(id));
     });
 
@@ -1661,17 +1661,17 @@ export function App() {
               )}
               {!dispute.demo && (
                 <p data-testid="cross-check-choice">
-                  Cross-check for disputes over $1M: {dispute.amount > 1000000 ? (dispute.terms.crossCheck ? "the clause turned it on, so the other provider runs as a second model beside this dispute's model" : dispute.crossCheckAsked ? "a party asked for it, so the other provider will run as a second model beside this dispute's model" : "neither the clause nor a party has turned it on, so only this dispute's model runs") : "this dispute is not over $1M, so no cross-check runs on it"}
-                  {dispute.amount > 1000000 && dispute.crossCheckAsked && !dispute.terms.crossCheck ? ", and it can be withdrawn before the first run" : ""}
+                  Cross-check for disputes over $1M: {dispute.amount > 1000000 ? (dispute.terms.crossCheck ? "the clause turned it on, so the other provider runs as a second model beside this dispute's model" : dispute.crossCheckAsks.length > 0 ? `a party asked for it (recorded from: ${dispute.crossCheckAsks.join(", ")}), so the other provider will run as a second model beside this dispute's model` : "neither the clause nor a party has turned it on, so only this dispute's model runs") : "this dispute is not over $1M, so no cross-check runs on it"}
+                  {dispute.amount > 1000000 && dispute.crossCheckAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant") ? ", and you can withdraw your own ask before the first run — neither party can withdraw the other's" : ""}
                   {dispute.amount > 1000000 ? `. If the two merits numbers differ by more than 10%, the proposal escalates to a human reviewer, who sees both numbers before approving; the one proposal both parties receive states whether the cross-check ran and whether it escalated, and carries no second number.` : ""}
                 </p>
               )}
-              {!dispute.demo && canAskCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && !dispute.crossCheckAsked && !dispute.terms.crossCheck && (
+              {!dispute.demo && canAskCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && !dispute.crossCheckAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant") && !dispute.terms.crossCheck && (
                 <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAskCrossCheck()}>
                   Ask for a cross-check (second model)
                 </button>
               )}
-              {!dispute.demo && dispute.crossCheckAsked && !dispute.terms.crossCheck && canWithdrawCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && (
+              {!dispute.demo && canWithdrawCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && (
                 <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doWithdrawCrossCheck()}>
                   Withdraw my cross-check ask (before the first run)
                 </button>
