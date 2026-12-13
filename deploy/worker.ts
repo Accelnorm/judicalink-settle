@@ -167,7 +167,7 @@ import { partyApiOpenApi } from "../src/openapi.ts";
 import { PLATFORM_RULES_VERSIONS, rulesTextHash } from "../src/clauseContent.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
-import { EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
+import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
@@ -292,10 +292,10 @@ const AWARD_DISCLOSURE_KEY = "awardDisclosure";
 const companyNameKey = (party: string): string => `companyName:${party}`;
 const COMPANY_CHECKS_KEY = "companyChecks";
 
-/** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. */
+/** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. The 7-year keys are the encrypted record keys of src/documents.ts: encrypted at rest under the dispute's key, deleted with it. */
 const RETENTION_DOCUMENT_KEYS = [RUN_KEY, LIVE_RUN_KEY] as const;
-const RETENTION_RECORD_KEYS = [LIVE_PROPOSAL_KEY, DELIVERED_PROPOSAL_KEY, QUOTED_DOCS_KEY, REVIEW_KEY, AWARD_DISCLOSURE_KEY, COMPANY_CHECKS_KEY, "fakeChainAnchors"] as const;
-const RETENTION_RECORD_PREFIXES = ["esignEnvelope:", "awardSignature:", "companyName:", "anchorSigner:", "releaseNotice:"] as const;
+const RETENTION_RECORD_KEYS = ENCRYPTED_RECORD_KEYS;
+const RETENTION_RECORD_PREFIXES = ENCRYPTED_RECORD_PREFIXES;
 
 /** One recorded company check beside the dispute: which company was checked, from where its name came, and how it came back. */
 interface StoredCompanyCheck {
@@ -900,13 +900,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
     this.ctx.storage.kv.put(LIVE_RUN_KEY, JSON.stringify(run));
   }
 
-  private readLiveProposal(): StoredProposal | undefined {
-    const raw = this.ctx.storage.kv.get<string>(LIVE_PROPOSAL_KEY);
+  private async readLiveProposal(): Promise<StoredProposal | undefined> {
+    const raw = await this.documentStore().encryptedText(LIVE_PROPOSAL_KEY);
     return raw === undefined ? undefined : (JSON.parse(raw) as StoredProposal);
   }
 
-  private readDeliveredProposal(): StoredProposal | undefined {
-    const raw = this.ctx.storage.kv.get<string>(DELIVERED_PROPOSAL_KEY);
+  private async saveLiveProposal(proposal: StoredProposal): Promise<void> {
+    await this.documentStore().putEncryptedText(LIVE_PROPOSAL_KEY, JSON.stringify(proposal));
+  }
+
+  private async readDeliveredProposal(): Promise<StoredProposal | undefined> {
+    const raw = await this.documentStore().encryptedText(DELIVERED_PROPOSAL_KEY);
     return raw === undefined ? undefined : (JSON.parse(raw) as StoredProposal);
   }
 
@@ -915,15 +919,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
    * delivered on this state, its bytes are kept under the delivered-proposal key, so a later undelivered
    * draft replacing it, or a send-back deleting it, never changes what a later seal covers.
    */
-  private rememberDeliveredProposal(state: Dispute): void {
-    const live = this.readLiveProposal();
+  private async rememberDeliveredProposal(state: Dispute): Promise<void> {
+    const live = await this.readLiveProposal();
     if (live !== undefined && this.proposalDeliveredFor(state, live.version)) {
-      this.ctx.storage.kv.put(DELIVERED_PROPOSAL_KEY, JSON.stringify(live));
+      await this.documentStore().putEncryptedText(DELIVERED_PROPOSAL_KEY, JSON.stringify(live));
     }
   }
 
-  private readQuotedDocIds(): { readonly version: number; readonly ids: number[] } {
-    const raw = this.ctx.storage.kv.get<string>(QUOTED_DOCS_KEY);
+  private async readQuotedDocIds(): Promise<{ readonly version: number; readonly ids: number[] }> {
+    const raw = await this.documentStore().encryptedText(QUOTED_DOCS_KEY);
     if (raw === undefined) return { version: 0, ids: [] };
     try {
       const parsed = JSON.parse(raw) as { version?: unknown; ids?: unknown };
@@ -938,9 +942,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   /** Keeps, across versions, the ids of documents any delivered proposal cited or quoted, so withdrawal stays barred for them after a newer version replaces the bytes that quoted them. */
   private async rememberQuotedDocIds(state: Dispute): Promise<void> {
-    const live = this.readLiveProposal();
+    const live = await this.readLiveProposal();
     if (live === undefined || !this.proposalDeliveredFor(state, live.version)) return;
-    const record = this.readQuotedDocIds();
+    const record = await this.readQuotedDocIds();
     if (record.version === live.version) return;
     let content: ProposalContent;
     try {
@@ -957,17 +961,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
         docs.map((doc) => ({ id: doc.id, text: doc.extractedText, translation: doc.translation })),
       ),
     ]);
-    this.ctx.storage.kv.put(QUOTED_DOCS_KEY, JSON.stringify({ version: live.version, ids: [...ids] }));
+    await this.documentStore().putEncryptedText(QUOTED_DOCS_KEY, JSON.stringify({ version: live.version, ids: [...ids] }));
   }
 
-  private readReview(): StoredReview | undefined {
-    const raw = this.ctx.storage.kv.get<string>(REVIEW_KEY);
+  private async readReview(): Promise<StoredReview | undefined> {
+    const raw = await this.documentStore().encryptedText(REVIEW_KEY);
     return raw === undefined ? undefined : (JSON.parse(raw) as StoredReview);
   }
 
   /** Saves a version's review record, keeping earlier versions' records as history beside it. */
-  private saveReview(record: StoredReview): void {
-    const existing = this.readReview();
+  private async saveReview(record: StoredReview): Promise<void> {
+    const existing = await this.readReview();
     const assigned = {
       assignedReviewerEmail: record.assignedReviewerEmail ?? existing?.assignedReviewerEmail,
       assignedVia: record.assignedVia ?? existing?.assignedVia,
@@ -975,10 +979,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     };
     if (existing !== undefined && existing.version !== record.version) {
       const { past: _past, ...earlier } = existing;
-      this.ctx.storage.kv.put(REVIEW_KEY, JSON.stringify({ ...assigned, ...record, past: [...(existing.past ?? []), earlier, ...(record.past ?? [])] }));
+      await this.documentStore().putEncryptedText(REVIEW_KEY, JSON.stringify({ ...assigned, ...record, past: [...(existing.past ?? []), earlier, ...(record.past ?? [])] }));
       return;
     }
-    this.ctx.storage.kv.put(REVIEW_KEY, JSON.stringify({ ...assigned, ...record, past: record.past ?? existing?.past ?? [] }));
+    await this.documentStore().putEncryptedText(REVIEW_KEY, JSON.stringify({ ...assigned, ...record, past: record.past ?? existing?.past ?? [] }));
   }
 
   private rosterSelection(): RosterSelection {
@@ -1026,8 +1030,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const applied = await this.apply({ type: "assignNeutral", neutral: selection.chosen, how: selection.how }, platform);
     if ("error" in applied) return { state: applied.state, assigned: false };
     const profile = profileById(selection.chosen);
-    const record = this.readReview();
-    this.saveReview({
+    const record = await this.readReview();
+    await this.saveReview({
       ...(record !== undefined && record.version === applied.state.current.version ? record : {}),
       version: applied.state.current.version,
       assignedReviewerEmail: profile?.devReviewerEmail ?? record?.assignedReviewerEmail,
@@ -1236,9 +1240,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   /** The party-visible review status and label: status only, never queue internals or the sample draw. */
-  private reviewView(state: Dispute, run: StoredLiveRun | undefined): { status: string; label: string | null; sampleDrawn: boolean } {
-    const record = this.readReview();
-    const stored = this.readLiveProposal();
+  private async reviewView(state: Dispute, run: StoredLiveRun | undefined): Promise<{ status: string; label: string | null; sampleDrawn: boolean }> {
+    const record = await this.readReview();
+    const stored = await this.readLiveProposal();
     let label: string | null = null;
     if (stored !== undefined) {
       try {
@@ -1434,9 +1438,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     for (const entry of state.log) {
       if (entry.tag === "ProposalEntry") for (const id of entry.evidence) citedIds.add(id);
     }
-    for (const id of this.readQuotedDocIds().ids) citedIds.add(id);
+    for (const id of (await this.readQuotedDocIds()).ids) citedIds.add(id);
     const proposalTexts: string[] = [];
-    for (const stored of [this.readLiveProposal(), this.readDeliveredProposal()]) {
+    for (const stored of [await this.readLiveProposal(), await this.readDeliveredProposal()]) {
       if (stored === undefined) continue;
       try {
         const content = JSON.parse(stored.bytes) as ProposalContent;
@@ -1492,7 +1496,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   /** After an event is recorded: the delivered proposal is remembered, release notices (and any seal) issue, and retention is swept to the new state. */
   private async afterRecorded(state: Dispute): Promise<void> {
-    this.rememberDeliveredProposal(state);
+    await this.rememberDeliveredProposal(state);
     await this.rememberQuotedDocIds(state).catch(() => undefined);
     await this.issueReleaseNotices(state).catch(() => undefined);
     await this.retentionSweep(state).catch(() => undefined);
@@ -1558,12 +1562,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
       reason: releaseReasonOf(state),
       issuedAtMs: Date.now(),
     });
-    await recordReleaseNotices(kvAdapter(this.ctx.storage.kv), entries);
-    this.rememberDeliveredProposal(state);
+    await recordReleaseNotices(this.documentStore().encryptedAdapter(), entries);
+    await this.rememberDeliveredProposal(state);
     if (state.terms.costPenalty) {
-      const live = this.readLiveProposal();
+      const live = await this.readLiveProposal();
       const proposal =
-        live !== undefined && this.proposalDeliveredFor(state, live.version) ? live : this.readDeliveredProposal();
+        live !== undefined && this.proposalDeliveredFor(state, live.version) ? live : await this.readDeliveredProposal();
       if (proposal !== undefined && proposal.version > 0) {
         await sealRejectedProposal({
           store: this.documentStore(),
@@ -1598,14 +1602,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
    * read-only mainnet RPC everywhere the worker is served for real, and the dev fake wallets' recorded
    * answers on a localhost dev run.
    */
-  private chainReader(): ChainAnchorReader {
-    if (!this.sealRealMode) return this.fakeChainReaderSync();
+  private async chainReader(): Promise<ChainAnchorReader> {
+    if (!this.sealRealMode) return this.fakeChainReader();
     return new HttpChainAnchorReader(PUBLIC_CHAIN_RPC.ethereum, PUBLIC_CHAIN_RPC.solana);
   }
 
   /** The fake wallets' recorded anchor answers for this dispute, as a recorded-responses chain reader. */
-  private fakeChainReaderSync(): RecordedChainAnchorReader {
-    const raw = this.ctx.storage.kv.get<string>("fakeChainAnchors");
+  private async fakeChainReader(): Promise<RecordedChainAnchorReader> {
+    const raw = await this.documentStore().encryptedText("fakeChainAnchors");
     let ethereum: Record<string, ChainAnchorStatus> = {};
     let solana: Record<string, ChainAnchorStatus> = {};
     if (raw !== undefined) {
@@ -1622,7 +1626,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private async rememberFakeAnchor(chain: "Ethereum" | "Solana", txId: string, data: string, signer?: string): Promise<void> {
-    const raw = this.ctx.storage.kv.get<string>("fakeChainAnchors");
+    const raw = await this.documentStore().encryptedText("fakeChainAnchors");
     let parsed: { ethereum: Record<string, ChainAnchorStatus>; solana: Record<string, ChainAnchorStatus> } = { ethereum: {}, solana: {} };
     if (raw !== undefined) {
       try {
@@ -1634,7 +1638,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     if (chain === "Ethereum") parsed.ethereum[txId] = { finalized: true, data, signer };
     else parsed.solana[txId] = { finalized: true, data, signer };
-    this.ctx.storage.kv.put("fakeChainAnchors", JSON.stringify(parsed));
+    await this.documentStore().putEncryptedText("fakeChainAnchors", JSON.stringify(parsed));
   }
 
   /**
@@ -1699,7 +1703,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     if (action === "unseal-by-order") {
       if (caller !== "Operator") return json({ error: "only the operator records a tribunal's order here" }, 403);
-      const outcome = await unsealByTribunalOrder(store, this.chainReader(), body.meritsDecided === true);
+      const outcome = await unsealByTribunalOrder(store, await this.chainReader(), body.meritsDecided === true);
       if (!outcome.ok) return json({ ok: false, error: outcome.message, sealed: await sealedRecordView(store) }, 409);
       return json({ ok: true, sealed: await sealedRecordView(store), proposalBytes: outcome.proposalBytes, reason: outcome.reason });
     }
@@ -1708,7 +1712,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (action === "ask-unseal") {
       const asked = await askToUnsealRecord(store, party);
       if (!asked.ok) return json({ ok: false, error: asked.message, sealed: await sealedRecordView(store) }, 409);
-      const released = await unsealJointly(store, this.chainReader());
+      const released = await unsealJointly(store, await this.chainReader());
       return json({
         ok: true,
         sealed: await sealedRecordView(store),
@@ -1782,7 +1786,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
           400,
         );
       }
-      const outcome = await recordAnchorVerified(store, { party, chain, txId, expectedSigner: namedSigner }, this.chainReader());
+      const outcome = await recordAnchorVerified(store, { party, chain, txId, expectedSigner: namedSigner }, await this.chainReader());
       if (!outcome.ok) return json({ ok: false, error: outcome.message, sealed: await sealedRecordView(store) }, 409);
       return json({ ok: true, sealed: await sealedRecordView(store) });
     }
@@ -2069,25 +2073,25 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return { ok: true, crossCheck: { provider: run.provider, model: run.model, merits: run.merits, escalated: run.escalated } };
   }
 
-  private liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Response {
-    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: this.reviewView(state, run), config: this.configFor(state), geminiRealAllowed: uploadGate.realAllowed("Gemini") }, status);
+  private async liveAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200): Promise<Response> {
+    return json({ accepted: status === 200, state: this.partyStateView(state), run: this.partyRunView(state, run) ?? null, review: await this.reviewView(state, run), config: this.configFor(state), geminiRealAllowed: uploadGate.realAllowed("Gemini") }, status);
   }
 
   private async proposalView(request: Request): Promise<Response> {
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
     if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "the proposal is served to a party of this dispute" }, 403);
-    const stored = this.readLiveProposal();
+    const stored = await this.readLiveProposal();
     if (stored === undefined) return json({ proposal: null, proposalBytes: null, hash: null, version: 0 });
     if (!this.proposalDeliveredFor(await this.stateNow(), stored.version)) return json({ proposal: null, proposalBytes: null, hash: null, version: 0 });
     return json({ proposal: JSON.parse(stored.bytes) as ProposalContent, proposalBytes: stored.bytes, hash: stored.hash, version: stored.version });
   }
 
   private async agreementFor(state: Dispute): Promise<SettlementAgreement | undefined> {
-    const stored = this.readLiveProposal();
+    const stored = await this.readLiveProposal();
     if (stored === undefined || stored.version !== state.current.version || !this.proposalDeliveredFor(state, stored.version)) return undefined;
     const disputeId = this.ctx.id.toString();
-    const provider = new LocalFakeESignProvider(kvAdapter(this.ctx.storage.kv));
+    const provider = new LocalFakeESignProvider(this.documentStore().encryptedAdapter());
     const records = (
       await Promise.all(
         (["Claimant", "Respondent"] as const).map((party) => provider.recordFor({ disputeId, party, version: stored.version, documentHash: stored.hash })),
@@ -2099,7 +2103,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       proposal: JSON.parse(stored.bytes) as ProposalContent,
       documentHash: stored.hash,
       records,
-      companyNames: this.passedCompanyNames(),
+      companyNames: await this.passedCompanyNames(),
     });
   }
 
@@ -2136,14 +2140,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
         409,
       );
     }
-    const stored = this.readLiveProposal();
+    const stored = await this.readLiveProposal();
     if (stored === undefined || stored.version !== before.current.version || !this.proposalDeliveredFor(before, stored.version)) {
       return json(
         { accepted: false, error: "There is no delivered proposal version here for you to sign. Nothing was signed.", state: this.partyStateView(before) },
         409,
       );
     }
-    const signature = await new LocalFakeESignProvider(kvAdapter(this.ctx.storage.kv)).signEnvelope({
+    const signature = await new LocalFakeESignProvider(this.documentStore().encryptedAdapter()).signEnvelope({
       disputeId: this.ctx.id.toString(),
       party,
       version: stored.version,
@@ -2166,8 +2170,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ accepted: true, state: this.partyStateView(applied.state), signature, ...(agreement === undefined ? {} : { agreement }) });
   }
 
-  private readCompanyChecks(): StoredCompanyCheck[] {
-    const raw = this.ctx.storage.kv.get<string>(COMPANY_CHECKS_KEY);
+  private async readCompanyChecks(): Promise<StoredCompanyCheck[]> {
+    const raw = await this.documentStore().encryptedText(COMPANY_CHECKS_KEY);
     if (raw === undefined) return [];
     try {
       const parsed = JSON.parse(raw) as StoredCompanyCheck[];
@@ -2177,13 +2181,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
   }
 
-  private appendCompanyCheck(record: StoredCompanyCheck): void {
-    this.ctx.storage.kv.put(COMPANY_CHECKS_KEY, JSON.stringify([...this.readCompanyChecks(), record]));
+  private async appendCompanyCheck(record: StoredCompanyCheck): Promise<void> {
+    await this.documentStore().putEncryptedText(COMPANY_CHECKS_KEY, JSON.stringify([...(await this.readCompanyChecks()), record]));
   }
 
   /** The latest passed company name per party, for the signed documents to name the companies that were checked. */
-  private passedCompanyNames(): { claimant?: string; respondent?: string } {
-    const checks = this.readCompanyChecks();
+  private async passedCompanyNames(): Promise<{ claimant?: string; respondent?: string }> {
+    const checks = await this.readCompanyChecks();
     const latest = (party: string): string | undefined =>
       [...checks].reverse().find((check) => check.party === party && check.status === "passed" && check.companyName !== "")?.companyName;
     const claimant = latest("Claimant");
@@ -2216,15 +2220,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
     const neutral = (caller as string) === "Neutral";
     if (neutral) {
-      const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
+      const readRefusal = await this.reviewReadRefusal(state, reviewerEmail);
       if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
       if (suppliedName !== undefined) {
-        return this.reviewAnswer(state, run, 403, {
+        return await this.reviewAnswer(state, run, 403, {
           error: "Only the party themselves sets or corrects their company's legal name; the arbitrator runs the check on the name on file or the party's correction. Nothing was checked.",
         });
       }
       if (state.terms.mode !== "ModeD" || state.neutral < 0) {
-        return this.reviewAnswer(state, run, 403, {
+        return await this.reviewAnswer(state, run, 403, {
           error: "Only the assigned arbitrator of a Mode D dispute runs a company check on either party; nothing was checked.",
         });
       }
@@ -2239,9 +2243,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const message = "The company check cannot run now: the dispute is a demo, not yet filed, or already closed. Nothing was checked.";
       return neutral ? this.reviewAnswer(state, run, 409, { error: message }) : json({ accepted: false, error: message, state: this.partyStateView(state) }, 409);
     }
-    const correctedBefore = this.ctx.storage.kv.get<string>(companyNameKey(party));
-    if (!neutral && suppliedName !== undefined) this.ctx.storage.kv.put(companyNameKey(party), (suppliedName as string).trim());
-    const companyName = this.ctx.storage.kv.get<string>(companyNameKey(party)) ?? onFile;
+    const correctedBefore = await this.documentStore().encryptedText(companyNameKey(party));
+    if (!neutral && suppliedName !== undefined) await this.documentStore().putEncryptedText(companyNameKey(party), (suppliedName as string).trim());
+    const companyName = (await this.documentStore().encryptedText(companyNameKey(party))) ?? onFile;
     const nameSource: StoredCompanyCheck["nameSource"] =
       !neutral && suppliedName !== undefined ? "corrected" : correctedBefore !== undefined ? "corrected" : onFile !== undefined ? "on-file" : "none";
     const result: CompanyCheckResult = await new LocalFakeCompanyRegistry().checkCompany({ party, companyName });
@@ -2253,7 +2257,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         ? this.reviewAnswer(applied.state, run, applied.status, { error: "The check ran, but the dispute rules refused to record it; nothing was verified." })
         : json({ accepted: false, error: "The check ran, but the dispute rules refused to record it; nothing was verified.", state: this.partyStateView(applied.state) }, applied.status);
     }
-    this.appendCompanyCheck({ party, companyName: result.companyName, nameOnFile: onFile ?? "", status: result.status, reason: result.reason, nameSource, atMs: Date.now() });
+    await this.appendCompanyCheck({ party, companyName: result.companyName, nameOnFile: onFile ?? "", status: result.status, reason: result.reason, nameSource, atMs: Date.now() });
     return neutral
       ? this.reviewAnswer(applied.state, run, 200, { verification: result })
       : json({ accepted: true, state: this.partyStateView(applied.state), verification: result });
@@ -2275,8 +2279,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ agreement });
   }
 
-  private readAwardDisclosure(): StoredAwardDisclosure | undefined {
-    const raw = this.ctx.storage.kv.get<string>(AWARD_DISCLOSURE_KEY);
+  private async readAwardDisclosure(): Promise<StoredAwardDisclosure | undefined> {
+    const raw = await this.documentStore().encryptedText(AWARD_DISCLOSURE_KEY);
     if (raw === undefined) return undefined;
     try {
       const parsed = JSON.parse(raw) as StoredAwardDisclosure;
@@ -2288,12 +2292,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   /** The signed award built from this dispute's awarded record alone, or undefined where no award stands. */
   private async awardFor(state: Dispute): Promise<ArbitratorAward | undefined> {
-    const stored = this.readLiveProposal();
+    const stored = await this.readLiveProposal();
     if (stored === undefined || stored.version !== state.current.version || !this.proposalDeliveredFor(state, stored.version)) return undefined;
-    const disclosure = this.readAwardDisclosure();
+    const disclosure = await this.readAwardDisclosure();
     if (disclosure === undefined || disclosure.version !== state.current.version) return undefined;
     const profile = profileById(state.neutral);
-    const signature = await awardSignatureFor(kvAdapter(this.ctx.storage.kv), {
+    const signature = await awardSignatureFor(this.documentStore().encryptedAdapter(), {
       disputeId: this.ctx.id.toString(),
       version: stored.version,
       documentHash: stored.hash,
@@ -2306,7 +2310,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       arbitratorName: profile?.name ?? signature?.arbitratorEmail ?? "the assigned arbitrator",
       signature,
       outsideMaterial: disclosure.items,
-      companyNames: this.passedCompanyNames(),
+      companyNames: await this.passedCompanyNames(),
     });
   }
 
@@ -2317,7 +2321,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
     if ((by as string) !== "Claimant" && (by as string) !== "Respondent") return json({ error: "the award disclosure is for a party of this dispute" }, 403);
     const state = await this.stateNow();
-    const disclosure = this.readAwardDisclosure();
+    const disclosure = await this.readAwardDisclosure();
     return json({
       disclosure: disclosure !== undefined && disclosure.version === state.current.version ? disclosure : null,
       state: this.partyStateView(state),
@@ -2351,7 +2355,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const state = await this.stateNow();
     const run = this.readLiveRun();
     const refused = (message: string, status = 409) => this.reviewAnswer(state, run, status, { error: message });
-    const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
+    const readRefusal = await this.reviewReadRefusal(state, reviewerEmail);
     if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
     const modeDRefusal =
       state.terms.mode !== "ModeD"
@@ -2361,29 +2365,29 @@ export class DisputeObject extends DurableObject<AppEnv> {
           : undefined;
     if (action === "adopt" && state.phase === "Awarded") {
       if (modeDRefusal !== undefined) return refused(modeDRefusal);
-      if (this.assignedMismatch(reviewerEmail)) {
-        return this.reviewAnswer(state, run, 403, { error: "Only the assigned arbitrator's reviewer account may adopt this award; nothing was changed." });
+      if (await this.assignedMismatch(reviewerEmail)) {
+        return await this.reviewAnswer(state, run, 403, { error: "Only the assigned arbitrator's reviewer account may adopt this award; nothing was changed." });
       }
       const award = await this.awardFor(state);
       if (award === undefined) return refused("This dispute was awarded, but no signed award stands for it here; nothing was changed.");
-      return this.reviewAnswer(state, run, 200, { award });
+      return await this.reviewAnswer(state, run, 200, { award });
     }
     if (modeDRefusal !== undefined) return refused(modeDRefusal);
-    if (this.assignedMismatch(reviewerEmail)) {
-      return this.reviewAnswer(state, run, 403, { error: "Only the assigned arbitrator's reviewer account may take this award step; nothing was changed." });
+    if (await this.assignedMismatch(reviewerEmail)) {
+      return await this.reviewAnswer(state, run, 403, { error: "Only the assigned arbitrator's reviewer account may take this award step; nothing was changed." });
     }
     if (action === "disclose-outside-material") {
       if (!canDiscloseOutsideMaterial(state, "Neutral")) {
         return refused("Outside material is disclosed by the assigned arbitrator while the AI-drafted award is proposed, before they rely on it; nothing was changed.");
       }
-      const stored = this.readLiveProposal();
+      const stored = await this.readLiveProposal();
       if (stored === undefined || stored.version !== state.current.version) {
         return refused("No stored AI-drafted award stands to disclose material from; nothing was changed.");
       }
       const content = JSON.parse(stored.bytes) as ProposalContent;
       const items = content.citations.map((citation) => citation.citation);
       const applied = await this.apply({ type: "discloseOutsideMaterial" }, neutralSender);
-      if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
+      if ("error" in applied) return await this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
       const profile = profileById(state.neutral);
       const record: StoredAwardDisclosure = {
         version: state.current.version,
@@ -2391,21 +2395,21 @@ export class DisputeObject extends DurableObject<AppEnv> {
         arbitratorEmail: profile?.devReviewerEmail ?? reviewerEmail,
         disclosedAtMs: Date.now(),
       };
-      this.ctx.storage.kv.put(AWARD_DISCLOSURE_KEY, JSON.stringify(record));
-      return this.reviewAnswer(applied.state, run, 200, { disclosure: record });
+      await this.documentStore().putEncryptedText(AWARD_DISCLOSURE_KEY, JSON.stringify(record));
+      return await this.reviewAnswer(applied.state, run, 200, { disclosure: record });
     }
     if (action === "confirm-personal-decision") {
       if (!state.california) return refused("The personal-decision confirmation is for a California seat or governing law; this dispute's seat is New York by default. Nothing was changed.");
       if (!canConfirmPersonalDecision(state, "Neutral")) return refused("The rules do not allow confirming a personal decision now; nothing was changed.");
       const applied = await this.apply({ type: "confirmPersonalDecision" }, neutralSender);
-      if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
-      return this.reviewAnswer(applied.state, run);
+      if ("error" in applied) return await this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
+      return await this.reviewAnswer(applied.state, run);
     }
     if (action === "decide-verification") {
       if (!canDecideVerification(state, "Neutral")) return refused("A verification decision records how unresolved company checks came out: run both companies' checks first, and only where a check is unresolved (logged as not passing for a party not yet verified) can the decision be recorded. Nothing was changed.");
       const applied = await this.apply({ type: "decideVerification" }, neutralSender);
-      if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
-      return this.reviewAnswer(applied.state, run);
+      if ("error" in applied) return await this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
+      return await this.reviewAnswer(applied.state, run);
     }
     if (action !== "adopt") return json({ error: "no such award action" }, 404);
     if (state.demo || state.phase !== "Proposed") {
@@ -2417,7 +2421,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (!state.outsideMaterialDisclosed) {
       return refused("AI-generated material from outside the record must be disclosed to the parties before the arbitrator relies on it: disclose it first, then adopt. No award was issued.");
     }
-    const disclosureRecord = this.readAwardDisclosure();
+    const disclosureRecord = await this.readAwardDisclosure();
     if (disclosureRecord === undefined || disclosureRecord.version !== state.current.version) {
       return refused("The outside-material disclosure on record is not for this award version: disclose this version's material to the parties first, then adopt. No award was issued.");
     }
@@ -2428,7 +2432,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return refused("A Mode D award waits for both companies' verification or the arbitrator's recorded decision on it: record the verification decision first. No award was issued.");
     }
     if (!canAdopt(state, "Neutral", "PersonSession")) return refused("The rules do not allow adopting this award now; no award was issued.");
-    const stored = this.readLiveProposal();
+    const stored = await this.readLiveProposal();
     if (stored === undefined || stored.version !== state.current.version) {
       return refused("No stored AI-drafted award stands for adoption on this dispute; nothing was changed.");
     }
@@ -2440,7 +2444,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const finalContent = withReviewLabel(content, `Adopted as their own award by ${arbitratorName}`);
     const bytes = canonicalProposalBytes(finalContent);
     const hash = await proposalHash(bytes);
-    const signature = await signAwardEnvelope(kvAdapter(this.ctx.storage.kv), {
+    const signature = await signAwardEnvelope(this.documentStore().encryptedAdapter(), {
       disputeId: this.ctx.id.toString(),
       neutralId: state.neutral,
       arbitratorEmail,
@@ -2450,15 +2454,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
     });
     const applied = await this.apply({ type: "adopt", channel: "PersonSession" }, neutralSender);
     if ("error" in applied) {
-      return this.reviewAnswer(applied.state, run, applied.status, {
+      return await this.reviewAnswer(applied.state, run, applied.status, {
         error:
           "Your adoption signature was recorded by the signing provider for this exact draft, but the dispute rules refused to record the adoption; adopting again retries the same envelope. No award was issued.",
         signature,
       });
     }
-    this.ctx.storage.kv.put(LIVE_PROPOSAL_KEY, JSON.stringify({ bytes, hash, version: finalContent.version } satisfies StoredProposal));
-    const record = this.readReview();
-    this.saveReview({
+    await this.saveLiveProposal({ bytes, hash, version: finalContent.version } satisfies StoredProposal);
+    const record = await this.readReview();
+    await this.saveReview({
       ...(record !== undefined && record.version === state.current.version ? record : {}),
       version: finalContent.version,
       reviewerEmail: arbitratorEmail,
@@ -2468,14 +2472,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (run !== undefined) {
       const next: StoredLiveRun = { ...run, stage: "done", proposalHash: hash, proposalVersion: finalContent.version };
       this.saveLiveRun(next);
-      return this.reviewAnswer(applied.state, next, 200, { award: award ?? null, signature });
+      return await this.reviewAnswer(applied.state, next, 200, { award: award ?? null, signature });
     }
-    return this.reviewAnswer(applied.state, run, 200, { award: award ?? null, signature });
+    return await this.reviewAnswer(applied.state, run, 200, { award: award ?? null, signature });
   }
 
   private async liveRun(request: Request, action: string | undefined): Promise<Response> {
     if (request.method === "GET" && action === undefined) {
-      return this.liveAnswer(await this.stateNow(), this.readLiveRun());
+      return await this.liveAnswer(await this.stateNow(), this.readLiveRun());
     }
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
@@ -2497,10 +2501,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const existing = this.readLiveRun();
       if (existing !== undefined && existing.stage !== "done" && existing.stage !== "held-for-reviewer") {
         const settledRound = existing.stage === "awaiting-review" && state.phase === "Open";
-        if (!settledRound) return this.liveAnswer(state, existing, 409);
+        if (!settledRound) return await this.liveAnswer(state, existing, 409);
       }
       if (existing !== undefined && existing.stage === "done" && state.phase !== "Open") {
-        return this.liveAnswer(state, existing, 409);
+        return await this.liveAnswer(state, existing, 409);
       }
       const limitOwners: SubmissionParty[] = [];
       for (const owner of ["Claimant", "Respondent"] as const) {
@@ -2510,12 +2514,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (!gate.ok) return json({ accepted: false, error: gate.message, state: this.partyStateView(state), run: this.partyRunView(state, existing) ?? null, config: this.configFor(state) }, 409);
       const run: StoredLiveRun = { stage: "claimant-merits", citationLog: [] };
       this.saveLiveRun(run);
-      return this.liveAnswer(state, run);
+      return await this.liveAnswer(state, run);
     }
     if (action !== "step") return json({ error: "method not allowed" }, 405);
     const run = this.readLiveRun();
     if (run === undefined) return json({ error: "no live run was started for this dispute" }, 404);
-    if (run.stage === "done" || run.stage === "held-for-reviewer") return this.liveAnswer(await this.stateNow(), run);
+    if (run.stage === "done" || run.stage === "held-for-reviewer") return await this.liveAnswer(await this.stateNow(), run);
     const runState = await this.stateNow();
     const modelCallStage =
       run.stage === "claimant-merits" || run.stage === "respondent-merits" || run.stage === "neutral-merits" || run.stage === "deal-terms";
@@ -2556,28 +2560,28 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if (state0.phase === "Delivered" || state0.phase === "Awarded") {
           const next: StoredLiveRun = { ...run, stage: "done" };
           this.saveLiveRun(next);
-          return this.liveAnswer(state0, next);
+          return await this.liveAnswer(state0, next);
         }
-        if (!canDeliver(state0, by)) return this.liveAnswer(state0, run);
+        if (!canDeliver(state0, by)) return await this.liveAnswer(state0, run);
         const appliedDeliver = await this.apply({ type: "deliver" }, by);
-        if ("error" in appliedDeliver) return this.liveAnswer(appliedDeliver.state, run, appliedDeliver.status);
-        const deliveredRecord = this.readReview();
-        if (deliveredRecord !== undefined) this.saveReview({ ...deliveredRecord, outcome: "delivered" });
+        if ("error" in appliedDeliver) return await this.liveAnswer(appliedDeliver.state, run, appliedDeliver.status);
+        const deliveredRecord = await this.readReview();
+        if (deliveredRecord !== undefined) await this.saveReview({ ...deliveredRecord, outcome: "delivered" });
         const next: StoredLiveRun = { ...run, stage: "done" };
         this.saveLiveRun(next);
-        return this.liveAnswer(appliedDeliver.state, next);
+        return await this.liveAnswer(appliedDeliver.state, next);
       }
       if (run.stage === "claimant-merits" && state0.phase !== "Open" && state0.phase !== "Drafting") {
-        return this.liveAnswer(state0, run, 409);
+        return await this.liveAnswer(state0, run, 409);
       }
       if (run.stage === "claimant-merits" && state0.phase === "Open") {
         const started = await this.apply({ type: "startRun" }, by);
-        if ("error" in started) return this.liveAnswer(started.state, run, started.status);
+        if ("error" in started) return await this.liveAnswer(started.state, run, started.status);
       }
       if (run.stage === "claimant-merits" || run.stage === "respondent-merits") {
         const side = run.stage === "claimant-merits" ? "Claimant" : "Respondent";
         const stepState = await this.stateNow();
-        if (stepState.phase !== "Drafting") return this.liveAnswer(stepState, run, 409);
+        if (stepState.phase !== "Drafting") return await this.liveAnswer(stepState, run, 409);
         const built = advocateRequest(documents, side, "Merits");
         const output = await model.advocate({ input: built.input, prompt: built.prompt, evidence: built.evidence });
         const citationLog = [...run.citationLog, ...(await checked(side === "Claimant" ? "claimant" : "respondent", output.citations))];
@@ -2586,14 +2590,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
             ? { ...run, claimantCase: output, stage: "respondent-merits", citationLog }
             : { ...run, respondentCase: output, stage: "neutral-merits", citationLog };
         this.saveLiveRun(next);
-        return this.liveAnswer(await this.stateNow(), next);
+        return await this.liveAnswer(await this.stateNow(), next);
       }
       if (run.stage === "neutral-merits") {
         const claimantCase = run.claimantCase;
         const respondentCase = run.respondentCase;
-        if (claimantCase === undefined || respondentCase === undefined) return this.liveAnswer(await this.stateNow(), run, 409);
+        if (claimantCase === undefined || respondentCase === undefined) return await this.liveAnswer(await this.stateNow(), run, 409);
         const state = await this.stateNow();
-        if (state.phase !== "Drafting") return this.liveAnswer(state, run, 409);
+        if (state.phase !== "Drafting") return await this.liveAnswer(state, run, 409);
         const built = meritsRequest(documents, claimantCase, respondentCase);
         const prompt = `${built.prompt}\nAmount in dispute: $${state.amount.toLocaleString("en-US")}`;
         const neutral = await model.neutral({
@@ -2638,17 +2642,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
         }
         const next: StoredLiveRun = { ...run, neutral, crossCheck, stage: "deal-terms", citationLog };
         this.saveLiveRun(next);
-        return this.liveAnswer(await this.stateNow(), next);
+        return await this.liveAnswer(await this.stateNow(), next);
       }
       if (run.stage === "deal-terms") {
         const merits = run.neutral;
         const claimantCase = run.claimantCase;
         const respondentCase = run.respondentCase;
         if (merits === undefined || claimantCase === undefined || respondentCase === undefined) {
-          return this.liveAnswer(await this.stateNow(), run, 409);
+          return await this.liveAnswer(await this.stateNow(), run, 409);
         }
         const dealState = await this.stateNow();
-        if (dealState.phase !== "Drafting") return this.liveAnswer(dealState, run, 409);
+        if (dealState.phase !== "Drafting") return await this.liveAnswer(dealState, run, 409);
         if (!meritsEvidenceOnSharedRecord(documents, merits.evidence) || merits.evidence.length === 0) {
           return json(
             { accepted: false, error: "the merits evidence is not all on the shared record, so nothing was drafted", state: this.partyStateView(dealState), run: this.partyRunView(dealState, run) ?? null, config: this.configFor(dealState) },
@@ -2703,18 +2707,18 @@ export class DisputeObject extends DurableObject<AppEnv> {
             heldDealTerms: resolution.heldText,
           };
           this.saveLiveRun(next);
-          const previous = this.readReview();
-          this.saveReview({
+          const previous = await this.readReview();
+          await this.saveReview({
             ...(previous !== undefined && previous.version === stateNow.current.version ? previous : {}),
             version: stateNow.current.version,
             heldCandidateDealTerms: resolution.heldText,
             outcome: "held-for-reviewer",
           });
-          return this.liveAnswer(stateNow, next);
+          return await this.liveAnswer(stateNow, next);
         }
         const citationLog = [...run.citationLog, ...(await checked("neutral", resolution.citations))];
         const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: crossCheck?.merits ?? merits.merits }, by);
-        if ("error" in drafted) return this.liveAnswer(drafted.state, run, drafted.status);
+        if ("error" in drafted) return await this.liveAnswer(drafted.state, run, drafted.status);
         if (drafted.state.current.merits !== merits.merits) {
           return json({ accepted: false, error: "the deal-terms step changed the merits number, so the proposal was not stored", state: this.partyStateView(drafted.state), run: this.partyRunView(drafted.state, run) ?? null, config: this.configFor(drafted.state) }, 500);
         }
@@ -2733,7 +2737,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         });
         const bytes = canonicalProposalBytes(content);
         const hash = await proposalHash(bytes);
-        this.ctx.storage.kv.put(LIVE_PROPOSAL_KEY, JSON.stringify({ bytes, hash, version: content.version } satisfies StoredProposal));
+        await this.saveLiveProposal({ bytes, hash, version: content.version } satisfies StoredProposal);
         let afterDraft = drafted.state;
         let sampleDrawn = false;
         let sampled = false;
@@ -2745,7 +2749,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
             if (!("error" in sampledState)) afterDraft = sampledState.state;
           }
         }
-        this.saveReview({
+        await this.saveReview({
           version: content.version,
           originalBytes: bytes,
           originalHash: hash,
@@ -2766,26 +2770,26 @@ export class DisputeObject extends DurableObject<AppEnv> {
           citationLog,
         };
         this.saveLiveRun(next);
-        return this.liveAnswer(afterDraft, next);
+        return await this.liveAnswer(afterDraft, next);
       }
       const state = await this.stateNow();
       if (state.phase === "Delivered" || state.phase === "Awarded") {
         const next: StoredLiveRun = { ...run, stage: "done" };
         this.saveLiveRun(next);
-        return this.liveAnswer(state, next);
+        return await this.liveAnswer(state, next);
       }
       if (state.phase !== "Proposed" || !canDeliver(state, by)) {
         const next: StoredLiveRun = { ...run, stage: "awaiting-review" };
         this.saveLiveRun(next);
-        return this.liveAnswer(state, next);
+        return await this.liveAnswer(state, next);
       }
       const delivered = await this.apply({ type: "deliver" }, by);
-      if ("error" in delivered) return this.liveAnswer(delivered.state, run, delivered.status);
-      const deliveredRecord = this.readReview();
-      if (deliveredRecord !== undefined) this.saveReview({ ...deliveredRecord, outcome: "delivered" });
+      if ("error" in delivered) return await this.liveAnswer(delivered.state, run, delivered.status);
+      const deliveredRecord = await this.readReview();
+      if (deliveredRecord !== undefined) await this.saveReview({ ...deliveredRecord, outcome: "delivered" });
       const next: StoredLiveRun = { ...run, stage: "done" };
       this.saveLiveRun(next);
-      return this.liveAnswer(delivered.state, next);
+      return await this.liveAnswer(delivered.state, next);
     } catch (error) {
       const errorState = await this.stateNow().catch(() => undefined);
       const { crossCheck: _crossCheck, ...withoutCrossCheck } = run;
@@ -2797,9 +2801,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private async queueState(request: Request): Promise<Response> {
     const state = await this.stateNow();
     const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
-    if (this.reviewReadRefusal(state, reviewerEmail) !== undefined) return json({ entry: null });
+    if (await this.reviewReadRefusal(state, reviewerEmail) !== undefined) return json({ entry: null });
     const run = this.readLiveRun();
-    const record = this.readReview();
+    const record = await this.readReview();
     return json({
       entry:
         reviewQueueEntry({
@@ -2815,10 +2819,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private async reviewDetail(request: Request): Promise<Response> {
     const state = await this.stateNow();
     const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
-    const refusal = this.reviewReadRefusal(state, reviewerEmail);
+    const refusal = await this.reviewReadRefusal(state, reviewerEmail);
     if (refusal !== undefined) return json({ error: refusal }, 403);
     const run = this.readLiveRun();
-    const record = this.readReview();
+    const record = await this.readReview();
     const entry =
       reviewQueueEntry({
         disputeId: this.ctx.id.toString(),
@@ -2830,7 +2834,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({
       entry,
       state,
-      review: this.reviewView(state, run),
+      review: await this.reviewView(state, run),
       original: record?.originalBytes !== undefined ? (JSON.parse(record.originalBytes) as ProposalContent) : null,
       originalBytes: record?.originalBytes ?? null,
       originalHash: record?.originalHash ?? null,
@@ -2854,17 +2858,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
     });
   }
 
-  private assignedMismatch(reviewerEmail: string): boolean {
-    const assigned = this.readReview()?.assignedReviewerEmail;
+  private async assignedMismatch(reviewerEmail: string): Promise<boolean> {
+    const assigned = (await this.readReview())?.assignedReviewerEmail;
     return assigned !== undefined && assigned !== "" && reviewerEmail !== assigned;
   }
 
-  private reviewReadRefusal(state: Dispute, reviewerEmail: string): string | undefined {
+  private async reviewReadRefusal(state: Dispute, reviewerEmail: string): Promise<string | undefined> {
     if (state.neutral >= 0) {
-      if (this.assignedMismatch(reviewerEmail)) {
+      if (await this.assignedMismatch(reviewerEmail)) {
         return "Only the assigned neutral's reviewer account may read this dispute's review material; nothing was revealed or changed.";
       }
-      const assigned = this.readReview()?.assignedReviewerEmail;
+      const assigned = (await this.readReview())?.assignedReviewerEmail;
       if (assigned === undefined || assigned === "") {
         const expected = this.neutralIdentity(state).neutralEmail ?? profileById(state.neutral)?.devReviewerEmail;
         if (expected !== undefined && expected !== null && expected !== "" && reviewerEmail !== expected) {
@@ -2883,8 +2887,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return undefined;
   }
 
-  private reviewAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200, extra: Record<string, unknown> = {}): Response {
-    return json({ accepted: status === 200, state, run: run ?? null, review: this.reviewView(state, run), ...extra }, status);
+  private async reviewAnswer(state: Dispute, run: StoredLiveRun | undefined, status = 200, extra: Record<string, unknown> = {}): Promise<Response> {
+    return json({ accepted: status === 200, state, run: run ?? null, review: await this.reviewView(state, run), ...extra }, status);
   }
 
   private async reviewAction(request: Request, action: string): Promise<Response> {
@@ -2906,9 +2910,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const run = this.readLiveRun();
 
     if (action === "assign") {
-      const assignRefusal = this.reviewReadRefusal(state, reviewerEmail);
+      const assignRefusal = await this.reviewReadRefusal(state, reviewerEmail);
       if (assignRefusal !== undefined) return json({ error: assignRefusal }, 403);
-      return this.reviewAnswer(state, run, 409, {
+      return await this.reviewAnswer(state, run, 409, {
         error:
           state.neutral >= 0
             ? "A neutral is already assigned to this dispute through roster selection; the assignment never changes."
@@ -2920,37 +2924,37 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const by = actingAs(request.headers.get(ACTING_AS));
       if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
       if (action === "flag" && (state.phase === "Delivered" || !canFlag(state, by))) {
-        return this.reviewAnswer(this.partyStateView(state), this.partyRunView(state, run), 409, { error: "A party flags a case into review before it is delivered; this proposal is already delivered or closed, so nothing was flagged." });
+        return await this.reviewAnswer(this.partyStateView(state), this.partyRunView(state, run), 409, { error: "A party flags a case into review before it is delivered; this proposal is already delivered or closed, so nothing was flagged." });
       }
       if (action === "ask-off" && !canAskReviewOff(state, by)) {
-        return this.reviewAnswer(this.partyStateView(state), this.partyRunView(state, run), 409, { error: "Asking to turn review off is a party step before the dispute closes; nothing was recorded." });
+        return await this.reviewAnswer(this.partyStateView(state), this.partyRunView(state, run), 409, { error: "Asking to turn review off is a party step before the dispute closes; nothing was recorded." });
       }
       const applied = await this.apply(action === "flag" ? { type: "flag" } : { type: "askReviewOff" }, by);
-      if ("error" in applied) return this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, run), applied.status, { error: applied.error });
+      if ("error" in applied) return await this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, run), applied.status, { error: applied.error });
       if (action === "flag" && applied.state.phase === "Proposed" && run !== undefined && (run.stage === "delivery" || run.stage === "awaiting-review")) {
         const next: StoredLiveRun = { ...run, stage: "awaiting-review" };
         this.saveLiveRun(next);
-        return this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, next));
+        return await this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, next));
       }
-      return this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, run));
+      return await this.reviewAnswer(this.partyStateView(applied.state), this.partyRunView(applied.state, run));
     }
 
     const neutralSender = actingAs(request.headers.get(ACTING_AS));
     if (neutralSender === undefined || (neutralSender as string) !== "Neutral") {
       return json({ error: "a review decision is sent by the assigned neutral" }, 403);
     }
-    const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
+    const readRefusal = await this.reviewReadRefusal(state, reviewerEmail);
     if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
 
     if (action === "send-back") {
       if (run?.stage === "held-for-reviewer") {
-        if (state.neutral >= 0 && this.assignedMismatch(reviewerEmail)) {
-          return this.reviewAnswer(state, run, 403, {
+        if (state.neutral >= 0 && await this.assignedMismatch(reviewerEmail)) {
+          return await this.reviewAnswer(state, run, 403, {
             error: "Only the assigned neutral's reviewer account may send this held proposal back; nothing was changed.",
           });
         }
-        const record = this.readReview();
-        this.saveReview({
+        const record = await this.readReview();
+        await this.saveReview({
           ...(record !== undefined && record.version === state.current.version ? record : {}),
           version: state.current.version,
           outcome: "sent-back",
@@ -2958,31 +2962,31 @@ export class DisputeObject extends DurableObject<AppEnv> {
         });
         const next: StoredLiveRun = { ...run, crossCheck: undefined, stage: run.neutral !== undefined ? "deal-terms" : "claimant-merits", heldDealTerms: undefined, leakStatus: undefined };
         this.saveLiveRun(next);
-        return this.reviewAnswer(state, next);
+        return await this.reviewAnswer(state, next);
       }
       if (!canSendBack(state, "Neutral")) {
-        return this.reviewAnswer(state, run, 409, {
+        return await this.reviewAnswer(state, run, 409, {
           error:
             state.neutral < 0
               ? "No neutral is assigned yet: assign a neutral first (through roster selection), then send the proposal back. Nothing was changed and nothing was delivered."
               : "The rules do not allow sending this proposal back now; nothing was changed.",
         });
       }
-      if (this.assignedMismatch(reviewerEmail)) {
-        return this.reviewAnswer(state, run, 403, {
+      if (await this.assignedMismatch(reviewerEmail)) {
+        return await this.reviewAnswer(state, run, 403, {
           error: "Only the assigned neutral's reviewer account may send this proposal back; nothing was changed and nothing was delivered.",
         });
       }
       const applied = await this.apply({ type: "sendBack" }, neutralSender);
-      if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
-      const record = this.readReview();
-      this.saveReview({
+      if ("error" in applied) return await this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
+      const record = await this.readReview();
+      await this.saveReview({
         ...(record !== undefined && record.version === state.current.version ? record : {}),
         version: state.current.version,
         outcome: "sent-back",
         reviewerEmail: reviewerEmail !== "" ? reviewerEmail : record?.reviewerEmail,
       });
-      this.ctx.storage.kv.delete(LIVE_PROPOSAL_KEY);
+      await this.documentStore().adapter.delete(LIVE_PROPOSAL_KEY);
       if (run !== undefined) {
         const next: StoredLiveRun = {
           ...run,
@@ -2993,14 +2997,14 @@ export class DisputeObject extends DurableObject<AppEnv> {
           heldDealTerms: undefined,
         };
         this.saveLiveRun(next);
-        return this.reviewAnswer(applied.state, next);
+        return await this.reviewAnswer(applied.state, next);
       }
-      return this.reviewAnswer(applied.state, run);
+      return await this.reviewAnswer(applied.state, run);
     }
 
     if (action !== "approve") return json({ error: "no such review action" }, 404);
     const parsed = parseReviewEdit(body);
-    if (!parsed.ok) return this.reviewAnswer(state, run, 400, { error: parsed.message });
+    if (!parsed.ok) return await this.reviewAnswer(state, run, 400, { error: parsed.message });
     const edit = parsed.edit;
     const edited = edit.dealTerms !== undefined || edit.reasoning !== undefined;
     const label = reviewLabelFor(true, reviewerEmail !== "" ? reviewerEmail : undefined);
@@ -3009,33 +3013,33 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
     if (run?.stage === "held-for-reviewer") {
       const merits = run.neutral;
-      if (merits === undefined) return this.reviewAnswer(state, run, 409, { error: "The held run has no merits output to draft from; nothing was changed." });
+      if (merits === undefined) return await this.reviewAnswer(state, run, 409, { error: "The held run has no merits output to draft from; nothing was changed." });
       if (edit.dealTerms === undefined) {
-        return this.reviewAnswer(state, run, 409, {
+        return await this.reviewAnswer(state, run, 409, {
           error: "The leak-held candidate cannot be approved as it stands: edit the deal terms (the edit is leak-checked again) or send it back. Nothing was changed.",
         });
       }
       if (state.neutral < 0) {
-        return this.reviewAnswer(state, run, 409, { error: "No neutral is assigned yet: assign a neutral first (through roster selection), then decide. Nothing was changed and nothing was delivered." });
+        return await this.reviewAnswer(state, run, 409, { error: "No neutral is assigned yet: assign a neutral first (through roster selection), then decide. Nothing was changed and nothing was delivered." });
       }
-      if (this.assignedMismatch(reviewerEmail)) {
-        return this.reviewAnswer(state, run, 403, {
+      if (await this.assignedMismatch(reviewerEmail)) {
+        return await this.reviewAnswer(state, run, 403, {
           error: "Only the assigned neutral's reviewer account may decide this held proposal; nothing was changed and nothing was delivered.",
         });
       }
       const decidedReasoning = edit.reasoning ?? merits.reasoning;
       const check = leakCheck([decidedReasoning, edit.dealTerms], confidentialTexts, sharedRecordTexts, [decidedReasoning]);
       if (check.flagged) {
-        return this.reviewAnswer(state, run, 409, { error: "The edited deal terms still flag against a party's confidential material, so nothing was drafted or approved. Edit further or send it back." });
+        return await this.reviewAnswer(state, run, 409, { error: "The edited deal terms still flag against a party's confidential material, so nothing was drafted or approved. Edit further or send it back." });
       }
       let heldCrossCheck = run.crossCheck;
       if (crossCheckAppliesTo(state) && heldCrossCheck === undefined) {
         const outcome = await this.crossCheckFor(state, documents, merits.merits);
-        if (!outcome.ok) return this.reviewAnswer(state, run, 409, { error: outcome.message });
+        if (!outcome.ok) return await this.reviewAnswer(state, run, 409, { error: outcome.message });
         heldCrossCheck = outcome.crossCheck;
       }
       const drafted = await this.apply({ type: "draft", merits: merits.merits, evidence: [...merits.evidence], second: heldCrossCheck?.merits ?? merits.merits }, platform);
-      if ("error" in drafted) return this.reviewAnswer(drafted.state, run, drafted.status, { error: drafted.error });
+      if ("error" in drafted) return await this.reviewAnswer(drafted.state, run, drafted.status, { error: drafted.error });
       let current = drafted.state;
       let sampleDrawn = false;
       let sampled = false;
@@ -3048,7 +3052,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         }
       }
       const heldModeD = current.terms.mode === "ModeD";
-      if (!heldModeD && !canApprove(current, "Neutral", true)) return this.reviewAnswer(current, run, 409, { error: "The rules do not allow approving this proposal now; nothing was delivered." });
+      if (!heldModeD && !canApprove(current, "Neutral", true)) return await this.reviewAnswer(current, run, 409, { error: "The rules do not allow approving this proposal now; nothing was delivered." });
       const store = this.documentStore();
       const limits = await store.privateLimits();
       const limitsSignal = proposalSignalFor(limits.claimant, limits.respondent, merits.merits);
@@ -3073,12 +3077,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
       let appliedState = current;
       if (!heldModeD) {
         const approved = await this.apply({ type: "approve", edited: true }, neutralSender);
-        if ("error" in approved) return this.reviewAnswer(approved.state, run, approved.status, { error: approved.error });
+        if ("error" in approved) return await this.reviewAnswer(approved.state, run, approved.status, { error: approved.error });
         appliedState = approved.state;
       }
-      this.ctx.storage.kv.put(LIVE_PROPOSAL_KEY, JSON.stringify({ bytes: editedBytes, hash: editedHash, version: editedContent.version } satisfies StoredProposal));
-      const previous = this.readReview();
-      this.saveReview({
+      await this.saveLiveProposal({ bytes: editedBytes, hash: editedHash, version: editedContent.version } satisfies StoredProposal);
+      const previous = await this.readReview();
+      await this.saveReview({
         version: editedContent.version,
         originalBytes,
         originalHash,
@@ -3105,11 +3109,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
         proposalVersion: editedContent.version,
       };
       this.saveLiveRun(next);
-      return this.reviewAnswer(appliedState, next);
+      return await this.reviewAnswer(appliedState, next);
     }
 
     if (!canApprove(state, "Neutral", edited)) {
-      return this.reviewAnswer(state, run, 409, {
+      return await this.reviewAnswer(state, run, 409, {
         error:
           state.terms.mode === "ModeD"
             ? "In Mode D this draft is not approved for delivery: the arbitrator adopts it as their own award through the award steps below, and only adoption issues an award. Nothing was changed and nothing was delivered."
@@ -3120,37 +3124,37 @@ export class DisputeObject extends DurableObject<AppEnv> {
                 : "The rules do not allow approving this proposal now; nothing was changed and nothing was delivered.",
       });
     }
-    if (this.assignedMismatch(reviewerEmail)) {
-      return this.reviewAnswer(state, run, 403, {
+    if (await this.assignedMismatch(reviewerEmail)) {
+      return await this.reviewAnswer(state, run, 403, {
         error: "Only the assigned neutral's reviewer account may approve this proposal; nothing was changed and nothing was delivered.",
       });
     }
-    const stored = this.readLiveProposal();
+    const stored = await this.readLiveProposal();
     if (stored === undefined || stored.version !== state.current.version) {
-      return this.reviewAnswer(state, run, 409, { error: "No stored proposal stands for review on this dispute; nothing was changed." });
+      return await this.reviewAnswer(state, run, 409, { error: "No stored proposal stands for review on this dispute; nothing was changed." });
     }
     const content = JSON.parse(stored.bytes) as ProposalContent;
-    const record = this.readReview();
+    const record = await this.readReview();
     const originalBytes = record?.originalBytes ?? stored.bytes;
     const originalHash = record?.originalHash ?? stored.hash;
     const decidedContent = edited ? withReviewEdit(content, edit, label) : withReviewLabel(content, label);
     if (edited) {
       const check = leakCheck([decidedContent.merits.reasoning, decidedContent.dealTerms], confidentialTexts, sharedRecordTexts, [decidedContent.merits.reasoning]);
       if (check.flagged) {
-        return this.reviewAnswer(state, run, 409, {
+        return await this.reviewAnswer(state, run, 409, {
           error: "The edited proposal still flags against a party's confidential material, so it was not approved and nothing was delivered. Edit further or send it back.",
         });
       }
       if (decidedContent.merits.number !== content.merits.number || JSON.stringify(decidedContent.evidence) !== JSON.stringify(content.evidence)) {
-        return this.reviewAnswer(state, run, 409, { error: "An edit cannot change the merits number or the cited evidence; nothing was changed." });
+        return await this.reviewAnswer(state, run, 409, { error: "An edit cannot change the merits number or the cited evidence; nothing was changed." });
       }
     }
     const applied = await this.apply({ type: "approve", edited }, neutralSender);
-    if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
+    if ("error" in applied) return await this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
     const bytes = canonicalProposalBytes(decidedContent);
     const hash = await proposalHash(bytes);
-    this.ctx.storage.kv.put(LIVE_PROPOSAL_KEY, JSON.stringify({ bytes, hash, version: decidedContent.version } satisfies StoredProposal));
-    this.saveReview({
+    await this.saveLiveProposal({ bytes, hash, version: decidedContent.version } satisfies StoredProposal);
+    await this.saveReview({
       ...(record !== undefined && record.version === state.current.version ? record : {}),
       version: state.current.version,
       originalBytes,
@@ -3163,9 +3167,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (run !== undefined && (run.stage === "awaiting-review" || run.stage === "delivery")) {
       const next: StoredLiveRun = { ...run, stage: "delivery", proposalHash: hash, proposalVersion: decidedContent.version };
       this.saveLiveRun(next);
-      return this.reviewAnswer(applied.state, next);
+      return await this.reviewAnswer(applied.state, next);
     }
-    return this.reviewAnswer(applied.state, run);
+    return await this.reviewAnswer(applied.state, run);
   }
 
   private contractTail: Promise<unknown> = Promise.resolve();
@@ -3315,7 +3319,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const caller = request.headers.get(ACTING_AS);
       if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "a release notice is read by a party of this dispute" }, 403);
       await this.issueReleaseNotices(await this.stateNow());
-      const entry = await releaseNoticeFor(kvAdapter(this.ctx.storage.kv), this.ctx.id.toString(), caller);
+      const entry = await releaseNoticeFor(this.documentStore().encryptedAdapter(), this.ctx.id.toString(), caller);
       return json({ notices: entry === undefined ? [] : [entry] });
     }
     const sealedRoute = /^\/api\/disputes\/[^/]+\/sealed-record(?:\/(anchor-build|fake-wallet|anchor-record|ask-unseal|unseal-by-order))?$/.exec(new URL(request.url).pathname);

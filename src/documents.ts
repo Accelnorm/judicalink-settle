@@ -1,5 +1,5 @@
 // spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
-// Document storage and text extraction at the outside-world boundary: each dispute's documents sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its records after 7 years, logging only what was deleted and the day.
+// Document storage and text extraction at the outside-world boundary: each dispute's documents and the records it keeps for 7 years sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days (never where real material stands) and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its named records after 7 years, logging only what was deleted and the day.
 import {
   DEMO_DAYS,
   DOCUMENT_DAYS,
@@ -313,6 +313,19 @@ interface DocumentIndex {
   readonly ids: number[];
 }
 
+/**
+ * The record keys and key prefixes kept for 7 years under this dispute's encryption key, never as plaintext:
+ * the final proposal (live and delivered bytes), the documents it quoted, its review record and award
+ * disclosure, the company checks and names, the fake-chain anchor answers, and the signature envelopes,
+ * award signatures, legacy anchor-signer keys and release notices. The worker names these same keys for
+ * the DeleteRecords effect, so what is encrypted is exactly what that effect deletes.
+ */
+export const ENCRYPTED_RECORD_KEYS = ["liveProposal", "deliveredProposal", "proposalQuotedDocIds", "reviewRecord", "awardDisclosure", "companyChecks", "fakeChainAnchors"] as const;
+export const ENCRYPTED_RECORD_PREFIXES = ["esignEnvelope:", "awardSignature:", "companyName:", "anchorSigner:", "releaseNotice:"] as const;
+
+const isEncryptedRecordKey = (key: string): boolean =>
+  (ENCRYPTED_RECORD_KEYS as readonly string[]).includes(key) || ENCRYPTED_RECORD_PREFIXES.some((prefix) => key.startsWith(prefix));
+
 const KEY_STORAGE_KEY = "encryptionKey";
 const REAL_CONTRACT_KEY = "realContract";
 const REAL_SUBMISSIONS_KEY = "realSubmissions";
@@ -370,6 +383,54 @@ export class EncryptedDocumentStore {
     return JSON.parse(new TextDecoder().decode(plain)) as T;
   }
 
+  /** Stores `text` encrypted under this dispute's key at `key`: the raw storage holds only the AES-GCM envelope, never the text. */
+  async putEncryptedText(key: string, text: string): Promise<void> {
+    await this.adapter.put(key, await this.encryptJson(text));
+  }
+
+  /**
+   * The text stored encrypted at `key`, decrypted for this dispute only. A legacy plaintext value written
+   * before these records were encrypted is read as-is and rewritten encrypted on this read (migration on
+   * read), where this dispute's key already stands; ciphertext that does not decrypt here reads as absent.
+   */
+  async encryptedText(key: string): Promise<string | undefined> {
+    const raw = await this.adapter.get(key);
+    if (raw === undefined) return undefined;
+    let envelope = false;
+    try {
+      const parsed = JSON.parse(raw) as { iv?: unknown; data?: unknown } | null;
+      envelope = parsed !== null && typeof parsed === "object" && typeof parsed.iv === "string" && typeof parsed.data === "string";
+    } catch {
+      envelope = false;
+    }
+    if (envelope) {
+      try {
+        return await this.decryptJson<string>(raw);
+      } catch {
+        return undefined;
+      }
+    }
+    if ((await this.key(false)) !== undefined) {
+      try {
+        await this.putEncryptedText(key, raw);
+      } catch {
+        return raw;
+      }
+    }
+    return raw;
+  }
+
+  /** This dispute's storage as the plain adapter its record writers use, except that every 7-year record key and prefix above is encrypted on the way in and decrypted on the way out, with the legacy plaintext migration of `encryptedText`. Other keys pass through unchanged. */
+  encryptedAdapter(): StorageAdapter {
+    const base = this.adapter;
+    return {
+      get: async (key) => (isEncryptedRecordKey(key) ? this.encryptedText(key) : base.get(key)),
+      put: async (key, value) => (isEncryptedRecordKey(key) ? this.putEncryptedText(key, value) : base.put(key, value)),
+      delete: async (key) => base.delete(key),
+      keysWithPrefix: async (prefix) => base.keysWithPrefix(prefix),
+    };
+  }
+
   private async records(): Promise<Records> {
     const raw = await this.adapter.get(RECORDS_STORAGE_KEY);
     if (raw === undefined) return recordsInitial;
@@ -378,7 +439,7 @@ export class EncryptedDocumentStore {
     const anchorSigners: Records["anchorSigners"] = [];
     for (const party of ["Claimant", "Respondent"] as const) {
       for (const chain of ["Ethereum", "Solana"] as const) {
-        const legacy = await this.adapter.get(`anchorSigner:${party}:${chain}`);
+        const legacy = await this.encryptedText(`anchorSigner:${party}:${chain}`);
         if (legacy !== undefined && legacy !== "") {
           anchorSigners.push({ party, chain, signer: chain === "Ethereum" ? legacy.toLowerCase() : legacy });
         }
@@ -505,11 +566,15 @@ export class EncryptedDocumentStore {
    * dispute that has not closed is never swept. Each effect deletes in this dispute's storage what it covers: the
    * DeleteDocuments effect removes every document, the index and the private limits (and, for a demo upload, the
    * encryption key with them, where no records stand); a closed dispute's records stay readable under the kept
-   * key until the DeleteRecords effect after 7 years removes the sealed record and the key. The caller names the
-   * further keys standing in this same storage that go with each effect — the AI working files with the
-   * documents, the final proposal and signature records with the records. The log keeps only the content-free
-   * Deleted entries. The sweep's read-modify-write of the records state queues behind concurrent records
-   * events on the same storage, exactly as an applied event does.
+   * key until the DeleteRecords effect after 7 years removes the sealed record, the key and the caller's named
+   * record keys. A demo clock never deletes where real material stands in the store: the demo deletion is
+   * refused outright while `hasRealMaterial()` holds, so a demo upload into a pending real filing can never
+   * sweep the real documents, limits or key. The caller names the further keys standing in this same storage
+   * that go with each effect — the AI working files with the documents, the final proposal and signature
+   * records with the records. The records log itself is not deleted by DeleteRecords (it holds only the
+   * content-free Deleted entries, the seal hash and anchor facts); the named record keys are. The sweep's
+   * read-modify-write of the records state queues behind concurrent records events on the same storage,
+   * exactly as an applied event does.
    */
   async sweep(
     nowMs: number,
@@ -536,6 +601,7 @@ export class EncryptedDocumentStore {
   ): Promise<{ deleted: boolean; documentsDeleted: boolean; recordsDeleted: boolean; log: RecordsEntry[] }> {
     const records = await this.records();
     const nothing = { deleted: false, documentsDeleted: false, recordsDeleted: false, log: records.log.filter((entry) => entry.tag === "Deleted") };
+    if (records.demo && (await this.hasRealMaterial())) return nothing;
     const day = records.demo ? epochDay(nowMs) : (disputeToday ?? epochDay(nowMs));
     if (!records.started || day <= records.today || (!records.docsHeld && !records.recordsHeld)) return nothing;
     const event = { type: "clock", day } as const;

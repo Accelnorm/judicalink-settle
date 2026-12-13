@@ -2,8 +2,10 @@
 
 What happens to a dispute's material once it is closed (design doc §11):
 uploaded documents and AI working files are deleted 90 days after close,
-unless both parties ask to keep them; the signed settlement or award, the
-final proposal and the audit log are kept, encrypted, for 7 years. A demo
+unless both parties ask to keep them; the signed settlement or award's
+source record and the final proposal are kept, encrypted, for 7 years and
+then deleted (the "Records are kept for 7 years" section below names
+exactly what that deletion covers; the audit logs are not part of it). A demo
 upload is deleted within 7 days of upload (ticket 04). When the clause opts
 into the cost penalty and the proposal is not accepted, a sealed record of
 the final proposal is kept for a later tribunal, timestamped by two
@@ -104,8 +106,22 @@ pure def sometimesDemoUploadDeleted(r: Records): bool = r.demo and not(r.docsHel
 
 ### Records are kept for 7 years
 
-The signed settlement or award, the final proposal and the audit log are
-kept for 7 years after close, then deleted.
+The named records are kept, encrypted under the dispute's own key, for
+7 years after close, then deleted: the sealed record, the final proposal
+(the live and delivered bytes and the ids of the documents it quoted), the
+proposal's review record and award disclosure, the company checks and
+company names, the signature envelopes and award signatures, the legacy
+anchor-signer keys, release notices and fake-chain anchor answers, and the
+encryption key itself. That deletion covers exactly those named records
+and nothing else. The audit logs are not deleted with them: this machine's
+log (its deletion, keep, seal and anchor entries) and the dispute machine's
+log stay in the dispute's storage after the named records go — the dispute
+log is append-only in [the dispute story](./dispute.md), and clearing
+either log would break the entries those stories require to stand (the
+seal's hash and timestamps, the closing entry, the signatures). What the
+7-year deletion removes is the named material above; the logs that record
+what was held and deleted remain, holding none of the deleted material's
+content.
 
 ```quint
 pure def alwaysRecordsKeptSevenYears(r: Records): bool =
@@ -113,6 +129,9 @@ pure def alwaysRecordsKeptSevenYears(r: Records): bool =
 pure def alwaysRecordsGoAfterSevenYears(r: Records): bool =
   (r.closed and r.today >= r.since + RECORD_DAYS) implies not(r.recordsHeld)
 pure def sometimesRecordsDeleted(r: Records): bool = r.closed and not(r.recordsHeld)
+pure def isDeletedEntry(e: Entry): bool = match e { | Deleted(_) => true | _ => false }
+pure def alwaysAuditLogKeptAfterRecordsGo(r: Records): bool =
+  (r.closed and not(r.recordsHeld)) implies r.log.some(isDeletedEntry)
 ```
 
 ### A deletion entry in the audit log holds none of the deleted content
