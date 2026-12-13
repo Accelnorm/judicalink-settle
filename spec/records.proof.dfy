@@ -36,6 +36,7 @@ lemma bindAnchorSigner_ensures(r: Records, by_: submissions_Actor, party: submis
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSignerBoundToAtMostOneParty(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysAnchorPartyHasBoundSigner(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysJointReleaseHadBothAsks(bindAnchorSigner(r, by_, party, chain, signer)))
+  ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> stepEndingTheDemoClockEndsNoStart(r, bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> stepEveryDeletionIsLogged(r, bindAnchorSigner(r, by_, party, chain, signer), []))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> stepOnlyTheseReleaseTheSeal(r, bindAnchorSigner(r, by_, party, chain, signer)))
 {
@@ -77,6 +78,7 @@ lemma clock_ensures(r: Records, by_: submissions_Actor, day: int)
   ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSignerBoundToAtMostOneParty(clock(r, by_, day).state))
   ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAnchorPartyHasBoundSigner(clock(r, by_, day).state))
   ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysJointReleaseHadBothAsks(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> stepEndingTheDemoClockEndsNoStart(r, clock(r, by_, day).state))
   ensures (inv(r) ==> canClock(r, by_, day) ==> stepEveryDeletionIsLogged(r, clock(r, by_, day).state, clock(r, by_, day).out))
   ensures (inv(r) ==> canClock(r, by_, day) ==> stepOnlyTheseReleaseTheSeal(r, clock(r, by_, day).state))
 {
@@ -86,7 +88,7 @@ lemma clock_ensures(r: Records, by_: submissions_Actor, day: int)
     if (after.state.closed && !after.state.recordsHeld) {
       if (dropRecords) {
         assert Deleted(Archive, day) in after.state.log;
-        assert isDeletedEntry(Deleted(Archive, day));
+        assert isArchiveDeletedEntry(Deleted(Archive, day));
       } else {
         assert after.state.recordsHeld == r.recordsHeld;
         assert after.state.closed == r.closed;

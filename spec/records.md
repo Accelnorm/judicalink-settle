@@ -4,9 +4,12 @@ What happens to a dispute's material once it is closed (design doc §11):
 uploaded documents and AI working files are deleted 90 days after close,
 unless both parties ask to keep them; the signed settlement or award's
 source record and the final proposal are kept, encrypted, for 7 years and
-then deleted (the "Records are kept for 7 years" section below names
-exactly what that deletion covers; the audit logs are not part of it). A demo
-upload is deleted within 7 days of upload (ticket 04). When the clause opts
+then deleted (the "Records are kept for 7 years" section below names what
+that deletion covers; the audit logs are kept encrypted under a separate
+audit-log key that the deletion does not remove, so they remain readable
+after the named records go). A demo upload is deleted within 7 days of
+upload, or at once when real material arrives in its store (below; ticket
+04). When the clause opts
 into the cost penalty and the proposal is not accepted, a sealed record of
 the final proposal is kept for a later tribunal, timestamped by two
 authorities and, if a party chooses, anchored on Ethereum or Solana
@@ -102,6 +105,33 @@ pure def sometimesDocumentsKept(r: Records): bool = r.closed and r.docsHeld and 
 pure def alwaysDemoUploadGoneAfterSevenDays(r: Records): bool =
   (r.demo and r.today >= r.since + DEMO_DAYS) implies not(r.docsHeld)
 pure def sometimesDemoUploadDeleted(r: Records): bool = r.demo and not(r.docsHeld)
+pure def isDeletedEntry(e: Entry): bool = match e { | Deleted(_) => true | _ => false }
+```
+
+### Real material ends a demo upload
+
+When real material arrives in a store that holds a demo upload — a contract
+or a party's submission or private limit landing there before any close —
+the demo upload's documents are deleted at once and the demo clock ends:
+the record is no longer a demo and has not started, so the dispute can
+thereafter close and retention counts from the close like any real dispute,
+with the real documents and private limits deleted at close + 90 days
+(unless both parties asked to keep them) and the records at close + 7
+years. The demo clock must never delete real material, and a demo upload
+never shares a store with real material standing in it: the shell refuses a
+demo upload where real material already stands, and ends the demo clock
+before the first real material is stored.
+
+```quint
+pure def canClearDemo(r: Records, by: Actor): bool = by == Platform and r.demo and not(r.closed)
+pure def clearDemo(r: Records, by: Actor): Records =
+  { ...r, demo: false, started: false, since: 0, docsHeld: true,
+    log: if (r.docsHeld) r.log.append(Deleted({ what: Documents, day: r.today })) else r.log }
+pure def stepEndingTheDemoClockEndsNoStart(before: Records, after: Records): bool =
+  (before.demo and not(after.demo)) implies (not(after.started) and not(after.closed) and after.docsHeld and after.recordsHeld)
+pure def sometimesDemoEndedForRealMaterial(r: Records): bool =
+  not(r.demo) and not(r.started) and not(r.closed) and r.log.some(isDeletedEntry)
+pure val eval_witness_sometimesDemoEndedForRealMaterial = (("startDemo", Platform, 1), ("clearDemo", Platform))
 ```
 
 ### Records are kept for 7 years
@@ -112,16 +142,21 @@ The named records are kept, encrypted under the dispute's own key, for
 proposal's review record and award disclosure, the company checks and
 company names, the signature envelopes and award signatures, the legacy
 anchor-signer keys, release notices and fake-chain anchor answers, and the
-encryption key itself. That deletion covers exactly those named records
-and nothing else. The audit logs are not deleted with them: this machine's
-log (its deletion, keep, seal and anchor entries) and the dispute machine's
-log stay in the dispute's storage after the named records go — the dispute
-log is append-only in [the dispute story](./dispute.md), and clearing
-either log would break the entries those stories require to stand (the
-seal's hash and timestamps, the closing entry, the signatures). What the
-7-year deletion removes is the named material above; the logs that record
-what was held and deleted remain, holding none of the deleted material's
-content.
+encryption key itself. The audit logs are not among the named records the
+7-year deletion removes: both logs (this machine's log and the dispute
+machine's log) are kept encrypted under the dispute's separate audit-log
+key, which that deletion does not remove, so both logs remain readable
+after the named records go. What the rules here pin about the logs is
+that this machine's log still carries a `Deleted(Archive)` entry once the
+records have gone (`alwaysAuditLogKeptAfterRecordsGo`), that a standing
+seal's hash and timestamp entries remain in it while the seal stands (the
+seal headings below), and that a deletion is logged only as what was
+deleted and the day (the next heading); the dispute machine's log is
+append-only in [the dispute story](./dispute.md). The shell's sweep names
+the keys it deletes for this effect (`ENCRYPTED_RECORD_KEYS` and
+`ENCRYPTED_RECORD_PREFIXES` in `src/documents.ts`, with the sealed record
+and the encryption key) and the shell tests check that those keys and the
+key are gone at 7 years while both logs still read back.
 
 ```quint
 pure def alwaysRecordsKeptSevenYears(r: Records): bool =
@@ -129,9 +164,9 @@ pure def alwaysRecordsKeptSevenYears(r: Records): bool =
 pure def alwaysRecordsGoAfterSevenYears(r: Records): bool =
   (r.closed and r.today >= r.since + RECORD_DAYS) implies not(r.recordsHeld)
 pure def sometimesRecordsDeleted(r: Records): bool = r.closed and not(r.recordsHeld)
-pure def isDeletedEntry(e: Entry): bool = match e { | Deleted(_) => true | _ => false }
+pure def isArchiveDeletedEntry(e: Entry): bool = match e { | Deleted(x) => x.what == Archive | _ => false }
 pure def alwaysAuditLogKeptAfterRecordsGo(r: Records): bool =
-  (r.closed and not(r.recordsHeld)) implies r.log.some(isDeletedEntry)
+  (r.closed and not(r.recordsHeld)) implies r.log.some(isArchiveDeletedEntry)
 ```
 
 ### A deletion entry in the audit log holds none of the deleted content
