@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"
 // The page's client of the Worker in deploy/worker.ts. What comes back is read through the generated parseState.
 import { shownAs } from "../gen/citations.ts";
 import type { CheckResult } from "../gen/citations.ts";
@@ -458,6 +458,11 @@ export interface FilingForm {
   readonly clauseReference?: string;
   readonly noticeAcknowledged: boolean;
   readonly contract?: { readonly title: string; readonly contentBase64: string };
+  readonly mode?: "ModeB" | "ModeD";
+  readonly seat?: string;
+  readonly governingLaw?: string;
+  readonly california?: boolean;
+  readonly californiaSafeguards?: boolean;
 }
 
 /** A filed real dispute as the filing answered: its state, its fixed fee and tier, and the Rules version it pinned. */
@@ -1226,6 +1231,122 @@ export async function loadSettlementAgreement(id: string): Promise<SettlementAgr
   const agreement = settlementAgreementOf((body as { agreement?: unknown } | null)?.agreement);
   if (agreement === undefined) throw new Error("The server answered something that is not a settlement agreement");
   return agreement;
+}
+
+/** The signed Mode D award either party can read once the named arbitrator adopted it: same text for both parties. */
+export interface AwardView {
+  readonly disputeId: string;
+  readonly version: number;
+  readonly closedOn: number;
+  readonly rulesVersion: number;
+  readonly arbitratorName: string;
+  readonly arbitratorEmail: string;
+  readonly neutralId: number;
+  readonly seat: string;
+  readonly respondentAbsent: boolean;
+  readonly outsideMaterial: readonly string[];
+  readonly text: string;
+  readonly hash: string;
+}
+
+const awardOf = (value: unknown): AwardView | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.disputeId !== "string" ||
+    typeof value.version !== "number" ||
+    typeof value.closedOn !== "number" ||
+    typeof value.rulesVersion !== "number" ||
+    typeof value.arbitratorName !== "string" ||
+    typeof value.arbitratorEmail !== "string" ||
+    typeof value.neutralId !== "number" ||
+    typeof value.seat !== "string" ||
+    typeof value.text !== "string" ||
+    typeof value.hash !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    disputeId: value.disputeId,
+    version: value.version,
+    closedOn: value.closedOn,
+    rulesVersion: value.rulesVersion,
+    arbitratorName: value.arbitratorName,
+    arbitratorEmail: value.arbitratorEmail,
+    neutralId: value.neutralId,
+    seat: value.seat,
+    respondentAbsent: value.respondentAbsent === true,
+    outsideMaterial: Array.isArray(value.outsideMaterial) ? (value.outsideMaterial.filter((item) => typeof item === "string") as string[]) : [],
+    text: value.text,
+    hash: value.hash,
+  };
+};
+
+/** The signed award for this dispute, as either party reads it once the arbitrator adopted it. */
+export async function loadAward(id: string): Promise<AwardView> {
+  const body = await call(`/api/disputes/${id}/award`);
+  const award = awardOf((body as { award?: unknown } | null)?.award);
+  if (award === undefined) throw new Error("The server answered something that is not an award");
+  return award;
+}
+
+/** A Mode D award step's answer: the state it led to, and the signed award where adoption completed it. */
+export interface AwardActionResult {
+  readonly state: Dispute;
+  readonly award: AwardView | null;
+}
+
+const awardActionOf = (body: unknown): AwardActionResult => {
+  const rawAward = (body as { award?: unknown } | null)?.award;
+  const award = rawAward === undefined || rawAward === null ? null : awardOf(rawAward);
+  if (rawAward !== undefined && rawAward !== null && award === undefined) throw new Error("The server answered something that is not an award");
+  return { state: stateOf(body), award: award ?? null };
+};
+
+const awardStep = async (id: string, action: string): Promise<AwardActionResult> =>
+  awardActionOf(await call(`/api/disputes/${id}/award/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
+
+/** Discloses AI-generated material from outside the record to the parties, as the assigned arbitrator, before relying on it. */
+export async function discloseOutsideMaterial(id: string): Promise<AwardActionResult> {
+  return awardStep(id, "disclose-outside-material");
+}
+
+/** Confirms, as the assigned arbitrator in a California case, that they decide personally (SB 574). */
+export async function confirmPersonalDecision(id: string): Promise<AwardActionResult> {
+  return awardStep(id, "confirm-personal-decision");
+}
+
+/** Records the arbitrator's verification decision where a company check is unresolved, as the assigned arbitrator. */
+export async function decideVerification(id: string): Promise<AwardActionResult> {
+  return awardStep(id, "decide-verification");
+}
+
+/** Adopts the AI-drafted award as the arbitrator's own reasoned award and signs it, as the assigned arbitrator. */
+export async function adoptAward(id: string): Promise<AwardActionResult> {
+  return awardStep(id, "adopt");
+}
+
+/** The arbitrator's outside-material disclosure for this award version, as a party reads it before adoption. */
+export interface AwardDisclosureView {
+  readonly version: number;
+  readonly items: readonly string[];
+  readonly arbitratorEmail: string;
+  readonly disclosedAtMs: number;
+}
+
+/** The disclosure record for this dispute's current award version, or null where none stands yet. */
+export async function loadAwardDisclosure(id: string): Promise<AwardDisclosureView | null> {
+  const body = await call(`/api/disputes/${id}/award-disclosure`);
+  const raw = (body as { disclosure?: unknown } | null)?.disclosure;
+  if (raw === null || raw === undefined) return null;
+  if (!isRecord(raw) || typeof raw.version !== "number" || !Array.isArray(raw.items)) {
+    throw new Error("The server answered something that is not an award disclosure");
+  }
+  return {
+    version: raw.version,
+    items: raw.items.filter((item): item is string => typeof item === "string"),
+    arbitratorEmail: typeof raw.arbitratorEmail === "string" ? raw.arbitratorEmail : "",
+    disclosedAtMs: typeof raw.disclosedAtMs === "number" ? raw.disclosedAtMs : 0,
+  };
 }
 
 /** One neutral as a party sees them on the roster: pass/fail and disclosures only, never affiliations. */

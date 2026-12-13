@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
@@ -31,6 +31,12 @@ import {
   loadProposal,
   loadReleaseNotices,
   loadSettlementAgreement,
+  loadAward,
+  loadAwardDisclosure,
+  adoptAward,
+  confirmPersonalDecision,
+  decideVerification,
+  discloseOutsideMaterial,
   respondToProposal,
   signProposal,
   loadSubmissions,
@@ -74,6 +80,8 @@ import {
   type ReleaseNotice,
   type RespondentNotice,
   type SettlementAgreementView,
+  type AwardView,
+  type AwardDisclosureView,
   type DevInboxEntry,
   type SessionUser,
   type SubmissionKindName,
@@ -191,6 +199,9 @@ export function App() {
   const [respondentPlace, setRespondentPlace] = useState("US");
   const [filingAmount, setFilingAmount] = useState("25000");
   const [filingBasis, setFilingBasis] = useState<"clause" | "invitation">("clause");
+  const [filingMode, setFilingMode] = useState<"ModeB" | "ModeD">("ModeB");
+  const [filingSeat, setFilingSeat] = useState("New York");
+  const [filingCaSafeguards, setFilingCaSafeguards] = useState(false);
   const [clauseReference, setClauseReference] = useState("");
   const [contractFile, setContractFile] = useState<File>();
   const [filingNoticeSeen, setFilingNoticeSeen] = useState(false);
@@ -227,6 +238,9 @@ export function App() {
   const [authorityConfirmed, setAuthorityConfirmed] = useState(false);
   const [signMessage, setSignMessage] = useState<string>();
   const [settlementAgreement, setSettlementAgreement] = useState<SettlementAgreementView>();
+  const [awardView, setAwardView] = useState<AwardView>();
+  const [awardDisclosure, setAwardDisclosure] = useState<AwardDisclosureView | null>();
+  const [awardMessage, setAwardMessage] = useState<string>();
 
   // The dispute the page was opened on, read once. Whatever the page did since wins over this answer when it comes
   // late, so that a slow read never shows an older state than the one the page already has.
@@ -462,6 +476,9 @@ export function App() {
         respondentInUs: respondentPlace === "US",
         amount: Number(filingAmount) || 0,
         underClause: filingBasis === "clause",
+        mode: filingBasis === "clause" ? filingMode : undefined,
+        seat: filingBasis === "clause" ? filingSeat : undefined,
+        californiaSafeguards: filingBasis === "clause" && filingSeat === "California" ? filingCaSafeguards : undefined,
         clauseReference: filingBasis === "clause" ? clauseReference : undefined,
         noticeAcknowledged: filingNoticeSeen,
         contract:
@@ -473,7 +490,7 @@ export function App() {
       setDispute(filed.state);
       setFilingMessage(
         filingBasis === "clause"
-          ? `Filed under the clause. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
+          ? `Filed under the clause in ${filingMode === "ModeD" ? "Mode D (a named human arbitrator adopts and signs the award)" : "Mode B (bound when both parties sign)"}, seat ${filingSeat}${filingSeat === "California" ? " (restricted under SB 574)" : " (the default seat)"}. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`}${filingMode === "ModeD" ? ", including the fixed arbitrator fee for this tier" : ""} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
           : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
       );
       await refreshDashboard();
@@ -721,6 +738,45 @@ export function App() {
       setReviewMessage("Sent back: the proposal was not delivered and the dispute has returned to the run, where the next draft is a new version.");
       setReviewDetail(await loadReviewDetail(id));
       await refreshReview();
+    });
+
+  const doAwardStep = (step: (id: string) => Promise<{ state: Dispute; award: AwardView | null }>, message: string) =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await step(id);
+      changes.current += 1;
+      setDispute(answer.state);
+      if (answer.award !== null) setAwardView(answer.award);
+      setAwardMessage(message);
+      setReviewDetail(await loadReviewDetail(id).catch(() => undefined));
+      await refreshReview();
+    });
+
+  const doDiscloseOutsideMaterial = () =>
+    doAwardStep(discloseOutsideMaterial, "Disclosed: AI-generated material from outside the record is now disclosed to the parties in the audit log, before you rely on it.");
+
+  const doConfirmPersonalDecision = () =>
+    doAwardStep(confirmPersonalDecision, "Confirmed: you have confirmed you decide personally, recorded for this California award (SB 574).");
+
+  const doDecideVerification = () =>
+    doAwardStep(decideVerification, "Recorded: your verification decision stands in the audit log, so the award no longer waits on the company checks.");
+
+  const doAdoptAward = () =>
+    doAwardStep(
+      adoptAward,
+      "Adopted and signed: the AI-drafted award is now your own reasoned award, signed by you as the named arbitrator. Both parties can read the same award.",
+    );
+
+  const doLoadAward = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setAwardView(await loadAward(id));
+    });
+
+  const doLoadAwardDisclosure = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setAwardDisclosure(await loadAwardDisclosure(id));
     });
 
   const applyRosterAnswer = (answer: { roster?: RosterView; state?: Dispute }, message: string) => {
@@ -1115,6 +1171,33 @@ export function App() {
                   Identify the clause (number or words)
                   <input id="clause-reference" type="text" className="ml-2 rounded border px-2 py-1" value={clauseReference} onChange={(e) => setClauseReference(e.target.value)} />
                 </label>
+                <label htmlFor="filing-mode">
+                  The clause&apos;s mode
+                  <select id="filing-mode" className="ml-2 rounded border px-2 py-1" value={filingMode} onChange={(e) => setFilingMode(e.target.value === "ModeD" ? "ModeD" : "ModeB")}>
+                    <option value="ModeB">Mode B: a proposal, binding when both parties sign</option>
+                    <option value="ModeD">Mode D: an award adopted and signed by a human arbitrator</option>
+                  </select>
+                </label>
+                <label htmlFor="filing-seat">
+                  Seat / governing law
+                  <select id="filing-seat" className="ml-2 rounded border px-2 py-1" value={filingSeat} onChange={(e) => setFilingSeat(e.target.value)}>
+                    <option value="New York">New York (the default seat)</option>
+                    <option value="California">California (restricted for Mode D)</option>
+                  </select>
+                </label>
+                {filingSeat === "California" && filingMode === "ModeD" && (
+                  <label className="flex items-start gap-2" htmlFor="filing-ca-safeguards">
+                    <input
+                      id="filing-ca-safeguards"
+                      type="checkbox"
+                      data-testid="filing-ca-safeguards"
+                      className="mt-1"
+                      checked={filingCaSafeguards}
+                      onChange={(e) => setFilingCaSafeguards(e.target.checked)}
+                    />
+                    <span>California safeguards (SB 574): the arbitrator must confirm they decide personally, and AI use is disclosed to the parties. Without this, a California Mode D filing is refused.</span>
+                  </label>
+                )}
               </div>
             )}
             <p data-testid="filing-notice">{NOTICE_TEXT}</p>
@@ -1884,14 +1967,39 @@ export function App() {
             <section aria-label="Accept and sign" className="flex flex-col gap-3">
               <h2 className="text-lg font-semibold">Accept and sign the same version</h2>
               <p data-testid="signing-status">
-                {dispute.phase === "Settled"
-                  ? `Settled on day ${dispute.closedOn}: both parties signed version ${dispute.current.version}, each stating their authority to bind their company. That version never changes now, and the signed agreement below is the same for either party to download.`
-                  : dispute.phase === "Delivered"
+                {dispute.phase === "Awarded"
+                  ? `Awarded on day ${dispute.closedOn}: the named arbitrator adopted version ${dispute.current.version} as their own reasoned award and signed it. There is nothing for either party to sign; the signed award below is the same for either party to read.`
+                  : dispute.phase === "Settled"
+                    ? `Settled on day ${dispute.closedOn}: both parties signed version ${dispute.current.version}, each stating their authority to bind their company. That version never changes now, and the signed agreement below is the same for either party to download.`
+                    : dispute.phase === "Delivered"
                     ? `Proposal version ${dispute.current.version} is delivered. Signatures recorded on it: ${dispute.signatures.join(", ") || "none"}. A signature counts only for this version: a new version cancels partial signatures, and this proposal binds only when every party has signed the same version.`
                     : "Signing opens once a proposal is delivered. This proposal will bind only when every party has signed the same version, each stating their authority to bind their company."}
               </p>
               {dispute.respondentAbsent && dispute.phase !== "Settled" && (
-                <p>Respondent did not participate: this proposal is labelled accordingly, binds nobody in Mode B, and cannot be signed into a settlement.</p>
+                <p>
+                  Respondent did not participate: this proposal is labelled accordingly
+                  {dispute.terms.mode === "ModeD" ? ", and the arbitrator decides on the evidence — never a default award." : ", binds nobody in Mode B, and cannot be signed into a settlement."}
+                </p>
+              )}
+              {dispute.terms.mode === "ModeD" && dispute.outsideMaterialDisclosed && (
+                <div className="flex flex-col gap-2">
+                  <p>AI-generated material from outside the shared record was disclosed to you before the arbitrator adopts the award:</p>
+                  {awardDisclosure === undefined ? (
+                    <button type="button" data-testid="load-award-disclosure" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadAwardDisclosure()}>
+                      Show the disclosed material
+                    </button>
+                  ) : awardDisclosure === null ? (
+                    <p>No disclosure record stands yet for this version.</p>
+                  ) : (
+                    <ul className="list-disc pl-6" data-testid="award-disclosure">
+                      {awardDisclosure.items.length > 0 ? (
+                        awardDisclosure.items.map((item) => <li key={item}>{item}</li>)
+                      ) : (
+                        <li>No AI-generated material from outside the shared record was identified in this draft.</li>
+                      )}
+                    </ul>
+                  )}
+                </div>
               )}
               {dispute.phase === "Delivered" && !dispute.respondentAbsent && canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true) && (
                 <div className="flex flex-col gap-2">
@@ -1948,6 +2056,25 @@ export function App() {
                     </div>
                     <pre data-testid="settlement-agreement" style={{ whiteSpace: "pre-wrap" }}>
                       {settlementAgreement.text}
+                    </pre>
+                  </div>
+                ))}
+              {dispute.phase === "Awarded" &&
+                (awardView === undefined ? (
+                  <button type="button" data-testid="load-award" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadAward()}>
+                    Show the arbitrator&apos;s award
+                  </button>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <p>
+                      Arbitration award signed by {awardView.arbitratorName} (SHA-256 <code data-testid="award-hash">{awardView.hash}</code>), seat{" "}
+                      {awardView.seat}, the same for either party:
+                    </p>
+                    {awardView.respondentAbsent && (
+                      <p data-testid="award-absent-label">Respondent did not participate: this award was decided on the evidence, never by default.</p>
+                    )}
+                    <pre data-testid="mode-d-award" style={{ whiteSpace: "pre-wrap" }}>
+                      {awardView.text}
                     </pre>
                   </div>
                 ))}
@@ -2131,13 +2258,55 @@ export function App() {
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
-                      Approve{reviewEditDealTerms.trim() !== "" || reviewEditReasoning.trim() !== "" ? " with my edits" : ""}
-                    </button>
+                    {dispute?.terms.mode === "ModeD" ? (
+                      <p data-testid="mode-d-no-approve">
+                        In Mode D this draft is not approved for delivery: adopt it as your own award with the Mode D steps below, or send it back.
+                      </p>
+                    ) : (
+                      <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
+                        Approve{reviewEditDealTerms.trim() !== "" || reviewEditReasoning.trim() !== "" ? " with my edits" : ""}
+                      </button>
+                    )}
                     <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doSendBackReview()}>
                       Send back to the run
                     </button>
                   </div>
+                  {dispute?.terms.mode === "ModeD" && (
+                    <div className="flex flex-col gap-2" data-testid="mode-d-arbitrator">
+                      <p>
+                        Mode D: this AI draft becomes an award only when you, the assigned arbitrator, adopt it as your own reasoned award and sign it.
+                        No award issues without your named adoption — and a missing party never makes it a default award.
+                      </p>
+                      <p data-testid="mode-d-status">
+                        Outside material disclosed to the parties: {dispute.outsideMaterialDisclosed ? "yes" : "not yet"}.
+                        {dispute.california ? ` California: personal decision confirmed: ${dispute.personalDecisionConfirmed ? "yes" : "not yet"}.` : ""}
+                        {!(dispute.verified.includes("Claimant") && dispute.verified.includes("Respondent")) ? ` Verification decided by the arbitrator: ${dispute.verificationDecided ? "yes" : "not yet"}.` : ""}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" data-testid="disclose-outside-material" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.outsideMaterialDisclosed} onClick={() => void doDiscloseOutsideMaterial()}>
+                          Disclose AI material from outside the record to the parties
+                        </button>
+                        {dispute.california && (
+                          <button type="button" data-testid="confirm-personal-decision" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.personalDecisionConfirmed} onClick={() => void doConfirmPersonalDecision()}>
+                            Confirm I decide personally (SB 574)
+                          </button>
+                        )}
+                        {!(dispute.verified.includes("Claimant") && dispute.verified.includes("Respondent")) && (
+                          <button type="button" data-testid="decide-verification" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.verificationDecided} onClick={() => void doDecideVerification()}>
+                            Record my verification decision
+                          </button>
+                        )}
+                        <button type="button" data-testid="adopt-award" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAdoptAward()}>
+                          Adopt as my own award and sign it
+                        </button>
+                      </div>
+                      {awardMessage !== undefined && (
+                        <p role="status" data-testid="award-result">
+                          {awardMessage}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {reviewDetail.assignedNeutralName !== null && (
                     <p>
                       Assigned neutral (roster): {reviewDetail.assignedNeutralName} — {reviewDetail.assignedReviewerEmail}

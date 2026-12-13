@@ -466,7 +466,9 @@ The neutral step's merits number comes with the evidence it cites. The
 shell passes only evidence ids from the shared record
 (`citesOnlySharedRecord` in [submissions](./submissions.md)); the spec
 requires that something is cited and records it in the log, with the
-model and its version that produced this run.
+model and its version that produced this run. A new version clears an
+earlier outside-material disclosure: the arbitrator must disclose again
+for this version before relying on it.
 
 ```quint
 pure val evidenceValues = Set(List(), List(1), List(1, 2))
@@ -477,7 +479,7 @@ pure def draft(d: Dispute, by: Actor, merits: int, evidence: List[int], second: 
   val p = { version: d.current.version + 1, merits: merits, evidence: evidence, plan: runPlan(d.model), modelVersion: modelVersion(d.model),
             crossCheckRan: ran, escalated: ran and gapEscalates(merits, second),
             reviewedByPerson: false, respondentAbsent: d.respondentAbsent, demoStamp: d.demo }
-  { ...d, phase: Proposed, current: p, approved: false, sampled: false, signatures: Set(),
+  { ...d, phase: Proposed, current: p, approved: false, sampled: false, signatures: Set(), outsideMaterialDisclosed: false,
      log: d.log.append(ProposalEntry({ version: p.version, provider: d.model, modelVersion: modelVersion(d.model), evidence: evidence, respondentAbsent: d.respondentAbsent })) }
 pure def alwaysProposalsCiteEvidence(d: Dispute): bool =
   d.current.version > 0 implies
@@ -586,7 +588,9 @@ pure def alwaysEscalationMeansCrossCheck(d: Dispute): bool = d.current.escalated
 Review is required from $50k unless both parties, or the clause, turned it
 off; when the clause requires it; below $50k for the random sample (about
 1 in 10, decided outside the spec and passed in as `sampled`) and any case
-a party flagged; and for every escalated cross-check.
+a party flagged; and for every escalated cross-check. Approval is the
+Mode B step that lets a proposal be delivered; a Mode D draft is not
+approved for delivery — it waits for the arbitrator's adoption instead.
 
 ```quint
 pure val REVIEW_FLOOR = 50000
@@ -599,7 +603,7 @@ pure def canSample(d: Dispute, by: Actor, sampled: bool): bool = by == Platform 
 pure def sample(d: Dispute, by: Actor, sampled: bool): Dispute = { ...d, sampled: sampled }
 pure def canFlag(d: Dispute, by: Actor): bool = isParty(by) and not(d.demo) and d.phase != Draft and not(isClosed(d.phase))
 pure def flag(d: Dispute, by: Actor): Dispute = { ...d, flagged: true }
-pure def canApprove(d: Dispute, by: Actor, edited: bool): bool = by == Neutral and d.neutral >= 0 and d.phase == Proposed and not(d.approved)
+pure def canApprove(d: Dispute, by: Actor, edited: bool): bool = by == Neutral and d.neutral >= 0 and modeOf(d) == ModeB and d.phase == Proposed and not(d.approved)
 pure def approve(d: Dispute, by: Actor, edited: bool): Dispute =
   { ...d, approved: true, current: { ...d.current, reviewedByPerson: true },
      log: d.log.append(ReviewEntry({ version: d.current.version, edited: edited })) }
@@ -874,7 +878,8 @@ pure def stepSettledVersionNeverChanges(before: Dispute, after: Dispute): bool =
 
 The AI drafts the award; the assigned arbitrator reviews it and adopts it
 as their own reasoned award. The award rests on the evidence, so there is
-no default award, even when a party took no part.
+no default award, even when a party took no part. The default seat is
+New York; a California seat or governing law is the restricted case below.
 
 ```quint
 pure def canAdopt(d: Dispute, by: Actor): bool =
@@ -900,6 +905,12 @@ pure val eval_witness_sometimesAwardWithoutRespondent = (("file", Claimant, samp
 ```
 
 ### AI-generated material from outside the record is disclosed before the arbitrator relies on it
+
+Disclosing identifies the material itself — the AI-generated items from
+outside the shared record that the draft relies on — to the parties, in a
+record each party can read (the shell keeps it beside the dispute and
+quotes it in the award). The disclosure is for this proposal version:
+a new version needs its own.
 
 ```quint
 pure def canDiscloseOutsideMaterial(d: Dispute, by: Actor): bool = by == Neutral and d.neutral >= 0 and modeOf(d) == ModeD and d.phase == Proposed
