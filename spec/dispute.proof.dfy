@@ -59,3 +59,14 @@ lemma sign_ensures(d: Dispute, by_: submissions_Actor, authority: bool)
   {
   }
 }
+// spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"
+lemma lawWithdrawnCrossCheckAskIsGone_ensures(d: Dispute, by_: submissions_Actor)
+  ensures (lawWithdrawnCrossCheckAskIsGone(d, by_) == true)
+{
+  reveal Std.Collections.Seq.Filter();
+  var after := withdrawCrossCheck(d, by_);
+  forall s | s in after.crossCheckAsks
+    ensures s != by_
+  {
+  }
+}

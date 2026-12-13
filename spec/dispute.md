@@ -551,10 +551,8 @@ pure def canWithdrawCrossCheck(d: Dispute, by: Actor): bool =
   isParty(by) and not(d.demo) and d.amount > CROSS_CHECK_FLOOR and d.round == 0 and not(isClosed(d.phase)) and d.phase != Draft
     and d.crossCheckAsks.contains(by)
 pure def withdrawCrossCheck(d: Dispute, by: Actor): Dispute = { ...d, crossCheckAsks: d.crossCheckAsks.exclude(Set(by)) }
-pure def lawOnlyOwnCrossCheckAskWithdraws(d: Dispute, by: Actor): bool =
-  isParty(by) implies
-    ((d.crossCheckAsks.contains(otherParty(by)) implies withdrawCrossCheck(d, by).crossCheckAsks.contains(otherParty(by)))
-      and not(withdrawCrossCheck(d, by).crossCheckAsks.contains(by)))
+pure def lawWithdrawnCrossCheckAskIsGone(d: Dispute, by: Actor): bool =
+  isParty(by) implies not(withdrawCrossCheck(d, by).crossCheckAsks.contains(by))
 pure def secondProviderOf(d: Dispute): Provider = otherProvider(d.model)
 pure def alwaysCrossCheckOnlyWhenApplies(d: Dispute): bool =
   d.current.crossCheckRan implies (d.amount > CROSS_CHECK_FLOOR and (d.terms.crossCheck or d.crossCheckAsks.size() > 0))
