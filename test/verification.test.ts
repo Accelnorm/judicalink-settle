@@ -83,7 +83,7 @@ describe("company verification", () => {
   // spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"
   it("the fake registry is deterministic: named companies pass, unnamed and unregistered fail with a fix, ambiguous stays unresolved", async () => {
     const passed = await registry.checkCompany({ party: "Claimant", companyName: "  Acme Claimant Inc. " });
-    expect(passed).toMatchObject({ status: "passed", passed: true, reason: "verified", devOnly: true });
+    expect(passed).toMatchObject({ status: "passed", passed: true, reason: "verified", devOnly: true, companyName: "Acme Claimant Inc." });
     const unnamed = await registry.checkCompany({ party: "Respondent" });
     expect(unnamed.passed).toBe(false);
     expect(unnamed.reason).toBe("no-company-on-file");

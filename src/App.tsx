@@ -2344,7 +2344,20 @@ export function App() {
                             <button type="button" data-testid="run-company-checks" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunBothCompanyChecks()}>
                               Run both companies&apos; checks
                             </button>
-                            <button type="button" data-testid="decide-verification" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.verificationDecided} onClick={() => void doDecideVerification()}>
+                            <button
+                            type="button"
+                            data-testid="decide-verification"
+                            className="rounded border px-3 py-1 disabled:opacity-40"
+                            disabled={
+                              busy ||
+                              dispute.verificationDecided ||
+                              !((!dispute.verified.includes("Claimant") &&
+                                dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Claimant" && entry.passed === false)) ||
+                                (!dispute.verified.includes("Respondent") &&
+                                  dispute.log.some((entry) => entry.tag === "CompanyVerifiedEntry" && entry.party === "Respondent" && entry.passed === false)))
+                            }
+                            onClick={() => void doDecideVerification()}
+                          >
                               Record my verification decision
                             </button>
                           </>

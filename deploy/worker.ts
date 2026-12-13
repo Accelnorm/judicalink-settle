@@ -201,6 +201,17 @@ const ROSTER_KEY = "rosterSelection";
 const ROSTER_RECORD_KEY = "rosterRecord";
 const AWARD_DISCLOSURE_KEY = "awardDisclosure";
 const companyNameKey = (party: string): string => `companyName:${party}`;
+const COMPANY_CHECKS_KEY = "companyChecks";
+
+/** One recorded company check beside the dispute: which company was checked, from where its name came, and how it came back. */
+interface StoredCompanyCheck {
+  readonly party: string;
+  readonly companyName: string;
+  readonly status: string;
+  readonly reason: string;
+  readonly nameSource: "corrected" | "on-file" | "none";
+  readonly atMs: number;
+}
 const REVIEWER_EMAIL_HEADER = "x-reviewer-email";
 
 const headers = {
@@ -1448,6 +1459,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       proposal: JSON.parse(stored.bytes) as ProposalContent,
       documentHash: stored.hash,
       records,
+      companyNames: this.passedCompanyNames(),
     });
   }
 
@@ -1514,7 +1526,32 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return json({ accepted: true, state: this.partyStateView(applied.state), signature, ...(agreement === undefined ? {} : { agreement }) });
   }
 
-  /** The platform's company check for one party (spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"): a party runs it on their own company, the assigned Mode D arbitrator on either company, a respondent who took no part included. A party may set or correct their own company's legal name with the check — stored beside the dispute here and used by every later check — since a failure must be fixable; the arbitrator may not supply a name. Otherwise the name on file arrives from the outer worker, read from the filing. The lookup runs at the registry boundary (src/verification.ts) and the result is recorded through the machine's verifyCompany event, sender Platform, pass or fail. */
+  private readCompanyChecks(): StoredCompanyCheck[] {
+    const raw = this.ctx.storage.kv.get<string>(COMPANY_CHECKS_KEY);
+    if (raw === undefined) return [];
+    try {
+      const parsed = JSON.parse(raw) as StoredCompanyCheck[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private appendCompanyCheck(record: StoredCompanyCheck): void {
+    this.ctx.storage.kv.put(COMPANY_CHECKS_KEY, JSON.stringify([...this.readCompanyChecks(), record]));
+  }
+
+  /** The latest passed company name per party, for the signed documents to name the companies that were checked. */
+  private passedCompanyNames(): { claimant?: string; respondent?: string } {
+    const checks = this.readCompanyChecks();
+    const latest = (party: string): string | undefined =>
+      [...checks].reverse().find((check) => check.party === party && check.status === "passed" && check.companyName !== "")?.companyName;
+    const claimant = latest("Claimant");
+    const respondent = latest("Respondent");
+    return { ...(claimant !== undefined ? { claimant } : {}), ...(respondent !== undefined ? { respondent } : {}) };
+  }
+
+  /** The platform's company check for one party (spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"): a party runs it on their own company, the assigned Mode D arbitrator on either company, a respondent who took no part included. A party may set or correct their own company's legal name with the check — stored beside the dispute here and used by every later check — since a failure must be fixable; the arbitrator may not supply a name. Otherwise the name on file arrives from the outer worker, read from the filing. The lookup runs at the registry boundary (src/verification.ts) and the result is recorded through the machine's verifyCompany event, sender Platform, pass or fail, and in this dispute's own check record beside it, naming the company checked. */
   private async companyVerification(request: Request): Promise<Response> {
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const caller = actingAs(request.headers.get(ACTING_AS));
@@ -1562,8 +1599,11 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const message = "The company check cannot run now: the dispute is a demo, not yet filed, or already closed. Nothing was checked.";
       return neutral ? this.reviewAnswer(state, run, 409, { error: message }) : json({ accepted: false, error: message, state: this.partyStateView(state) }, 409);
     }
+    const correctedBefore = this.ctx.storage.kv.get<string>(companyNameKey(party));
     if (!neutral && suppliedName !== undefined) this.ctx.storage.kv.put(companyNameKey(party), (suppliedName as string).trim());
     const companyName = this.ctx.storage.kv.get<string>(companyNameKey(party)) ?? onFile;
+    const nameSource: StoredCompanyCheck["nameSource"] =
+      !neutral && suppliedName !== undefined ? "corrected" : correctedBefore !== undefined ? "corrected" : onFile !== undefined ? "on-file" : "none";
     const result: CompanyCheckResult = await new LocalFakeCompanyRegistry().checkCompany({ party, companyName });
     const platform = actingAs("Platform");
     if (platform === undefined) return json({ error: "no platform sender" }, 500);
@@ -1573,6 +1613,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         ? this.reviewAnswer(applied.state, run, applied.status, { error: "The check ran, but the dispute rules refused to record it; nothing was verified." })
         : json({ accepted: false, error: "The check ran, but the dispute rules refused to record it; nothing was verified.", state: this.partyStateView(applied.state) }, applied.status);
     }
+    this.appendCompanyCheck({ party, companyName: result.companyName, status: result.status, reason: result.reason, nameSource, atMs: Date.now() });
     return neutral
       ? this.reviewAnswer(applied.state, run, 200, { verification: result })
       : json({ accepted: true, state: this.partyStateView(applied.state), verification: result });
@@ -1625,6 +1666,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       arbitratorName: profile?.name ?? signature?.arbitratorEmail ?? "the assigned arbitrator",
       signature,
       outsideMaterial: disclosure.items,
+      companyNames: this.passedCompanyNames(),
     });
   }
 
@@ -1720,7 +1762,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return this.reviewAnswer(applied.state, run);
     }
     if (action === "decide-verification") {
-      if (!canDecideVerification(state, "Neutral")) return refused("The rules do not allow recording a verification decision now; nothing was changed.");
+      if (!canDecideVerification(state, "Neutral")) return refused("A verification decision records how an unresolved company check came out: run the company checks first, and only an unresolved check (logged as not passing for a party not yet verified) can be decided. Nothing was changed.");
       const applied = await this.apply({ type: "decideVerification" }, neutralSender);
       if ("error" in applied) return this.reviewAnswer(applied.state, run, applied.status, { error: applied.error });
       return this.reviewAnswer(applied.state, run);

@@ -3117,6 +3117,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
     accepted?: boolean;
     state?: Dispute;
     award?: { text?: string; hash?: string; arbitratorName?: string; seat?: string; respondentAbsent?: boolean } | null;
+    verification?: { party?: string; status?: string; passed?: boolean; reason?: string };
     disclosure?: { version?: number; items?: string[] } | null;
     proposal?: unknown;
     proposalBytes?: string;
@@ -3245,6 +3246,9 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   const unverifiedAdopt = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
   expect(unverifiedAdopt.status).toBe(409);
   expect(unverifiedAdopt.body.error).toContain("verification");
+  const nyCompanyCheck = yield* post(`/api/disputes/${nyId}/company-verification`, { party: "Respondent" }, reviewerCookie);
+  expect(nyCompanyCheck.status).toBe(200);
+  expect(nyCompanyCheck.body.verification).toMatchObject({ party: "Respondent", status: "failed", passed: false });
   expect((yield* post(`/api/disputes/${nyId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
   const adopted = yield* post(`/api/disputes/${nyId}/award/adopt`, {}, reviewerCookie);
   expect(adopted.status).toBe(200);
@@ -3299,6 +3303,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   const caConfirmed = yield* post(`/api/disputes/${caId}/award/confirm-personal-decision`, {}, reviewerCookie);
   expect(caConfirmed.status).toBe(200);
   expect(caConfirmed.body.state?.personalDecisionConfirmed).toBe(true);
+  expect((yield* post(`/api/disputes/${caId}/company-verification`, { party: "Respondent" }, reviewerCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${caId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
   const caAdopted = yield* post(`/api/disputes/${caId}/award/adopt`, {}, reviewerCookie);
   expect(caAdopted.status).toBe(200);
@@ -3336,6 +3341,7 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   const absentEarlyAdopt = yield* post(`/api/disputes/${absentId}/award/adopt`, {}, reviewerCookie);
   expect(absentEarlyAdopt.status).toBe(409);
   expect((yield* post(`/api/disputes/${absentId}/award/disclose-outside-material`, {}, reviewerCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${absentId}/company-verification`, { party: "Respondent" }, reviewerCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${absentId}/award/decide-verification`, {}, reviewerCookie)).status).toBe(200);
   const absentAdopted = yield* post(`/api/disputes/${absentId}/award/adopt`, {}, reviewerCookie);
   expect(absentAdopted.status).toBe(200);
@@ -3360,6 +3366,7 @@ test("company verification: above the threshold a Mode B signature waits for tha
     state?: Dispute;
     verification?: { party?: string; status?: string; passed?: boolean; reason?: string; fixMessage?: string };
     award?: { text?: string } | null;
+    agreement?: { text?: string } | null;
     run?: { stage?: string };
     inbox?: { email?: string; token?: string }[];
     payment?: { intentId?: string };
@@ -3472,7 +3479,9 @@ test("company verification: above the threshold a Mode B signature waits for tha
   const respondentSigned = yield* post(`/api/disputes/${id}/sign`, { authority: true }, respondent);
   expect(respondentSigned.status).toBe(200);
   expect(respondentSigned.body.state?.phase).toBe("Settled");
-  expect((yield* callC(`${base}/api/disputes/${id}/settlement-agreement`, { headers: { cookie: respondent } })).status).toBe(200);
+  const agreement = yield* callC(`${base}/api/disputes/${id}/settlement-agreement`, { headers: { cookie: respondent } });
+  expect(agreement.status).toBe(200);
+  expect(agreement.body.agreement?.text).toContain("the companies checked were the claimant's Acme Claimant Inc and the respondent's Example Respondent Ltd");
 
   // Mode D: the platform checks both companies, a respondent who took no part included; the assigned arbitrator
   // runs the checks, and the award is issued on both passes with no verification decision recorded.
@@ -3535,4 +3544,5 @@ test("company verification: above the threshold a Mode B signature waits for tha
   expect(adopted.body.state?.verificationDecided).toBe(false);
   expect(adopted.body.state?.verified).toEqual(expect.arrayContaining(["Claimant", "Respondent"]));
   expect(adopted.body.award?.text).toContain("both parties' companies were verified");
+  expect(adopted.body.award?.text).toContain("The companies checked were the claimant's Acme Claimant Inc and the respondent's Example Respondent Ltd.");
 }));

@@ -21,6 +21,8 @@ export interface CompanyCheckResult {
   readonly reason: "verified" | "no-company-on-file" | "not-found-in-registry" | "ambiguous-match";
   readonly provider: "local-fake-registry";
   readonly devOnly: true;
+  /** The exact company legal name this check ran on (empty where none was on file), so the result ties to a company. */
+  readonly companyName: string;
   /** What the party (or, in Mode D, the arbitrator) is told: empty on a pass, how to fix it otherwise. */
   readonly fixMessage: string;
 }
@@ -35,7 +37,7 @@ const normalize = (name: string): string => name.trim().toLowerCase().replace(/\
 /** The local fake registry: a named company is found, an unnamed one is not on file, and two names it cannot settle stay unresolved. */
 export class LocalFakeCompanyRegistry implements CompanyVerificationProvider {
   async checkCompany(input: { readonly party: CompanyParty; readonly companyName?: string }): Promise<CompanyCheckResult> {
-    const base = { party: input.party, provider: "local-fake-registry" as const, devOnly: true as const };
+    const base = { party: input.party, provider: "local-fake-registry" as const, devOnly: true as const, companyName: input.companyName?.trim() ?? "" };
     const name = input.companyName === undefined ? "" : normalize(input.companyName);
     if (name === "") {
       return {

@@ -1225,13 +1225,14 @@ export async function signProposal(id: string): Promise<SigningResult> {
   return { state: stateOf(body), signature, agreement: agreement ?? null };
 }
 
-/** One company check's answer, as the registry boundary returned it: pass or fail, and how to fix a failure. */
+/** One company check's answer, as the registry boundary returned it: pass or fail, how to fix a failure, and which company was checked. */
 export interface CompanyCheckView {
   readonly party: "Claimant" | "Respondent";
   readonly status: "passed" | "failed" | "unresolved";
   readonly passed: boolean;
   readonly reason: string;
   readonly fixMessage: string;
+  readonly companyName: string;
 }
 
 /** What a company check back answers: the state it recorded, and the check's result. */
@@ -1251,7 +1252,7 @@ const companyCheckOf = (value: unknown): CompanyCheckView | undefined => {
   ) {
     return undefined;
   }
-  return { party: value.party, status: value.status, passed: value.passed, reason: value.reason, fixMessage: value.fixMessage };
+  return { party: value.party, status: value.status, passed: value.passed, reason: value.reason, fixMessage: value.fixMessage, companyName: typeof value.companyName === "string" ? value.companyName : "" };
 };
 
 /** Runs the platform's company check: a party on their own company (setting or correcting their company's legal name with it when given), the assigned Mode D arbitrator on either party's; the result is recorded in the audit log either way. */
