@@ -57,3 +57,41 @@ lemma bindAnchorSigner_ensures(r: Records, by_: submissions_Actor, party: submis
     }
   }
 }
+
+// spec/records.md, "Records are kept for 7 years"
+lemma clock_ensures(r: Records, by_: submissions_Actor, day: int)
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysNothingHappensBeforeTheStart(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysADemoIsNeverClosedOrKept(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAClosedRecordHasStarted(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysDocumentsGoWhenDue(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysDocumentsStayUntilDue(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysDemoUploadGoneAfterSevenDays(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysRecordsKeptSevenYears(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysRecordsGoAfterSevenYears(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAuditLogKeptAfterRecordsGo(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSealOnlyWithCostPenalty(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSealHashLogged(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSealTimestampedTwice(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAnchorsCarryTheSealHash(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysOneSignerPerPartyAndChain(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysSignerBoundToAtMostOneParty(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysAnchorPartyHasBoundSigner(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> alwaysJointReleaseHadBothAsks(clock(r, by_, day).state))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> stepEveryDeletionIsLogged(r, clock(r, by_, day).state, clock(r, by_, day).out))
+  ensures (inv(r) ==> canClock(r, by_, day) ==> stepOnlyTheseReleaseTheSeal(r, clock(r, by_, day).state))
+{
+  if inv(r) && canClock(r, by_, day) {
+    var after := clock(r, by_, day);
+    var dropRecords := r.recordsHeld && r.closed && day >= r.since + RECORD_DAYS;
+    if (after.state.closed && !after.state.recordsHeld) {
+      if (dropRecords) {
+        assert Deleted(Archive, day) in after.state.log;
+        assert isDeletedEntry(Deleted(Archive, day));
+      } else {
+        assert after.state.recordsHeld == r.recordsHeld;
+        assert after.state.closed == r.closed;
+        assert alwaysAuditLogKeptAfterRecordsGo(r);
+      }
+    }
+  }
+}
