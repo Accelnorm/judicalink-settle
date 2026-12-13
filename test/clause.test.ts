@@ -128,8 +128,8 @@ describe("a dispute filed under a clause", () => {
     );
     expect(verdict.ok).toBe(true);
     if (!verdict.ok) return;
-    expect(canFile(disputeInitial, "Claimant", verdict.accepted.filing)).toBe(true);
-    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    expect(canFile(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession")).toBe(true);
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession");
     const terms: ClauseTerms = {
       mode: "ModeB",
       costPenalty: true,
@@ -189,7 +189,7 @@ describe("a dispute filed under a clause", () => {
     );
     expect(verdict.ok).toBe(true);
     if (!verdict.ok) return;
-    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing, "PersonSession");
     expect(filed.terms.review).toBe("ReviewOff");
     expect(reviewRequired(filed)).toBe(false);
   });

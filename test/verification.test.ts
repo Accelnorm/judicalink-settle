@@ -66,11 +66,11 @@ async function checked(state: Dispute, party: "Claimant" | "Respondent", company
 }
 
 function deliveredModeB(amount: number): Dispute {
-  let state = file(disputeInitial, "Claimant", modeBFiling(amount));
-  state = pay(state, "Claimant");
+  let state = file(disputeInitial, "Claimant", modeBFiling(amount), "PersonSession");
+  state = pay(state, "Claimant", "PersonSession");
   state = recordService(state, "Platform", "email", "respondent@example.test", 0, SERVICE_PROOF);
-  state = acknowledge(state, "Respondent");
-  state = pay(state, "Respondent");
+  state = acknowledge(state, "Respondent", "PersonSession");
+  state = pay(state, "Respondent", "PersonSession");
   state = join(state, "Respondent");
   state = askReviewOff(state, "Claimant");
   state = askReviewOff(state, "Respondent");
@@ -105,29 +105,29 @@ describe("company verification", () => {
     expect(VERIFY_FLOOR).toBe(250000);
     expect(verificationApplies(state, "Claimant")).toBe(true);
     expect(signerVerified(state, "Claimant")).toBe(false);
-    expect(canSign(state, "Claimant", true)).toBe(false);
+    expect(canSign(state, "Claimant", true, "PersonSession")).toBe(false);
 
     const failed = await checked(state, "Claimant", undefined);
     expect(failed.passed).toBe(false);
     expect(failed.fixMessage).toContain("exact legal name");
     state = failed.state;
     expect(state.log).toContainEqual({ tag: "CompanyVerifiedEntry", party: "Claimant", passed: false });
-    expect(canSign(state, "Claimant", true)).toBe(false);
+    expect(canSign(state, "Claimant", true, "PersonSession")).toBe(false);
 
     const passed = await checked(state, "Claimant", "Acme Claimant Inc.");
     state = passed.state;
     expect(state.verified).toContain("Claimant");
-    expect(canSign(state, "Claimant", true)).toBe(true);
-    expect(canSign(state, "Respondent", true)).toBe(false);
+    expect(canSign(state, "Claimant", true, "PersonSession")).toBe(true);
+    expect(canSign(state, "Respondent", true, "PersonSession")).toBe(false);
     expect(alwaysVerificationPassesAreLogged(state)).toBe(true);
 
     const failedAgain = await checked(state, "Claimant", undefined);
     expect(stepFailedCheckKeepsEarlierPass(state, failedAgain.state)).toBe(true);
     expect(failedAgain.state.verified).toContain("Claimant");
-    expect(canSign(failedAgain.state, "Claimant", true)).toBe(true);
+    expect(canSign(failedAgain.state, "Claimant", true, "PersonSession")).toBe(true);
 
     const respondent = await checked(state, "Respondent", "Example Respondent Ltd");
-    const settled = sign(sign(respondent.state, "Claimant", true), "Respondent", true);
+    const settled = sign(sign(respondent.state, "Claimant", true, "PersonSession"), "Respondent", true, "PersonSession");
     expect(settled.phase).toBe("Settled");
     expect(alwaysVerificationPassesAreLogged(settled)).toBe(true);
   });
@@ -137,19 +137,19 @@ describe("company verification", () => {
     const below = deliveredModeB(VERIFY_FLOOR - 1);
     expect(verificationApplies(below, "Claimant")).toBe(false);
     expect(signerVerified(below, "Claimant")).toBe(true);
-    expect(canSign(below, "Claimant", true)).toBe(true);
+    expect(canSign(below, "Claimant", true, "PersonSession")).toBe(true);
     const at = deliveredModeB(VERIFY_FLOOR);
     expect(verificationApplies(at, "Claimant")).toBe(true);
     expect(signerVerified(at, "Claimant")).toBe(false);
-    expect(canSign(at, "Claimant", true)).toBe(false);
+    expect(canSign(at, "Claimant", true, "PersonSession")).toBe(false);
     const passed = await checked(at, "Claimant", "Acme Claimant Inc.");
-    expect(canSign(passed.state, "Claimant", true)).toBe(true);
+    expect(canSign(passed.state, "Claimant", true, "PersonSession")).toBe(true);
   });
 
   // spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"
   it("a Mode D award waits for both companies verified — an absent respondent checked from registry information, no signature needed — or the arbitrator's recorded decision", async () => {
-    let state = file(disputeInitial, "Claimant", modeDFiling(300000));
-    state = pay(state, "Claimant");
+    let state = file(disputeInitial, "Claimant", modeDFiling(300000), "PersonSession");
+    state = pay(state, "Claimant", "PersonSession");
     state = recordService(state, "Platform", "email", "respondent@example.test", 0, SERVICE_PROOF);
     state = clock(state, "Platform", 15);
     state = goAheadWithout(state, "Platform");
@@ -169,13 +169,13 @@ describe("company verification", () => {
     state = startRun(state, "Platform");
     state = draft(state, "Platform", 7000, [1], 7000);
     state = discloseOutsideMaterial(state, "Neutral");
-    expect(canAdopt(state, "Neutral")).toBe(false);
+    expect(canAdopt(state, "Neutral", "PersonSession")).toBe(false);
 
     const respondent = await checked(state, "Respondent", "Example Respondent Ltd");
     state = respondent.state;
     expect(alwaysVerificationPassesAreLogged(state)).toBe(true);
-    expect(canAdopt(state, "Neutral")).toBe(true);
-    const awarded = adopt(state, "Neutral");
+    expect(canAdopt(state, "Neutral", "PersonSession")).toBe(true);
+    const awarded = adopt(state, "Neutral", "PersonSession");
     expect(awarded.phase).toBe("Awarded");
     expect(awarded.respondentAbsent).toBe(true);
     expect(awarded.signatures).toEqual([]);
@@ -185,8 +185,8 @@ describe("company verification", () => {
 
   // spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"
   it("an unresolved Mode D check stands only on the assigned arbitrator's recorded decision, logged with it", async () => {
-    let state = file(disputeInitial, "Claimant", modeDFiling(20000));
-    state = pay(state, "Claimant");
+    let state = file(disputeInitial, "Claimant", modeDFiling(20000), "PersonSession");
+    state = pay(state, "Claimant", "PersonSession");
     state = recordService(state, "Platform", "email", "respondent@example.test", 0, SERVICE_PROOF);
     state = clock(state, "Platform", 15);
     state = goAheadWithout(state, "Platform");
@@ -200,11 +200,11 @@ describe("company verification", () => {
     state = startRun(state, "Platform");
     state = draft(state, "Platform", 7000, [1], 7000);
     state = discloseOutsideMaterial(state, "Neutral");
-    expect(canAdopt(state, "Neutral")).toBe(false);
+    expect(canAdopt(state, "Neutral", "PersonSession")).toBe(false);
     state = decideVerification(state, "Neutral");
     expect(alwaysVerificationDecisionIsLogged(state)).toBe(true);
     expect(state.log).toContainEqual({ tag: "VerificationDecidedEntry" });
-    expect(canAdopt(state, "Neutral")).toBe(true);
-    expect(adopt(state, "Neutral").phase).toBe("Awarded");
+    expect(canAdopt(state, "Neutral", "PersonSession")).toBe(true);
+    expect(adopt(state, "Neutral", "PersonSession").phase).toBe("Awarded");
   });
 });

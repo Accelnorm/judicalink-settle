@@ -14,7 +14,7 @@ const makeApp = () =>
     rootDir: import.meta.dirname,
     main: "./deploy/worker.ts",
     workersDev: true,
-    assets: { notFoundHandling: "single-page-application", runWorkerFirst: ["/api/*"] },
+    assets: { notFoundHandling: "single-page-application", runWorkerFirst: ["/api/*", "/v1/*"] },
     env: {
       DISPUTES: Workers.DurableObject<DisputeObject>("DisputeObject", { className: "DisputeObject" }),
       REGISTRY: Workers.DurableObject<RegistryObject>("RegistryObject", { className: "RegistryObject" }),

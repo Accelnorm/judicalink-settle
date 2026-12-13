@@ -443,13 +443,13 @@ describe("live Mode B proposal", () => {
 
   // spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "Story: Run the advocates and the neutral step"
   it("refuses a live run start for an unpaid, unjoined, unsubmitted or demo dispute, and allows a joined paid both-submitted one", () => {
-    const filed = file(disputeInitial, "Claimant", sampleFiling);
+    const filed = file(disputeInitial, "Claimant", sampleFiling, "PersonSession");
     expect(liveRunStartGate(filed, [docView(1, "Claimant", "Shared")], []).ok).toBe(false);
-    const claimantPaid = pay(filed, "Claimant");
+    const claimantPaid = pay(filed, "Claimant", "PersonSession");
     const served = recordService(claimantPaid, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     expect(liveRunStartGate(served, [docView(1, "Claimant", "Shared")], ["Claimant"]).ok).toBe(false);
-    const acknowledged = acknowledge(served, "Respondent");
-    const bothPaid = pay(acknowledged, "Respondent");
+    const acknowledged = acknowledge(served, "Respondent", "PersonSession");
+    const bothPaid = pay(acknowledged, "Respondent", "PersonSession");
     const joined = join(bothPaid, "Respondent");
     expect(joined.phase).toBe("Open");
     expect(liveRunStartGate(joined, [], []).ok).toBe(false);
@@ -459,7 +459,7 @@ describe("live Mode B proposal", () => {
     expect(liveRunStartGate(joined, [docView(1, "Claimant", "Confidential"), docView(2, "Respondent", "Confidential")], []).ok).toBe(false);
     const demo = openDemo(disputeInitial, "Platform", 1000);
     expect(liveRunStartGate(demo, [docView(1, "Claimant", "Shared"), docView(2, "Respondent", "Shared")], []).ok).toBe(false);
-    const absentServed = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const absentServed = recordService(pay(file(disputeInitial, "Claimant", sampleFiling, "PersonSession"), "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     const absentClocked = clock(absentServed, "Platform", 15);
     const absent = goAheadWithout(absentClocked, "Platform");
     expect(absent.phase).toBe("Open");
@@ -469,9 +469,9 @@ describe("live Mode B proposal", () => {
 
   // spec/dispute.md, "Story: Choose the model"; spec/dispute.md, "A model other than the default takes both parties or the clause"; spec/dispute.md, "Both advocates and the neutral step use the same model and settings"; spec/providers.md, "A provider stays off for real disputes until its data terms are confirmed"
   it("a jointly chosen Gemini is recorded with its version and refuses a real run while switched off, and runs with that model recorded when switched on", () => {
-    const filed = file(disputeInitial, "Claimant", sampleFiling);
-    const served = recordService(pay(filed, "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
-    const bothPaid = pay(acknowledge(served, "Respondent"), "Respondent");
+    const filed = file(disputeInitial, "Claimant", sampleFiling, "PersonSession");
+    const served = recordService(pay(filed, "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const bothPaid = pay(acknowledge(served, "Respondent", "PersonSession"), "Respondent", "PersonSession");
     const joined = join(bothPaid, "Respondent");
     const docs = [docView(1, "Claimant", "Shared"), docView(2, "Respondent", "Shared")];
     expect(canChooseModel(joined, "Claimant", "Gemini")).toBe(true);
@@ -511,7 +511,7 @@ describe("live Mode B proposal", () => {
 
   // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "A non-participation proposal carries its label and binds nobody in Mode B"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "A neutral from the roster is assigned to the dispute"
   it("goes ahead only under a clause, on proof of service, after the joining deadline, on the claimant's payment alone; the labelled proposal binds nobody and the respondent's share stays unpaid", () => {
-    const served = recordService(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const served = recordService(pay(file(disputeInitial, "Claimant", sampleFiling, "PersonSession"), "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     expect(served.log).toContainEqual({ tag: "ServiceProofEntry", day: 0, method: "email", recipient: "respondent@example.test", servedAtMs: 0, evidence: "dev-localhost inbox entry dev-notice_witness (dev only)" });
     expect(canGoAheadWithout(served, "Platform")).toBe(false);
     expect(canGoAheadWithout(clock(served, "Platform", 14), "Platform")).toBe(false);
@@ -524,7 +524,7 @@ describe("live Mode B proposal", () => {
     expect(absent.log).toContainEqual({ tag: "ServiceProofEntry", day: 0, method: "email", recipient: "respondent@example.test", servedAtMs: 0, evidence: "dev-localhost inbox entry dev-notice_witness (dev only)" });
     expect(absent.paid).toEqual(["Claimant"]);
     expect(feesPaid(absent)).toBe(true);
-    expect(canPay(absent, "Respondent")).toBe(false);
+    expect(canPay(absent, "Respondent", "PersonSession")).toBe(false);
     expect(disclosuresSufficient(absent, true, false)).toBe(false);
     expect(disclosuresSufficient(absent, false, true)).toBe(false);
     expect(disclosuresSufficient(absent, true, true)).toBe(true);
@@ -537,15 +537,15 @@ describe("live Mode B proposal", () => {
     expect(canDeliver(drafted, "Platform")).toBe(true);
     const delivered = deliver(drafted, "Platform");
     expect(delivered.phase).toBe("Delivered");
-    expect(canSign(delivered, "Claimant", true)).toBe(false);
-    expect(canSign(delivered, "Respondent", true)).toBe(false);
-    expect(enabled(delivered, { type: "sign", authority: true }, "Claimant")).toBe(false);
-    expect(enabled(delivered, { type: "sign", authority: true }, "Respondent")).toBe(false);
+    expect(canSign(delivered, "Claimant", true, "PersonSession")).toBe(false);
+    expect(canSign(delivered, "Respondent", true, "PersonSession")).toBe(false);
+    expect(enabled(delivered, { type: "sign", authority: true, channel: "PersonSession" }, "Claimant")).toBe(false);
+    expect(enabled(delivered, { type: "sign", authority: true, channel: "PersonSession" }, "Respondent")).toBe(false);
 
-    const unserved = clock(pay(file(disputeInitial, "Claimant", sampleFiling), "Claimant"), "Platform", 15);
+    const unserved = clock(pay(file(disputeInitial, "Claimant", sampleFiling, "PersonSession"), "Claimant", "PersonSession"), "Platform", 15);
     expect(canGoAheadWithout(unserved, "Platform")).toBe(false);
-    const invited = file(disputeInitial, "Claimant", { ...sampleFiling, underClause: false });
-    const noClauseServed = recordService(pay(agree(invited, "Respondent"), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const invited = file(disputeInitial, "Claimant", { ...sampleFiling, underClause: false }, "PersonSession");
+    const noClauseServed = recordService(pay(agree(invited, "Respondent", "PersonSession"), "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     const noClauseClocked = clock(noClauseServed, "Platform", 15);
     expect(noClauseClocked.phase).toBe("Served");
     expect(canGoAheadWithout(noClauseClocked, "Platform")).toBe(false);
@@ -662,9 +662,9 @@ describe("live Mode B proposal", () => {
 
     const largeClauseTerms = { ...sampleFiling.terms, crossCheck: true, review: "ReviewOff" as const };
     const largeFiling = { ...sampleFiling, amount: 2000000, terms: largeClauseTerms };
-    const filedLarge = file(disputeInitial, "Claimant", largeFiling);
-    const servedLarge = recordService(pay(filedLarge, "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
-    const joinedLarge = join(pay(acknowledge(servedLarge, "Respondent"), "Respondent"), "Respondent");
+    const filedLarge = file(disputeInitial, "Claimant", largeFiling, "PersonSession");
+    const servedLarge = recordService(pay(filedLarge, "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const joinedLarge = join(pay(acknowledge(servedLarge, "Respondent", "PersonSession"), "Respondent", "PersonSession"), "Respondent");
     expect(secondProviderOf(joinedLarge)).toBe("Gemini");
     expect(crossCheckAppliesTo(joinedLarge)).toBe(true);
     expect(crossCheckRunGate(joinedLarge, false).ok).toBe(false);
@@ -680,9 +680,9 @@ describe("live Mode B proposal", () => {
     // The clause turned this cross-check on, so withdrawing a party ask cannot turn it off.
     expect(crossCheckAppliesTo(withdrawCrossCheck(asked, "Claimant"))).toBe(true);
     const partyTerms = { ...sampleFiling.terms, review: "ReviewOff" as const };
-    const partyFiled = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 2000000, terms: partyTerms });
-    const partyServed = recordService(pay(partyFiled, "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
-    const partyJoined = join(pay(acknowledge(partyServed, "Respondent"), "Respondent"), "Respondent");
+    const partyFiled = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 2000000, terms: partyTerms }, "PersonSession");
+    const partyServed = recordService(pay(partyFiled, "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const partyJoined = join(pay(acknowledge(partyServed, "Respondent", "PersonSession"), "Respondent", "PersonSession"), "Respondent");
     expect(crossCheckAppliesTo(partyJoined)).toBe(false);
     const partyAsked = askCrossCheck(partyJoined, "Respondent");
     expect(partyAsked.crossCheckAsks).toEqual(["Respondent"]);
@@ -708,7 +708,7 @@ describe("live Mode B proposal", () => {
     expect(notEscalated.current.escalated).toBe(false);
     expect(reviewRequired(notEscalated)).toBe(false);
 
-    const atFloor = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 1000000, terms: largeClauseTerms });
+    const atFloor = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 1000000, terms: largeClauseTerms }, "PersonSession");
     expect(canAskCrossCheck(atFloor, "Claimant")).toBe(false);
     expect(crossCheckAppliesTo(atFloor)).toBe(false);
     const demoLarge = openDemo(disputeInitial, "Platform", 2000000);

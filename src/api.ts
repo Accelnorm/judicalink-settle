@@ -44,15 +44,54 @@ export async function load(id: string): Promise<Dispute> {
   return stateOf(await call(`/api/disputes/${id}`));
 }
 
-/** Sends `event` as `by`; the state it led to. */
+/** Sends `event` as `by`; the state it led to. Binding events from the web app carry the person's channel. */
 export async function send(id: string, event: Event, by: Actor): Promise<Dispute> {
+  const binding = new Set(["file", "agree", "acknowledge", "pay", "sign", "adopt"]);
+  const body = binding.has(event.type) && !("channel" in event) ? { ...event, channel: "PersonSession" as const } : event;
   return stateOf(
     await call(`/api/disputes/${id}/events`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-acting-as": by },
-      body: JSON.stringify(event),
+      body: JSON.stringify(body),
     }),
   );
+}
+
+export interface ApiTokenView {
+  readonly id: string;
+  readonly name: string;
+  readonly access: string;
+  readonly scope: string;
+  readonly disputeIds: readonly string[];
+  readonly revoked: boolean;
+  readonly createdAtMs: number;
+}
+
+/** The signed-in person's own access tokens. */
+export async function loadApiTokens(): Promise<readonly ApiTokenView[]> {
+  const body = await call("/api/tokens");
+  return isRecord(body) && Array.isArray(body.tokens) ? (body.tokens as ApiTokenView[]) : [];
+}
+
+/** Creates a token; the secret is returned once and never again. */
+export async function createApiToken(input: { readonly name: string; readonly access: "read-only" | "read-write"; readonly scope: "all" | "chosen"; readonly disputeIds?: readonly string[] }): Promise<{ readonly token: string; readonly record: ApiTokenView }> {
+  const outcome = await call("/api/tokens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+  return outcome as { readonly token: string; readonly record: ApiTokenView };
+}
+
+/** Revokes one of the signed-in person's tokens. */
+export async function revokeApiToken(id: string): Promise<void> {
+  await call(`/api/tokens/${id}/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+}
+
+/** Opens a human-step link signed in as the person it belongs to and completes that step in the web app. */
+export async function completeHumanStep(token: string): Promise<unknown> {
+  return call(`/api/human-steps/${token}/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+}
+
+/** Opens a human-step link signed in as the person it belongs to; the link alone grants nothing. */
+export async function consumeHumanStep(token: string): Promise<unknown> {
+  return call(`/api/human-steps/${token}/consume`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
 }
 
 /** One step of a demo run, as the Worker keeps it between requests: which step runs next, what has come back so far, and the logged citation checks. */

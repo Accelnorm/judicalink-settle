@@ -199,6 +199,12 @@ export async function logIn(store: StorageAdapter, rawEmail: unknown, password: 
   return { ok: true, user: publicUser(record), token }
 }
 
+/** The account an email names, as a signed-in user, or undefined where no such account exists. */
+export async function accountUser(store: StorageAdapter, email: string): Promise<SessionUser | undefined> {
+  const record = await userByEmail(store, email.toLowerCase())
+  return record === undefined ? undefined : publicUser(record)
+}
+
 /** The signed-in user a session token names, or undefined: an unknown or expired token names nobody. */
 export async function sessionUser(store: StorageAdapter, token: string | undefined, nowMs: number): Promise<SessionUser | undefined> {
   if (token === undefined || token === "" || token.length > 256) return undefined

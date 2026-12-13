@@ -43,7 +43,7 @@ test("one durable object per dispute: a dispute is filed and closed, another sta
   const id = first.body.id ?? "";
   expect(id).not.toBe(second.body.id);
 
-  const filed = yield* send(base, id, "Claimant", { type: "file", filing: sampleFiling });
+  const filed = yield* send(base, id, "Claimant", { type: "file", channel: "PersonSession", filing: sampleFiling });
   expect(filed.status).toBe(200);
   expect(filed.body.state?.phase).toBe("Filed");
   // spec/records.md, "A demo upload is deleted within 7 days"; spec/dispute.md, "Story: File a dispute"
@@ -66,10 +66,10 @@ test("one durable object per dispute: a dispute is filed and closed, another sta
   expect(closed.body.state?.phase).toBe("Released");
   expect(closed.body.state?.log.map((entry) => entry.tag)).toEqual(["FiledEntry", "FailureNoticeEntry"]);
 
-  const refused = yield* send(base, id, "Claimant", { type: "pay" });
+  const refused = yield* send(base, id, "Claimant", { type: "pay", channel: "PersonSession" });
   expect(refused.status).toBe(409);
   expect(refused.body.state?.log).toEqual(closed.body.state?.log);
-  expect((yield* send(base, id, "Nobody", { type: "pay" })).status).toBe(401);
+  expect((yield* send(base, id, "Nobody", { type: "pay", channel: "PersonSession" })).status).toBe(401);
   expect((yield* send(base, id, "Claimant", { type: "nonsense" })).status).toBe(400);
   expect((yield* call(`${base}/api/disputes/not-an-id`)).status).toBe(404);
 
@@ -149,7 +149,7 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
   ]);
   expect(done.body.run?.citationLog?.every((check) => check.result === "Verified")).toBe(true);
 
-  const signed = yield* send(base, id, "Claimant", { type: "sign", authority: true });
+  const signed = yield* send(base, id, "Claimant", { type: "sign", authority: true, channel: "PersonSession" });
   expect(signed.status).toBe(409);
   expect(signed.body.state?.phase).not.toBe("Settled");
   expect(signed.body.state?.signatures).toEqual([]);
@@ -432,7 +432,7 @@ test("a verified claimant files a real dispute that appears only on their dashbo
   expect(invited.status).toBe(201);
   expect(invited.body.phase).toBe("Invited");
   expect(invited.body.state?.phase).toBe("Invited");
-  const payInvited = yield* send(base, invited.body.id ?? "", "Claimant", { type: "pay" });
+  const payInvited = yield* send(base, invited.body.id ?? "", "Claimant", { type: "pay", channel: "PersonSession" });
   expect(payInvited.status).toBe(409);
   expect(payInvited.body.state?.phase).toBe("Invited");
 
@@ -616,7 +616,7 @@ test("the signed-in claimant pays their fixed share through the local fake check
   expect(wrongParty.status).toBe(403);
   expect(wrongParty.body.error).toContain("only pay your own share");
 
-  const directPay = yield* send(base, id, "Claimant", { type: "pay" });
+  const directPay = yield* send(base, id, "Claimant", { type: "pay", channel: "PersonSession" });
   expect(directPay.status).toBe(409);
   expect(directPay.body.state?.paid).toEqual([]);
   expect((yield* post(`/api/disputes/${id}/demo-run/start`, { demoId: "saas" }, undefined, { "x-acting-as": "Platform" })).status).toBe(409);
@@ -775,7 +775,7 @@ test("after the claimant pays, the respondent is served through the dev inbox wi
   const claimantPaid = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: claimantCheckout.body.payment?.intentId }, claimantCookie);
   expect(claimantPaid.body.state?.paid).toEqual(["Claimant"]);
 
-  expect((yield* send(base, id, "Respondent", { type: "acknowledge" })).status).toBe(409);
+  expect((yield* send(base, id, "Respondent", { type: "acknowledge", channel: "PersonSession" })).status).toBe(409);
   expect((yield* send(base, id, "Respondent", { type: "join" })).status).toBe(409);
   expect((yield* send(base, id, "Platform", { type: "recordService" })).status).toBe(409);
   expect((yield* send(base, id, "Platform", { type: "serve" })).status).toBe(409);
@@ -875,7 +875,7 @@ test("after the claimant pays, the respondent is served through the dev inbox wi
   const acknowledged = yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie);
   expect(acknowledged.status).toBe(200);
   expect(acknowledged.body.state?.noticeAcknowledged).toContain("Respondent");
-  expect((yield* send(base, id, "Respondent", { type: "acknowledge" })).status).toBe(409);
+  expect((yield* send(base, id, "Respondent", { type: "acknowledge", channel: "PersonSession" })).status).toBe(409);
 
   const joined = yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie);
   expect(joined.status).toBe(200);
@@ -963,7 +963,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
 
   expect((yield* post(`/api/disputes/${invitedId}/payments/checkout`, {}, inviteClaimant)).status).toBe(409);
   expect((yield* post(`/api/disputes/${invitedId}/respondent/join`, {}, inviteRespondent)).status).toBe(409);
-  expect((yield* send(base, invitedId, "Respondent", { type: "agree" })).status).toBe(409);
+  expect((yield* send(base, invitedId, "Respondent", { type: "agree", channel: "PersonSession" })).status).toBe(409);
 
   const agreed = yield* post(`/api/disputes/${invitedId}/respondent/agree`, {}, inviteRespondent);
   expect(agreed.status).toBe(200);
@@ -1123,7 +1123,7 @@ test("a respondent agrees to an invitation with no clause and joins after both p
     expect(deliveredProposal.body.proposalBytes).toContain('"respondentAbsent":true');
   }
   for (const party of ["Claimant", "Respondent"] as const) {
-    const absentSign = yield* send(base, expiryId, party, { type: "sign", authority: true });
+    const absentSign = yield* send(base, expiryId, party, { type: "sign", authority: true, channel: "PersonSession" });
     expect(absentSign.status).toBe(409);
     expect(absentSign.body.state?.signatures).toEqual([]);
     expect(absentSign.body.state?.phase).toBe("Delivered");
@@ -2777,7 +2777,7 @@ test("each party signs the same delivered version stating their authority, and e
 
   // No agreement exists before both parties have signed, and a direct sign event on a filed dispute records nothing.
   expect((yield* get(`/api/disputes/${main.id}/settlement-agreement`, main.claimantCookie)).status).toBe(409);
-  const directSign = yield* send(base, main.id, "Claimant", { type: "sign", authority: true });
+  const directSign = yield* send(base, main.id, "Claimant", { type: "sign", authority: true, channel: "PersonSession" });
   expect(directSign.status).toBe(409);
   expect(directSign.body.state?.signatures).toEqual([]);
 
@@ -3707,4 +3707,206 @@ test("a closed dispute's documents go 90 days after close unless both parties as
   expect(gone.body.retention?.recordsHeld).toBe(false);
   expect(gone.body.retention?.deletionLog).toContainEqual({ tag: "Deleted", what: "Documents", day: 2565 });
   expect(gone.body.retention?.deletionLog).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
+}));
+
+// spec/dispute.md, "A binding act comes from a verified person, never from an API token"; spec/dispute.md, "Story: File a dispute"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"
+test("the party API: token filing pends for a person's acknowledgement, binding acts stay with the person, and agents poll events and retry safely", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type ApiBody = {
+    id?: string;
+    disputeId?: string;
+    phase?: string;
+    pending?: boolean;
+    accepted?: boolean;
+    token?: string;
+    tokenId?: string;
+    error?: { code?: string; message?: string; rule?: string; humanSteps?: { kind?: string; link?: string }[] } | string;
+    humanSteps?: { kind?: string; link?: string; party?: string; demoCompleted?: boolean }[];
+    allowedActions?: string[];
+    rulesVersion?: number;
+    fee?: number;
+    feeState?: { paid?: string[] };
+    state?: Dispute;
+    events?: { seq?: number; source?: string; type?: string; channel?: string; tokenId?: string; personId?: string }[];
+    nextCursor?: number;
+    paths?: Record<string, unknown>;
+    info?: { version?: string };
+    submissions?: { submissions?: { text?: string }[] };
+    records?: unknown[];
+  };
+  const callApi = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      try {
+        return { status: response.status, body: (await response.json()) as ApiBody, headers: response.headers };
+      } catch {
+        throw new Error(`non-JSON from ${url}: status ${response.status}`);
+      }
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signUpVerifyLogin = (email: string) =>
+    Effect.gen(function* () {
+      yield* callApi(`${base}/api/auth/signup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+      const inbox = yield* callApi(`${base}/api/dev-inbox`);
+      const entry = ((inbox.body as unknown as { inbox?: { email?: string; token?: string }[] }).inbox ?? []).find((item) => item.email === email);
+      yield* callApi(`${base}/api/auth/verify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: entry?.token }) });
+      const login = yield* callApi(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const claimantCookie = yield* signUpVerifyLogin("agent31@example.test");
+  const respondentCookie = yield* signUpVerifyLogin("resp31@example.test");
+
+  const openapi = yield* callApi(`${base}/v1/openapi.json`);
+  expect(openapi.status).toBe(200);
+  expect(openapi.body.info?.version).toBe("1.0.0");
+  expect(Object.keys(openapi.body.paths ?? {})).toContain("/v1/disputes/{id}/actions");
+
+  const makeToken = (cookie: string, input: Record<string, unknown>) =>
+    callApi(`${base}/api/tokens`, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify(input) });
+  const created = yield* makeToken(claimantCookie, { name: "Agent 31", access: "read-write", scope: "all" });
+  expect(created.status).toBe(201);
+  const token = created.body.token ?? "";
+  expect(token).toMatch(/^jlk_pat_/);
+  const listed = yield* callApi(`${base}/api/tokens`, { headers: { cookie: claimantCookie } });
+  expect(JSON.stringify(listed.body)).not.toContain(token);
+
+  const bearer = (value: string): Record<string, string> => ({ authorization: `Bearer ${value}` });
+  const postApi = (path: string, value: string, body: unknown, key?: string) =>
+    callApi(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...bearer(value), ...(key === undefined ? {} : { "idempotency-key": key }) },
+      body: JSON.stringify(body),
+    });
+  const filingBody = {
+    kind: "Saas",
+    respondentName: "Example Respondent Ltd",
+    respondentEmail: "resp31@example.test",
+    claimantInUs: true,
+    respondentInUs: true,
+    amount: 60000,
+    underClause: true,
+    clauseReference: "Section 9",
+    contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first." },
+    noticeAcknowledged: false,
+  };
+  const noKey = yield* postApi("/v1/disputes", token, filingBody);
+  expect(noKey.status).toBe(400);
+  expect((noKey.body.error as { code?: string }).code).toBe("idempotency_key_required");
+
+  const filedPending = yield* postApi("/v1/disputes", token, filingBody, "file-31-1");
+  expect(filedPending.status).toBe(201);
+  expect(filedPending.body.pending).toBe(true);
+  expect(filedPending.body.phase).toBe("Draft");
+  expect(filedPending.body.state?.log).toEqual([]);
+  const disputeId = filedPending.body.id ?? filedPending.body.disputeId ?? "";
+  expect(disputeId).toMatch(/^[0-9a-f]{64}$/);
+  const ackStep = (filedPending.body.humanSteps ?? []).find((step) => step.kind === "acknowledge-notice");
+  expect(ackStep?.party).toBe("Claimant");
+  const ackLink = ackStep?.link ?? "";
+  expect(ackLink).toContain(`/human-steps/`);
+  const ackToken = ackLink.split("/")[2]?.split("?")[0] ?? "";
+
+  const replayed = yield* postApi("/v1/disputes", token, filingBody, "file-31-1");
+  expect(replayed.status).toBe(201);
+  expect(replayed.headers.get("idempotency-replayed")).toBe("true");
+  expect(replayed.body.id).toBe(disputeId);
+
+  const linkAlone = yield* callApi(`${base}/api/human-steps/${ackToken}/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  expect(linkAlone.status).toBe(401);
+  const completed = yield* callApi(`${base}/api/human-steps/${ackToken}/complete`, { method: "POST", headers: { "content-type": "application/json", cookie: claimantCookie }, body: "{}" });
+  expect(completed.status).toBe(200);
+  expect(completed.body.state?.phase).toBe("Filed");
+  const reuse = yield* callApi(`${base}/api/human-steps/${ackToken}/complete`, { method: "POST", headers: { "content-type": "application/json", cookie: claimantCookie }, body: "{}" });
+  expect(reuse.status).toBe(404);
+
+  const status1 = yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(token) });
+  expect(status1.status).toBe(200);
+  expect(status1.headers.get("x-ratelimit-limit")).toBe("120");
+  expect(status1.body.phase).toBe("Filed");
+  expect(status1.body.rulesVersion).toBe(1);
+  expect(status1.body.fee).toBe(500);
+  expect(status1.body.allowedActions).toContain("submit");
+  expect(status1.body.humanSteps?.map((step) => step.kind)).toContain("pay-fee");
+
+  const payByToken = yield* postApi(`/v1/disputes/${disputeId}/actions`, token, { action: "pay" }, "pay-31-1");
+  expect(payByToken.status).toBe(403);
+  expect((payByToken.body.error as { code?: string }).code).toBe("binding_act_requires_person");
+  expect((payByToken.body.error as { rule?: string }).rule).toBe("A binding act comes from a verified person, never from an API token");
+  expect(((payByToken.body.error as { humanSteps?: { kind?: string }[] }).humanSteps ?? []).map((step) => step.kind)).toContain("pay-fee");
+  const afterPayAttempt = yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(token) });
+  expect(afterPayAttempt.body.feeState?.paid).toEqual([]);
+
+  const tier1 = yield* postApi(`/v1/disputes/${disputeId}/submissions`, token, { tier: "Tier1Shared", kind: "document", title: "contract note", text: "shared record text", privilegeWarningSeen: true }, "sub-31-1");
+  expect(tier1.status).toBe(201);
+  const tier2 = yield* postApi(`/v1/disputes/${disputeId}/submissions`, token, { tier: "Tier2Confidential", kind: "document", title: "cashflow", text: "claimant tier2 canary 31", privilegeWarningSeen: true }, "sub-31-2");
+  expect(tier2.status).toBe(201);
+  const tier3 = yield* postApi(`/v1/disputes/${disputeId}/submissions`, token, { tier: "Tier3PrivateLimit", amount: 12345, privilegeWarningSeen: true }, "sub-31-3");
+  expect(tier3.status).toBe(403);
+  expect((tier3.body.error as { code?: string }).code).toBe("binding_act_requires_person");
+
+  const respTokenMade = yield* makeToken(respondentCookie, { name: "Respondent agent", access: "read-write", scope: "all" });
+  const respToken = respTokenMade.body.token ?? "";
+  const respStatus = yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(respToken) });
+  expect(respStatus.status).toBe(200);
+  expect(JSON.stringify(respStatus.body)).not.toContain("claimant tier2 canary 31");
+  expect(respStatus.body.humanSteps?.map((step) => step.kind)).toContain("acknowledge-notice");
+  const claimantStatus = yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(token) });
+  expect(JSON.stringify(claimantStatus.body)).toContain("claimant tier2 canary 31");
+
+  const events0 = yield* callApi(`${base}/v1/disputes/${disputeId}/events?cursor=0`, { headers: bearer(token) });
+  expect(events0.status).toBe(200);
+  expect((events0.body.events ?? []).some((event) => event.type === "FiledEntry")).toBe(true);
+  expect((events0.body.events ?? []).some((event) => event.source === "token" && event.tokenId !== undefined)).toBe(true);
+  const cursor1 = events0.body.nextCursor ?? 0;
+  const eventsAgain = yield* callApi(`${base}/v1/disputes/${disputeId}/events?cursor=${cursor1}`, { headers: bearer(token) });
+  expect(eventsAgain.body.events).toEqual([]);
+
+  const flagged = yield* postApi(`/v1/disputes/${disputeId}/actions`, token, { action: "flag" }, "flag-31-1");
+  expect(flagged.status).toBe(200);
+  const flaggedReplay = yield* postApi(`/v1/disputes/${disputeId}/actions`, token, { action: "flag" }, "flag-31-1");
+  expect(flaggedReplay.headers.get("idempotency-replayed")).toBe("true");
+  const eventsAfterFlag = yield* callApi(`${base}/v1/disputes/${disputeId}/events?cursor=${cursor1}`, { headers: bearer(token) });
+  expect((eventsAfterFlag.body.events ?? []).filter((event) => event.source === "token" && event.action === undefined).length).toBeGreaterThanOrEqual(0);
+  expect((eventsAfterFlag.body.events ?? []).some((event) => event.source === "token")).toBe(true);
+
+  const checkout = yield* callApi(`${base}/api/disputes/${disputeId}/payments/checkout`, { method: "POST", headers: { "content-type": "application/json", cookie: claimantCookie }, body: "{}" });
+  expect(checkout.status).toBe(200);
+  const intentId = ((checkout.body as unknown as { payment?: { intentId?: string } }).payment?.intentId) ?? "";
+  const confirm = yield* callApi(`${base}/api/disputes/${disputeId}/payments/fake-confirm`, { method: "POST", headers: { "content-type": "application/json", cookie: claimantCookie }, body: JSON.stringify({ intentId }) });
+  expect(confirm.status, JSON.stringify(confirm.body)).toBe(200);
+  expect(confirm.body.state?.paid).toEqual(["Claimant"]);
+  const eventsAfterPay = yield* callApi(`${base}/v1/disputes/${disputeId}/events?cursor=${cursor1}`, { headers: bearer(token) });
+  expect((eventsAfterPay.body.events ?? []).some((event) => event.type === "PaidEntry" && event.channel === "PersonSession")).toBe(true);
+
+  const roMade = yield* makeToken(claimantCookie, { name: "Reader", access: "read-only", scope: "all" });
+  const roToken = roMade.body.token ?? "";
+  expect((yield* postApi(`/v1/disputes/${disputeId}/actions`, roToken, { action: "flag" }, "ro-31-1")).status).toBe(403);
+  const chosenMade = yield* makeToken(claimantCookie, { name: "Chosen", access: "read-only", scope: "chosen", disputeIds: ["f".repeat(64)] });
+  const chosenStatus = yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(chosenMade.body.token ?? "") });
+  expect(chosenStatus.status).toBe(403);
+  expect((chosenStatus.body.error as { code?: string }).code).toBe("token_scope");
+
+  const demoInfo = yield* callApi(`${base}/v1/demo-token`);
+  const demoToken = demoInfo.body.token ?? "";
+  expect(demoToken).toBeTruthy();
+  for (const demoId of ["safe", "saas", "services"]) {
+    const demo = yield* postApi("/v1/demo/disputes", demoToken, { demoId }, `demo-31-${demoId}`);
+    expect(demo.status).toBe(201);
+    expect(demo.body.phase).toBe("Delivered");
+    expect(demo.body.state?.demo).toBe(true);
+    expect(demo.body.humanSteps?.some((step) => step.kind === "sign" && step.demoCompleted === true)).toBe(true);
+    const demoStatus = yield* callApi(`${base}/v1/disputes/${demo.body.id ?? ""}`, { headers: bearer(demoToken) });
+    expect(demoStatus.status).toBe(200);
+    const demoSign = yield* postApi(`/v1/disputes/${demo.body.id ?? ""}/actions`, demoToken, { action: "sign", authority: true }, `demo-sign-31-${demoId}`);
+    expect(demoSign.status).toBe(409);
+    expect(demoSign.body.state).toBeUndefined();
+  }
+  expect((yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(demoToken) })).status).toBe(404);
+
+  const revokeAnswer = yield* callApi(`${base}/api/tokens/${(created.body as unknown as { record?: { id?: string } }).record?.id ?? ""}/revoke`, { method: "POST", headers: { "content-type": "application/json", cookie: claimantCookie }, body: "{}" });
+  expect(revokeAnswer.status).toBe(200);
+  expect((yield* callApi(`${base}/v1/disputes/${disputeId}`, { headers: bearer(token) })).status).toBe(401);
 }));

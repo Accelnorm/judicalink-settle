@@ -51,7 +51,7 @@ import {
 
 const DISPUTE_ID = "dispute-ticket-06";
 
-const filedAt = (amount: number, terms: Filing["terms"] = defaultTerms): Dispute => file(disputeInitial, "Claimant", { ...sampleFiling, amount, terms });
+const filedAt = (amount: number, terms: Filing["terms"] = defaultTerms): Dispute => file(disputeInitial, "Claimant", { ...sampleFiling, amount, terms }, "PersonSession");
 
 const paidLogCount = (state: Dispute): number => state.log.filter((entry) => entry.tag === "PaidEntry").length;
 
@@ -115,8 +115,8 @@ describe("the fee tier and the small-claims fee", () => {
       signature: confirmed.signed.signature,
       state,
       applyPay: async (party) => {
-        if (!canPay(state, party)) return { ok: false, state };
-        state = pay(state, party);
+        if (!canPay(state, party, "PersonSession")) return { ok: false, state };
+        state = pay(state, party, "PersonSession");
         return { ok: true, state };
       },
     });
@@ -124,8 +124,8 @@ describe("the fee tier and the small-claims fee", () => {
     expect(stepFeeFixedAtFiling(filed, state)).toBe(true);
     steps.push(state);
     advance(recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"));
-    advance(acknowledge(state, "Respondent"));
-    advance(pay(state, "Respondent"));
+    advance(acknowledge(state, "Respondent", "PersonSession"));
+    advance(pay(state, "Respondent", "PersonSession"));
     advance(join(state, "Respondent"));
     advance(startRun(state, "Platform"));
     advance(draft(state, "Platform", 12345, [1], 12345));
@@ -179,8 +179,8 @@ describe("paying through the fake checkout and signed webhook", () => {
     const store = memoryAdapter();
     let state = filedAt(60000);
     const applyPay = async (party: Party) => {
-      if (!canPay(state, party)) return { ok: false, state };
-      state = pay(state, party);
+      if (!canPay(state, party, "PersonSession")) return { ok: false, state };
+      state = pay(state, party, "PersonSession");
       return { ok: true, state };
     };
     const checkout = await createCheckoutFor(store, DISPUTE_ID, state, "Claimant");
@@ -226,8 +226,8 @@ describe("paying through the fake checkout and signed webhook", () => {
     const store = memoryAdapter();
     let state = filedAt(60000);
     const applyPay = async (party: Party) => {
-      if (!canPay(state, party)) return { ok: false, state };
-      state = pay(state, party);
+      if (!canPay(state, party, "PersonSession")) return { ok: false, state };
+      state = pay(state, party, "PersonSession");
       return { ok: true, state };
     };
     const checkout = await createCheckoutFor(store, DISPUTE_ID, state, "Claimant");
@@ -260,8 +260,8 @@ describe("paying through the fake checkout and signed webhook", () => {
     const store = memoryAdapter();
     let state = filedAt(60000);
     const applyPay = async (party: Party) => {
-      if (!canPay(state, party)) return { ok: false, state };
-      state = pay(state, party);
+      if (!canPay(state, party, "PersonSession")) return { ok: false, state };
+      state = pay(state, party, "PersonSession");
       return { ok: true, state };
     };
     const checkout = await createCheckoutFor(store, DISPUTE_ID, state, "Claimant");
@@ -319,7 +319,7 @@ describe("a quoted fee and an unpaid dispute", () => {
     const store = memoryAdapter();
     let state = filedAt(6000000);
     expect(state.fee).toBe(QUOTED);
-    expect(canPay(state, "Claimant")).toBe(false);
+    expect(canPay(state, "Claimant", "PersonSession")).toBe(false);
     expect(canSetQuote(state, "Claimant", 7500)).toBe(false);
     expect(canSetQuote(state, "Operator", 7500)).toBe(true);
     const refused = await createCheckoutFor(store, DISPUTE_ID, state, "Claimant");
@@ -332,8 +332,8 @@ describe("a quoted fee and an unpaid dispute", () => {
     state = setQuote(state, "Operator", 7500);
     expect(canSetQuote(state, "Operator", 9000)).toBe(false);
     const applyPay = async (party: Party) => {
-      if (!canPay(state, party)) return { ok: false, state };
-      state = pay(state, party);
+      if (!canPay(state, party, "PersonSession")) return { ok: false, state };
+      state = pay(state, party, "PersonSession");
       return { ok: true, state };
     };
     const checkout = await createCheckoutFor(store, DISPUTE_ID, state, "Claimant");
@@ -360,15 +360,15 @@ describe("a quoted fee and an unpaid dispute", () => {
     const filed = filedAt(60000);
     expect(canStartRun(filed, "Platform")).toBe(false);
     expect(feesPaid(filed)).toBe(false);
-    const claimantOnly = pay(filed, "Claimant");
+    const claimantOnly = pay(filed, "Claimant", "PersonSession");
     expect(canStartRun(claimantOnly, "Platform")).toBe(false);
     const openUnpaid: Dispute = { ...claimantOnly, phase: "Open" };
     expect(canStartRun(openUnpaid, "Platform")).toBe(false);
     expect(alwaysRealRunsArePaid({ ...openUnpaid, round: 1 })).toBe(false);
 
     let joined = recordService(claimantOnly, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
-    joined = acknowledge(joined, "Respondent");
-    joined = pay(joined, "Respondent");
+    joined = acknowledge(joined, "Respondent", "PersonSession");
+    joined = pay(joined, "Respondent", "PersonSession");
     joined = join(joined, "Respondent");
     expect(joined.phase).toBe("Open");
     expect(feesPaid(joined)).toBe(true);
@@ -378,20 +378,20 @@ describe("a quoted fee and an unpaid dispute", () => {
     const demo = openDemo(disputeInitial, "Platform", 60000);
     expect(demo.demo).toBe(true);
     expect(canStartRun(demo, "Platform")).toBe(true);
-    expect(canPay(demo, "Claimant")).toBe(false);
+    expect(canPay(demo, "Claimant", "PersonSession")).toBe(false);
     const demoCheckout = await createCheckoutFor(memoryAdapter(), DISPUTE_ID, demo, "Claimant");
     expect(demoCheckout.ok).toBe(false);
   });
 
   // spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"
   it("starts no checkout for the absent respondent's share, which stays unpaid and is never pursued, while the claimant's paid share lets the run go ahead", async () => {
-    const served = recordService(pay(filedAt(60000), "Claimant"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    const served = recordService(pay(filedAt(60000), "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
     const absent = goAheadWithout(clock(served, "Platform", 15), "Platform");
     expect(absent.respondentAbsent).toBe(true);
     expect(absent.paid).toEqual(["Claimant"]);
     expect(feesPaid(absent)).toBe(true);
     expect(canStartRun(absent, "Platform")).toBe(true);
-    expect(canPay(absent, "Respondent")).toBe(false);
+    expect(canPay(absent, "Respondent", "PersonSession")).toBe(false);
     const store = memoryAdapter();
     const respondentCheckout = await createCheckoutFor(store, DISPUTE_ID, absent, "Respondent");
     expect(respondentCheckout.ok).toBe(false);

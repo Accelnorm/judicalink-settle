@@ -27,8 +27,8 @@ export interface Step {
 }
 
 export const steps: readonly Step[] = [
-  { label: "File the dispute", by: "Claimant", event: { type: "file", filing: sampleFiling } },
-  { label: "Pay the claimant's share", by: "Claimant", event: { type: "pay" } },
+  { label: "File the dispute", by: "Claimant", event: { type: "file", channel: "PersonSession", filing: sampleFiling } },
+  { label: "Pay the claimant's share", by: "Claimant", event: { type: "pay", channel: "PersonSession" } },
   {
     label: "Record proof of service",
     by: "Platform",
@@ -40,13 +40,13 @@ export const steps: readonly Step[] = [
       deliveryEvidence: "dev-localhost inbox entry dev-notice_skeleton (dev only)",
     },
   },
-  { label: "Acknowledge the notice", by: "Respondent", event: { type: "acknowledge" } },
-  { label: "Pay the respondent's share", by: "Respondent", event: { type: "pay" } },
+  { label: "Acknowledge the notice", by: "Respondent", event: { type: "acknowledge", channel: "PersonSession" } },
+  { label: "Pay the respondent's share", by: "Respondent", event: { type: "pay", channel: "PersonSession" } },
   { label: "Join the dispute", by: "Respondent", event: { type: "join" } },
   { label: "Start a round", by: "Platform", event: { type: "startRun" } },
   { label: "Draft a proposal", by: "Platform", event: { type: "draft", merits: 5, evidence: [1], second: 5 } },
   { label: "Deliver the proposal", by: "Platform", event: { type: "deliver" } },
-  { label: "Sign as claimant", by: "Claimant", event: { type: "sign", authority: true } },
-  { label: "Sign as respondent", by: "Respondent", event: { type: "sign", authority: true } },
+  { label: "Sign as claimant", by: "Claimant", event: { type: "sign", authority: true, channel: "PersonSession" } },
+  { label: "Sign as respondent", by: "Respondent", event: { type: "sign", authority: true, channel: "PersonSession" } },
   { label: "Give written notice of failure", by: "Claimant", event: { type: "giveFailureNotice" } },
 ];

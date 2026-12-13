@@ -31,11 +31,11 @@ import {
 } from "../src/signatures.ts";
 
 const delivered = (): Dispute => {
-  let state = file(disputeInitial, "Claimant", sampleFiling);
-  state = pay(state, "Claimant");
+  let state = file(disputeInitial, "Claimant", sampleFiling, "PersonSession");
+  state = pay(state, "Claimant", "PersonSession");
   state = recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)");
-  state = acknowledge(state, "Respondent");
-  state = pay(state, "Respondent");
+  state = acknowledge(state, "Respondent", "PersonSession");
+  state = pay(state, "Respondent", "PersonSession");
   state = join(state, "Respondent");
   state = startRun(state, "Platform");
   state = draft(state, "Platform", 500, [1], 500);
@@ -65,24 +65,24 @@ const proposalFor = (version: number) =>
 describe("accept and sign", () => {
   // spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"
   it("above the verification threshold, a party cannot sign until their company check has passed", () => {
-    let state = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 300000 });
-    state = pay(state, "Claimant");
+    let state = file(disputeInitial, "Claimant", { ...sampleFiling, amount: 300000 }, "PersonSession");
+    state = pay(state, "Claimant", "PersonSession");
     state = recordService(state, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry x (dev only)");
-    state = acknowledge(state, "Respondent");
-    state = pay(state, "Respondent");
+    state = acknowledge(state, "Respondent", "PersonSession");
+    state = pay(state, "Respondent", "PersonSession");
     state = join(state, "Respondent");
     state = startRun(state, "Platform");
     state = draft(state, "Platform", 500, [1], 500);
     state = deliver(state, "Platform");
-    expect(canSign(state, "Claimant", true)).toBe(false);
-    expect(canSign(state, "Respondent", true)).toBe(false);
+    expect(canSign(state, "Claimant", true, "PersonSession")).toBe(false);
+    expect(canSign(state, "Respondent", true, "PersonSession")).toBe(false);
     state = verifyCompany(state, "Platform", "Claimant", true);
-    expect(canSign(state, "Claimant", true)).toBe(true);
-    expect(canSign(state, "Respondent", true)).toBe(false);
+    expect(canSign(state, "Claimant", true, "PersonSession")).toBe(true);
+    expect(canSign(state, "Respondent", true, "PersonSession")).toBe(false);
     state = verifyCompany(state, "Platform", "Respondent", false);
-    expect(canSign(state, "Respondent", true)).toBe(false);
+    expect(canSign(state, "Respondent", true, "PersonSession")).toBe(false);
     state = verifyCompany(state, "Platform", "Respondent", true);
-    const settled = sign(sign(state, "Claimant", true), "Respondent", true);
+    const settled = sign(sign(state, "Claimant", true, "PersonSession"), "Respondent", true, "PersonSession");
     expect(settled.phase).toBe("Settled");
     expect(settled.verified).toEqual(expect.arrayContaining(["Claimant", "Respondent"]));
   });
@@ -90,12 +90,12 @@ describe("accept and sign", () => {
   // spec/dispute.md, "A Mode B result binds only when every party signed the same version"
   it("signing needs the authority statement, and the settled log stores it for each signer", () => {
     const state = delivered();
-    expect(canSign(state, "Claimant", false)).toBe(false);
-    expect(canSign(state, "Claimant", true)).toBe(true);
-    const half = sign(state, "Claimant", true);
+    expect(canSign(state, "Claimant", false, "PersonSession")).toBe(false);
+    expect(canSign(state, "Claimant", true, "PersonSession")).toBe(true);
+    const half = sign(state, "Claimant", true, "PersonSession");
     expect(half.phase).toBe("Delivered");
     expect(half.signatures).toEqual(["Claimant"]);
-    const settled = sign(half, "Respondent", true);
+    const settled = sign(half, "Respondent", true, "PersonSession");
     expect(settled.phase).toBe("Settled");
     expect(settled.closedOn).toBe(settled.today);
     expect(settled.log.filter((entry) => entry.tag === "SignedEntry")).toEqual([
@@ -103,12 +103,12 @@ describe("accept and sign", () => {
       { tag: "SignedEntry", signer: "Respondent", version: 1, authority: true },
     ]);
     // A fully signed version never changes: nothing may be signed, responded to or run again.
-    expect(canSign(settled, "Claimant", true)).toBe(false);
+    expect(canSign(settled, "Claimant", true, "PersonSession")).toBe(false);
   });
 
   // spec/dispute.md, "A new version cancels partial signatures"
   it("a new version cancels a partial signature, so the old one binds nobody", () => {
-    const half = sign(delivered(), "Claimant", true);
+    const half = sign(delivered(), "Claimant", true, "PersonSession");
     expect(half.signatures).toEqual(["Claimant"]);
     let next = respond(half, "Claimant");
     next = startRun(next, "Platform");
@@ -116,7 +116,7 @@ describe("accept and sign", () => {
     expect(next.current.version).toBe(2);
     expect(next.signatures).toEqual([]);
     const deliveredSecond = deliver(next, "Platform");
-    const settledSecond = sign(sign(deliveredSecond, "Respondent", true), "Claimant", true);
+    const settledSecond = sign(sign(deliveredSecond, "Respondent", true, "PersonSession"), "Claimant", true, "PersonSession");
     expect(settledSecond.phase).toBe("Settled");
     expect(settledSecond.log.filter((entry) => entry.tag === "SignedEntry" && entry.authority === true)).toEqual([
       { tag: "SignedEntry", signer: "Claimant", version: 1, authority: true },
@@ -155,7 +155,7 @@ describe("accept and sign", () => {
     const provider = new LocalFakeESignProvider(store);
     const proposal = proposalFor(1);
     const hash = await proposalHash(canonicalProposalBytes(proposal));
-    const settled = sign(sign(delivered(), "Claimant", true), "Respondent", true);
+    const settled = sign(sign(delivered(), "Claimant", true, "PersonSession"), "Respondent", true, "PersonSession");
     const claimantRecord = await provider.signEnvelope({ disputeId: "d1", party: "Claimant", version: 1, documentHash: hash, nowMs: 10 });
     const respondentRecord = await provider.signEnvelope({ disputeId: "d1", party: "Respondent", version: 1, documentHash: hash, nowMs: 20 });
     const both: readonly SignatureRecord[] = [claimantRecord, respondentRecord];
@@ -174,7 +174,7 @@ describe("accept and sign", () => {
     expect(agreement?.hash).toBe(await proposalHash(agreement?.text ?? ""));
 
     // Not settled yet, one envelope missing, or envelopes for other bytes: no agreement is built.
-    const half = sign(delivered(), "Claimant", true);
+    const half = sign(delivered(), "Claimant", true, "PersonSession");
     expect(await buildSettlementAgreement({ disputeId: "d1", state: half, proposal, documentHash: hash, records: both })).toBeUndefined();
     expect(await buildSettlementAgreement({ disputeId: "d1", state: settled, proposal, documentHash: hash, records: [claimantRecord] })).toBeUndefined();
     expect(

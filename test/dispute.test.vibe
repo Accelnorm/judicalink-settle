@@ -51,7 +51,7 @@ effect function demoDelivered() {
     try received({ type: "startRun" }, platform)
     try received({ type: "draft", merits: 52500, evidence: [1, 2, 4], second: 52500 }, platform)
     const delivered = try received({ type: "deliver" }, platform)
-    const sign = received({ type: "sign", authority: true }, claimant) catch (error) => error._tag
+    const sign = received({ type: "sign", authority: true, channel: "PersonSession" }, claimant) catch (error) => error._tag
     return { state: delivered.state, sign }
   }
 }
@@ -75,7 +75,7 @@ effect function reviewedTwice() {
   provide Layer.fresh(dispute) {
     const platform = actingAs("Platform")
     if (platform === undefined) throw new Missing({ name: "Platform" })
-    try sendAs({ type: "file", filing: { ...sampleFiling, amount: 60000 } }, "Claimant")
+    try sendAs({ type: "file", channel: "PersonSession", filing: { ...sampleFiling, amount: 60000 } }, "Claimant")
     try take("Pay the claimant's share")
     try take("Record proof of service")
     try take("Acknowledge the notice")
@@ -171,7 +171,7 @@ layer(KeyValueStore.layerMemory)((it) => {
     provide Layer.fresh(dispute) {
       for (const label of toProposal) try take(label)
       try take("Deliver the proposal")
-      const noStatement = try refusedAs({ type: "sign", authority: false }, "Claimant")
+      const noStatement = try refusedAs({ type: "sign", authority: false, channel: "PersonSession" }, "Claimant")
       const half = try take("Sign as claimant")
       try sendAs({ type: "respond" }, "Claimant")
       try sendAs({ type: "startRun" }, "Platform")
@@ -197,7 +197,7 @@ layer(KeyValueStore.layerMemory)((it) => {
       const respond = try refusedAs({ type: "respond" }, "Claimant")
       const startRunRefused = try refusedAs({ type: "startRun" }, "Platform")
       const draftRefused = try refusedAs({ type: "draft", merits: 9, evidence: [1], second: 9 }, "Platform")
-      const signRefused = try refusedAs({ type: "sign", authority: true }, "Claimant")
+      const signRefused = try refusedAs({ type: "sign", authority: true, channel: "PersonSession" }, "Claimant")
       const after = try current()
       try Effect.try(() => {
         assert.strictEqual(settled.phase, "Settled")
