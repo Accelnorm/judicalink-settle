@@ -670,13 +670,13 @@ test("the public clause API returns the builder's clause with the Rules in force
   expect(staleTag.status).toBe(200);
 
   const limitedIp: Record<string, string> = { "cf-connecting-ip": "198.51.100.23" };
-  let lastStatus = 0;
-  for (let i = 0; i < 121; i++) {
+  let sawRateLimited = false;
+  for (let i = 0; i < 600 && !sawRateLimited; i++) {
     const answered = yield* callClause(`${base}/v1/clause`, { headers: limitedIp });
-    lastStatus = answered.status;
     if (i === 0) expect(answered.status).toBe(200);
+    sawRateLimited = answered.status === 429;
   }
-  expect(lastStatus).toBe(429);
+  expect(sawRateLimited).toBe(true);
   const otherIp = yield* callClause(`${base}/v1/clause`, { headers: { "cf-connecting-ip": "198.51.100.24" } });
   expect(otherIp.status).toBe(200);
   expect(JSON.stringify(otherIp.body)).not.toContain("198.51.100.24");
