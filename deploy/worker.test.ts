@@ -3713,8 +3713,7 @@ test("company verification: above the threshold a Mode B signature waits for tha
   expect(adopted.body.state?.phase).toBe("Awarded");
   expect(adopted.body.state?.verificationDecided).toBe(false);
   expect(adopted.body.state?.verified).toEqual(expect.arrayContaining(["Claimant", "Respondent"]));
-  expect(adopted.body.award?.text).toContain("both parties' companies were verified");
-  expect(adopted.body.award?.text).toContain("The companies checked were the claimant's Acme Claimant Inc and the respondent's Example Respondent Ltd.");
+  expect(adopted.body.award?.text).toContain("Company verification: both parties' companies were verified. The companies checked were the claimant's Acme Claimant Inc and the respondent's Example Respondent Ltd.");
 }));
 
 // spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"
