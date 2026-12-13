@@ -1279,6 +1279,26 @@ export class DisputeObject extends DurableObject<AppEnv> {
    * party's own wallet, the dev fake-wallet signing step, recording an anchor only once the read-only
    * query shows it finalized with the seal hash, and release on a joint ask or a tribunal's order.
    */
+  /**
+   * Binds a wallet address to a party for one chain's anchors: the first address a party names at build
+   * time stands for that party, an address already bound to the other party cannot be bound again, and
+   * a party's bound address is never overwritten. Returns the refusal message where binding is refused.
+   */
+  private bindAnchorSigner(party: "Claimant" | "Respondent", chain: "Ethereum" | "Solana", address: string): string | undefined {
+    const equals = (a: string, b: string): boolean => (chain === "Ethereum" ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const otherParty = party === "Claimant" ? "Respondent" : "Claimant";
+    const otherBound = this.ctx.storage.kv.get<string>(`anchorSigner:${otherParty}:${chain}`);
+    if (otherBound !== undefined && equals(otherBound, address)) {
+      return `That ${chain} wallet address is already bound to the other party's anchor for this dispute: a wallet can anchor for one party only, so nothing was built for it here.`;
+    }
+    const mine = this.ctx.storage.kv.get<string>(`anchorSigner:${party}:${chain}`);
+    if (mine !== undefined && !equals(mine, address)) {
+      return `This party already bound a different ${chain} wallet address for this dispute's anchor, and the first bound address stands, so nothing was built for the new one here.`;
+    }
+    if (mine === undefined) this.ctx.storage.kv.put(`anchorSigner:${party}:${chain}`, address);
+    return undefined;
+  }
+
   private async sealedRecord(request: Request, action: string | undefined): Promise<Response> {
     const caller = request.headers.get(ACTING_AS);
     const store = this.documentStore();
@@ -1322,12 +1342,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const ethereumFromAddress = typeof body.ethereumFromAddress === "string" ? body.ethereumFromAddress : undefined;
     const solanaFromPubkey = typeof body.solanaFromPubkey === "string" ? body.solanaFromPubkey : undefined;
     if (action === "anchor-build") {
-      const built = await buildAnchorTransaction(store, { party, chain, ethereumFromAddress });
-      if (!built.ok) return json({ ok: false, error: built.message }, 409);
       const namedSigner = chain === "Ethereum" ? ethereumFromAddress : solanaFromPubkey;
       if (namedSigner !== undefined && namedSigner !== "") {
-        this.ctx.storage.kv.put(`anchorSigner:${party}:${chain}`, namedSigner);
+        const refused = this.bindAnchorSigner(party, chain, namedSigner);
+        if (refused !== undefined) return json({ ok: false, error: refused }, 409);
       }
+      const built = await buildAnchorTransaction(store, { party, chain, ethereumFromAddress });
+      if (!built.ok) return json({ ok: false, error: built.message }, 409);
       return json({ ok: true, tx: built.tx, walletRoutes: built.walletRoutes, suggestion: built.suggestion });
     }
     if (action === "fake-wallet") {
@@ -1337,7 +1358,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         if (tx === undefined) return json({ ok: false, error: "the dev fake wallet needs this party's Ethereum wallet address to build the self-send; nothing was signed" }, 409);
         const txId = await new FakeEthereumWallet("injected").send(tx);
         await this.rememberFakeAnchor("Ethereum", txId, tx.data, tx.from);
-        this.ctx.storage.kv.put(`anchorSigner:${party}:Ethereum`, tx.from);
+        this.bindAnchorSigner(party, "Ethereum", tx.from);
         return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built transaction in its own wallet." });
       }
       const ix = buildSolanaMemoInstruction(record.sealHash);

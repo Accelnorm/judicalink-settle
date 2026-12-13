@@ -546,4 +546,22 @@ describe("the sealed record of a rejected proposal", () => {
     const released = await unsealJointly(store, nullReader);
     expect(released.ok).toBe(true);
   });
+
+  // spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"; spec/records.md, "Its hash is in the audit log"
+  it("seals exactly once when two attempts race, and the winning payload survives for release", async () => {
+    const { store } = newStore();
+    const dispute = releasedByNotice(true);
+    const attempt = (saltHex: string) =>
+      sealRejectedProposal({ store, dispute, proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex });
+    const [first, second] = await Promise.all([attempt(SALT), attempt("ffeeddccbbaa99887766554433221100")]);
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect([first.already, second.already].filter(Boolean)).toHaveLength(1);
+    expect(first.hashHex).toBe(second.hashHex);
+    const payload = await store.sealedRecord<SealedRecordPayload>();
+    expect(payload?.hashHex).toBe(first.hashHex);
+    const verification = await verifySealForRelease(store, new RecordedChainAnchorReader({}));
+    expect(verification.tokensVerified).toBe(true);
+    expect((await sealedRecordView(store)).hashHex).toBe(first.hashHex);
+  });
 });

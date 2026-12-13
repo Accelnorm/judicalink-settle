@@ -430,6 +430,28 @@ export type SealOutcome =
 
 const isClosedPhase = (phase: Dispute["phase"]): boolean => phase === "Settled" || phase === "Released" || phase === "Awarded";
 
+const sealAttempts = new WeakMap<object, Promise<void>>();
+
+/**
+ * Seals a rejected proposal once per dispute store: concurrent attempts (two parties opening the page at
+ * the same moment, say) queue behind the attempt in flight, so a second attempt can never overwrite or
+ * unwind the payload of the seal that won.
+ */
+export async function sealRejectedProposal(input: Parameters<typeof sealRejectedProposalOnce>[0]): Promise<SealOutcome> {
+  const prior = sealAttempts.get(input.store) ?? Promise.resolve();
+  let releaseCurrent: () => void = () => undefined;
+  const current = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  sealAttempts.set(input.store, prior.then(() => current, () => current));
+  await prior.catch(() => undefined);
+  try {
+    return await sealRejectedProposalOnce(input);
+  } finally {
+    releaseCurrent();
+  }
+}
+
 /**
  * Seals the final proposal of a closed, cost-penalty dispute whose proposal was not accepted: the records
  * close is recorded first where the dispute was never recorded closed, then the salted hash is timestamped
@@ -438,7 +460,7 @@ const isClosedPhase = (phase: Dispute["phase"]): boolean => phase === "Settled" 
  * the audit log. Where the clause did not opt in, the proposal was settled, the dispute is still open, or
  * either authority fails, no seal exists and no timestamp is requested.
  */
-export async function sealRejectedProposal(input: {
+async function sealRejectedProposalOnce(input: {
   readonly store: EncryptedDocumentStore;
   readonly dispute: Dispute;
   readonly proposalBytes: string;
@@ -516,14 +538,27 @@ export async function sealRejectedProposal(input: {
     tokens,
     devFakeTsa: first.devFake === true || second.devFake === true,
   };
+  const standing = await store.recordsState();
+  if (standing.seal.tag !== "NoSeal") {
+    const winner = await sealedPayloadOf(store);
+    if (standing.seal.tag === "Sealed" && winner !== undefined && winner.hashHex === standing.sealHash) {
+      return { ok: true, state: standing, hashHex: standing.sealHash, already: true };
+    }
+    return refuse("already-sealed", "A sealed record already stands for this dispute, so nothing was sealed again and its payload was left untouched.", standing);
+  }
   await store.putSealedRecord(payload);
   const next = await store.applyRecordsEvent(
     { type: "seal", hash: hashHex, tsa1: firstToken.authority, tsa2: secondToken.authority, tokensVerified: true },
     "Platform",
   );
   if (next.seal.tag !== "Sealed" || next.sealHash !== hashHex) {
-    await store.deleteSealedRecord();
-    return refuse("machine-refused", "The records rules refused the seal, so the stored payload was withdrawn and nothing was sealed.", next);
+    const currentPayload = await sealedPayloadOf(store);
+    const winnerSealed = next.seal.tag === "Sealed" && next.sealHash !== hashHex;
+    if (!winnerSealed && currentPayload?.hashHex === hashHex) await store.deleteSealedRecord();
+    if (winnerSealed && currentPayload?.hashHex === next.sealHash && currentPayload.proposalBytes === input.proposalBytes) {
+      return { ok: true, state: next, hashHex: next.sealHash, already: true };
+    }
+    return refuse("machine-refused", "The records rules refused the seal, so this attempt's stored payload was withdrawn and nothing was sealed by it.", next);
   }
   return { ok: true, state: next, hashHex, already: false };
 }

@@ -190,9 +190,11 @@ platform name and no dispute id. The platform records the anchor only after
 its own read-only query shows the transaction finalized with exactly the
 seal's hash, and checks it again when the seal is released. The anchor is
 credited to the party only where that same query shows the transaction
-was sent by the wallet address the party named for the build
-(`signerVerified`): whoever records a transaction first does not own an
-anchor another wallet sent.
+was sent by the wallet address bound to that party when the anchor was
+built (`signerVerified`): the first address a party names at a build
+stands bound to that party for that chain, is never overwritten, and
+cannot be named by the other party, so a transaction is credited only
+to the party its sending wallet is bound to.
 
 ```quint
 pure val txValues = Set("txaa11", "txbb22")
