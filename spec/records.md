@@ -143,10 +143,10 @@ proposal's review record and award disclosure, the company checks and
 company names, the signature envelopes and award signatures, the legacy
 anchor-signer keys, release notices and fake-chain anchor answers, and the
 encryption key itself. The audit logs are not among the named records the
-7-year deletion removes: both logs (this machine's log and the dispute
-machine's log) are kept encrypted under the dispute's separate audit-log
-key, which that deletion does not remove, so both logs remain readable
-after the named records go. What the rules here pin about the logs is
+7-year deletion removes: the audit logs (this machine's log, the dispute
+machine's log, the submission log and the API-token audit log) are kept
+encrypted under the dispute's separate audit-log key, which that deletion
+does not remove, so the logs remain readable after the named records go. What the rules here pin about the logs is
 that this machine's log still carries a `Deleted(Archive)` entry once the
 records have gone (`alwaysAuditLogKeptAfterRecordsGo`), that a standing
 seal's hash and timestamp entries remain in it while the seal stands (the
@@ -156,7 +156,7 @@ append-only in [the dispute story](./dispute.md). The shell's sweep names
 the keys it deletes for this effect (`ENCRYPTED_RECORD_KEYS` and
 `ENCRYPTED_RECORD_PREFIXES` in `src/documents.ts`, with the sealed record
 and the encryption key) and the shell tests check that those keys and the
-key are gone at 7 years while both logs still read back.
+key are gone at 7 years while the logs still read back.
 
 ```quint
 pure def alwaysRecordsKeptSevenYears(r: Records): bool =

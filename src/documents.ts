@@ -1,5 +1,5 @@
 // spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "Real material ends a demo upload"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
-// Document storage and text extraction at the outside-world boundary: each dispute's documents and the records it keeps for 7 years sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days (or at once when real material arrives in its store, which ends the demo clock before any real material is stored) and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its named records after 7 years, logging only what was deleted and the day. Both audit logs (the records machine's state here and the dispute machine's state through the encrypted store below) are kept encrypted under a separate audit-log key that the 7-year deletion does not remove, so they remain readable after the named records go.
+// Document storage and text extraction at the outside-world boundary: each dispute's documents and the records it keeps for 7 years sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days (or at once when real material arrives in its store, which ends the demo clock before any real material is stored) and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its named records after 7 years, logging only what was deleted and the day. The dispute's audit logs (the records machine's state here, the dispute machine's state through the encrypted store below, and the submission and API-token audit logs through `auditLogText`/`saveAuditLogText`) are kept encrypted under a separate audit-log key that the 7-year deletion does not remove, so they remain readable after the named records go.
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import {
@@ -535,13 +535,16 @@ export class EncryptedDocumentStore {
    * steps (close, seal, recordAnchor, askToUnseal, unseal) take through the records machine.
    */
   async applyRecordsEvent(event: RecordsEvent, by: Actor): Promise<Records> {
-    return queuedByAdapter(this.adapter, async () => {
-      const records = await this.records();
-      if (!recordsEnabled(records, event, by)) return records;
-      const next = recordsStep(records, event, by).state;
-      await this.saveRecords(next);
-      return next;
-    });
+    return queuedByAdapter(this.adapter, () => this.applyRecordsEventLocked(event, by));
+  }
+
+  /** `applyRecordsEvent` without the queue, for a caller already holding the queue for this storage. */
+  private async applyRecordsEventLocked(event: RecordsEvent, by: Actor): Promise<Records> {
+    const records = await this.records();
+    if (!recordsEnabled(records, event, by)) return records;
+    const next = recordsStep(records, event, by).state;
+    await this.saveRecords(next);
+    return next;
   }
 
   /**
@@ -628,7 +631,7 @@ export class EncryptedDocumentStore {
    * untouched. Every path that stores real material (contract, submission, private limit) calls this first, so
    * real material and a demo clock never stand together and the demo clock can never delete real material.
    */
-  private async clearStandingDemo(): Promise<void> {
+  private async clearStandingDemoLocked(): Promise<void> {
     const records = await this.records();
     if (!records.demo) return;
     const index = await this.index(false);
@@ -636,7 +639,7 @@ export class EncryptedDocumentStore {
       for (const id of index.ids) await this.adapter.delete(documentKey(id));
       await this.adapter.put(INDEX_STORAGE_KEY, await this.encryptJson({ ...index, ids: [] }));
     }
-    await this.applyRecordsEvent({ type: "clearDemo" }, "Platform");
+    await this.applyRecordsEventLocked({ type: "clearDemo" }, "Platform");
   }
 
   /** Whether this store holds a real filing's contract, so no demo upload may share it. */
@@ -658,7 +661,7 @@ export class EncryptedDocumentStore {
    * encryption key with them, where no records stand); a closed dispute's records stay readable under the kept
    * key until the DeleteRecords effect after 7 years removes the sealed record, the key and the caller's named
    * record keys. A demo clock never deletes real material because real material never stands with a demo
-   * clock: the first real material stored ends the demo upload and its clock (`clearStandingDemo`), and a demo
+   * clock: the first real material stored ends the demo upload and its clock (`clearStandingDemoLocked`), and a demo
    * upload is refused where real material already stands. The caller names the further keys standing in this
    * same storage that go with each effect — the AI working files with the documents, the final proposal and
    * signature records with the records. Neither audit log is deleted by DeleteRecords: both stay encrypted
@@ -739,24 +742,22 @@ export class EncryptedDocumentStore {
 
   /** Stores a real filing's contract encrypted under this dispute's key, without starting the demo retention clock: a real dispute's documents are held until it closes, and retention counts from the recorded close. */
   async addContractDocuments(items: readonly DocumentToStore[], amount: number): Promise<DocumentView[]> {
-    const views = await this.storeItems(items, amount, false);
-    await this.adapter.put(REAL_CONTRACT_KEY, "1");
-    return views;
+    return this.storeItems(items, amount, false, 0, REAL_CONTRACT_KEY);
   }
 
   /** Stores a real party's tier 1 or tier 2 submissions encrypted under this dispute's key, marking the store real so no demo sweep touches it; the recorded amount is kept. */
   async addSubmissionDocuments(items: readonly DocumentToStore[]): Promise<DocumentView[]> {
     const amount = (await this.index(false))?.amount ?? 0;
-    const views = await this.storeItems(items, amount, false);
-    await this.adapter.put(REAL_SUBMISSIONS_KEY, "1");
-    return views;
+    return this.storeItems(items, amount, false, 0, REAL_SUBMISSIONS_KEY);
   }
 
-  /** Stores one party's private limit encrypted under this dispute's key; only code in this dispute reads it back, for the signal. Real material: ends a standing demo upload first. */
+  /** Stores one party's private limit encrypted under this dispute's key; only code in this dispute reads it back, for the signal. Real material: ends a standing demo upload first, in the same queued step as the limit and its real marker. */
   async setPrivateLimit(owner: Actor, limit: { readonly given: boolean; readonly amount: number }): Promise<void> {
-    await this.clearStandingDemo();
-    await this.adapter.put(privateLimitKey(owner), await this.encryptJson({ owner, given: limit.given, amount: limit.amount }));
-    await this.adapter.put(REAL_SUBMISSIONS_KEY, "1");
+    await queuedByAdapter(this.adapter, async () => {
+      await this.clearStandingDemoLocked();
+      await this.adapter.put(privateLimitKey(owner), await this.encryptJson({ owner, given: limit.given, amount: limit.amount }));
+      await this.adapter.put(REAL_SUBMISSIONS_KEY, "1");
+    });
   }
 
   /** One party's private limit as this dispute's code reads it, or undefined where none was given. */
@@ -780,48 +781,51 @@ export class EncryptedDocumentStore {
     return this.storeItems(items, amount, true, nowMs);
   }
 
-  private async storeItems(items: readonly DocumentToStore[], amount: number, demo: boolean, nowMs = 0): Promise<DocumentView[]> {
-    if (demo && (await this.hasRealMaterial())) throw new Error("this dispute holds real material (a real filing contract, submission or private limit), not a demo upload");
-    if (!demo) await this.clearStandingDemo();
-    const records = await this.records();
-    if (records.started && !records.docsHeld) throw new Error("the demo upload was deleted");
-    if (demo && !records.started) {
-      const day = epochDay(nowMs);
-      const event = { type: "startDemo", day } as const;
-      if (recordsEnabled(records, event, "Platform")) await this.saveRecords(recordsStep(records, event, "Platform").state);
-    }
-    const index = await this.index(true);
-    if (index === undefined) throw new Error("the document index is missing");
-    const views: DocumentView[] = [];
-    let nextId = index.nextId;
-    const ids = [...index.ids];
-    for (const item of items) {
-      const id = nextId++;
-      const { bytes, ...rest } = item;
-      const payload: StoredPayload = { ...rest, id, bytesBase64: bytesToBase64(bytes) };
-      await this.adapter.put(documentKey(id), await this.encryptJson(payload));
-      ids.push(id);
-      views.push({
-        id,
-        title: item.title,
-        owner: item.owner,
-        tier: item.tier,
-        language: item.language,
-        extractedText: item.extractedText,
-        extraction: item.extraction,
-        translation: item.translation,
-        authoritativeText: "original",
-        submissionKind: item.submissionKind,
-      });
-    }
-    const updated: DocumentIndex = {
-      nextId,
-      amount,
-      uploadedAtMs: index.uploadedAtMs === 0 ? nowMs : index.uploadedAtMs,
-      ids,
-    };
-    await this.adapter.put(INDEX_STORAGE_KEY, await this.encryptJson(updated));
-    return views;
+  private async storeItems(items: readonly DocumentToStore[], amount: number, demo: boolean, nowMs = 0, realMarker?: string): Promise<DocumentView[]> {
+    return queuedByAdapter(this.adapter, async () => {
+      if (demo && (await this.hasRealMaterial())) throw new Error("this dispute holds real material (a real filing contract, submission or private limit), not a demo upload");
+      if (!demo) await this.clearStandingDemoLocked();
+      const records = await this.records();
+      if (records.started && !records.docsHeld) throw new Error("the demo upload was deleted");
+      if (demo && !records.started) {
+        const day = epochDay(nowMs);
+        const event = { type: "startDemo", day } as const;
+        if (recordsEnabled(records, event, "Platform")) await this.saveRecords(recordsStep(records, event, "Platform").state);
+      }
+      const index = await this.index(true);
+      if (index === undefined) throw new Error("the document index is missing");
+      const views: DocumentView[] = [];
+      let nextId = index.nextId;
+      const ids = [...index.ids];
+      for (const item of items) {
+        const id = nextId++;
+        const { bytes, ...rest } = item;
+        const payload: StoredPayload = { ...rest, id, bytesBase64: bytesToBase64(bytes) };
+        await this.adapter.put(documentKey(id), await this.encryptJson(payload));
+        ids.push(id);
+        views.push({
+          id,
+          title: item.title,
+          owner: item.owner,
+          tier: item.tier,
+          language: item.language,
+          extractedText: item.extractedText,
+          extraction: item.extraction,
+          translation: item.translation,
+          authoritativeText: "original",
+          submissionKind: item.submissionKind,
+        });
+      }
+      const updated: DocumentIndex = {
+        nextId,
+        amount,
+        uploadedAtMs: index.uploadedAtMs === 0 ? nowMs : index.uploadedAtMs,
+        ids,
+      };
+      await this.adapter.put(INDEX_STORAGE_KEY, await this.encryptJson(updated));
+      if (realMarker !== undefined) await this.adapter.put(realMarker, "1");
+      return views;
+    });
   }
 
   /** The amount in dispute recorded with this dispute's upload, where one was stored. */

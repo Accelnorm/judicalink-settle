@@ -37,7 +37,7 @@ async function seeded() {
   const adapter: StorageAdapter = memoryAdapter();
   const store = new EncryptedDocumentStore(adapter);
   const submit = (actor: Party, raw: unknown) =>
-    submitSubmission(store, adapter, actor, (() => {
+    submitSubmission(store, actor, (() => {
       const parsed = parseSubmissionInput(raw);
       if (!parsed.ok) throw new Error(parsed.message);
       return parsed.input;
@@ -66,11 +66,11 @@ describe("three-tier submissions", () => {
       const parsed = parseSubmissionInput(raw);
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) continue;
-      const verdict = await submitSubmission(store, adapter, "Claimant", parsed.input);
+      const verdict = await submitSubmission(store, "Claimant", parsed.input);
       expect(verdict).toMatchObject({ ok: false, reason: "privilege-warning-not-seen" });
       expect(await store.listDocuments()).toEqual([]);
       expect(await store.privateLimitOf("Claimant")).toBeUndefined();
-      expect(await submissionAuditEntries(adapter)).toEqual([]);
+      expect(await submissionAuditEntries(store)).toEqual([]);
     }
   });
 
@@ -82,7 +82,7 @@ describe("three-tier submissions", () => {
     expect(lawNoPartySeesTheOtherSidesConfidential(docsOf(documents), "Respondent")).toBe(true);
     expect(viewOf(docsOf(documents), "Claimant").map((doc) => doc.id)).toEqual([1, 2, 3]);
 
-    const claimantView = await scopedPayload(store, adapter, "Claimant", 50000000);
+    const claimantView = await scopedPayload(store, "Claimant", 50000000);
     const claimantJson = JSON.stringify(claimantView);
     expect(claimantJson).toContain(SHARED_TEXT);
     expect(claimantJson).toContain(CLAIMANT_T2_TEXT);
@@ -95,7 +95,7 @@ describe("three-tier submissions", () => {
     ]);
     expect(claimantView.submissions.some((item) => item.tier === "Tier3PrivateLimit" && item.owner === "Respondent")).toBe(false);
 
-    const respondentView = await scopedPayload(store, adapter, "Respondent", 50000000);
+    const respondentView = await scopedPayload(store, "Respondent", 50000000);
     const respondentJson = JSON.stringify(respondentView);
     expect(respondentJson).toContain(RESPONDENT_T2_TEXT);
     expect(respondentJson).not.toContain(CLAIMANT_T2_TITLE);
@@ -105,12 +105,15 @@ describe("three-tier submissions", () => {
     expect(respondentView.submissions.filter((item) => item.tier === "Tier3PrivateLimit").map((item) => item.owner)).toEqual(["Respondent"]);
   });
 
-  // spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "Story: Private limits"
+  // spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "Story: Private limits"; spec/records.md, "Records are kept for 7 years"
   it("gives the neutral tiers 1 and 2 with no tier 3 entry, and scopes the audit log per viewer with no content in it", async () => {
     const { store, adapter } = await seeded();
     const documents = await store.listDocuments();
-    const entries = await submissionAuditEntries(adapter);
+    const entries = await submissionAuditEntries(store);
     expect(entries).toHaveLength(6);
+    const rawAudit = (await adapter.get("submissionAudit")) ?? "";
+    expect(rawAudit).not.toContain("Tier1Shared");
+    expect(rawAudit).not.toContain("Claimant");
     expect(entries.every((entry) => entry.tier !== undefined && entry.owner !== undefined)).toBe(true);
 
     const neutral = viewSubmissionsFor(documents, [{ owner: "Claimant", given: true, id: 5 }, { owner: "Respondent", given: true, id: 6 }], "Neutral");
@@ -248,7 +251,7 @@ describe("three-tier submissions", () => {
       "limits-signal-within-both-limits",
     ]);
     for (const party of ["Claimant", "Respondent"] as const) {
-      const payload = await scopedPayload(store, adapter, party, 50000000);
+      const payload = await scopedPayload(store, party, 50000000);
       expect(payload.permittedDerivedOutputs.map((output) => output.id)).toEqual(PERMITTED_DERIVED_OUTPUTS.map((output) => output.id));
       expect(payload.limitsSignal).toBe("WithinBothLimits");
       expect(JSON.stringify(payload)).not.toContain(String(CLAIMANT_LIMIT));
@@ -258,7 +261,7 @@ describe("three-tier submissions", () => {
     const parsed = parseSubmissionInput({ tier: "Tier2Confidential", kind: "argument", text: CLAIMANT_T2_TEXT, owner: "Respondent", privilegeWarningSeen: true });
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    expect(await submitSubmission(mismatchStore, mismatchAdapter, "Claimant", parsed.input)).toMatchObject({ ok: false, reason: "owner-mismatch" });
+    expect(await submitSubmission(mismatchStore, "Claimant", parsed.input)).toMatchObject({ ok: false, reason: "owner-mismatch" });
     expect(await mismatchStore.listDocuments()).toEqual([]);
     expect(parseSubmissionInput({ tier: "Tier3PrivateLimit", kind: "document", title: "Nope", privilegeWarningSeen: true }).ok).toBe(false);
     expect(parseSubmissionInput({ tier: "Tier3PrivateLimit", amount: 5, text: "no document in tier 3", privilegeWarningSeen: true }).ok).toBe(false);
@@ -267,17 +270,17 @@ describe("three-tier submissions", () => {
   // spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/submissions.md, "A party withdraws its own submission only while the record is still open"
   it("withdraws only the owner's own uncited submission while submissions are open, records it, and never confirms the other side's tier 2", async () => {
     const { store, adapter } = await seeded();
-    expect(await withdrawSubmission(store, adapter, "Claimant", 4, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
+    expect(await withdrawSubmission(store, "Claimant", 4, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
     expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 2, 3, 4]);
-    const withdrawn = await withdrawSubmission(store, adapter, "Claimant", 2, { submissionsOpen: true, citedIds: [] });
+    const withdrawn = await withdrawSubmission(store, "Claimant", 2, { submissionsOpen: true, citedIds: [] });
     expect(withdrawn).toMatchObject({ ok: true, view: { id: 2, owner: "Claimant", tier: "Tier2Confidential" }, entry: { submissionId: 2, owner: "Claimant", tier: "Tier2Confidential", withdrawn: true } });
     expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 3, 4]);
-    const claimantLog = scopedSubmissionLogFor(await submissionAuditEntries(adapter), "Claimant");
+    const claimantLog = scopedSubmissionLogFor(await submissionAuditEntries(store), "Claimant");
     expect(claimantLog.some((entry) => entry.submissionId === 2 && entry.withdrawn === true)).toBe(true);
-    expect(await withdrawSubmission(store, adapter, "Respondent", 3, { submissionsOpen: true, citedIds: [3] })).toMatchObject({ ok: false, reason: "already-cited" });
+    expect(await withdrawSubmission(store, "Respondent", 3, { submissionsOpen: true, citedIds: [3] })).toMatchObject({ ok: false, reason: "already-cited" });
     expect((await store.listDocuments()).map((doc) => doc.id)).toEqual([1, 3, 4]);
-    expect(await withdrawSubmission(store, adapter, "Claimant", 1, { submissionsOpen: false, citedIds: [] })).toMatchObject({ ok: false, reason: "not-open" });
-    expect(await withdrawSubmission(store, adapter, "Claimant", 1, { submissionsOpen: true, citedIds: [], runInFlight: true })).toMatchObject({ ok: false, reason: "run-in-flight" });
-    expect(await withdrawSubmission(store, adapter, "Claimant", 99, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
+    expect(await withdrawSubmission(store, "Claimant", 1, { submissionsOpen: false, citedIds: [] })).toMatchObject({ ok: false, reason: "not-open" });
+    expect(await withdrawSubmission(store, "Claimant", 1, { submissionsOpen: true, citedIds: [], runInFlight: true })).toMatchObject({ ok: false, reason: "run-in-flight" });
+    expect(await withdrawSubmission(store, "Claimant", 99, { submissionsOpen: true, citedIds: [] })).toMatchObject({ ok: false, reason: "not-found" });
   });
 });

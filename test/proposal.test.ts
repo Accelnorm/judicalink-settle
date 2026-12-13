@@ -48,7 +48,7 @@ async function seeded(t2: { readonly claimant: string; readonly respondent: stri
   const adapter: StorageAdapter = memoryAdapter();
   const store = new EncryptedDocumentStore(adapter);
   const submit = (actor: Party, raw: unknown) =>
-    submitSubmission(store, adapter, actor, (() => {
+    submitSubmission(store, actor, (() => {
       const parsed = parseSubmissionInput(raw);
       if (!parsed.ok) throw new Error(parsed.message);
       return parsed.input;
@@ -559,7 +559,7 @@ describe("live Mode B proposal", () => {
     const submit = async (raw: unknown) => {
       const parsed = parseSubmissionInput(raw);
       if (!parsed.ok) throw new Error(parsed.message);
-      return submitSubmission(store, adapter, "Claimant", parsed.input);
+      return submitSubmission(store, "Claimant", parsed.input);
     };
     expect((await submit({ tier: "Tier1Shared", kind: "document", title: "Agreement", text: SHARED_TEXT, privilegeWarningSeen: true })).ok).toBe(true);
     expect((await submit({ tier: "Tier2Confidential", kind: "document", title: CLAIMANT_T2_TITLE, text: CLAIMANT_T2_TEXT, privilegeWarningSeen: true })).ok).toBe(true);

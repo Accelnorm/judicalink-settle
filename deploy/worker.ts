@@ -314,7 +314,7 @@ const AWARD_DISCLOSURE_KEY = "awardDisclosure";
 const companyNameKey = (party: string): string => `companyName:${party}`;
 const COMPANY_CHECKS_KEY = "companyChecks";
 
-/** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. The 7-year keys are the encrypted record keys of src/documents.ts: encrypted at rest under the dispute's key, deleted with it. Both audit logs stay encrypted under the separate audit-log key, which neither effect deletes, so they remain readable after the records go. */
+/** The keys standing in this dispute's storage that the records machine's effects delete with them: the AI working files (the demo and live runs) go with the documents after 90 days; the final proposal, its review record, the signature envelopes and the award's supporting records go only with the records after 7 years. The 7-year keys are the encrypted record keys of src/documents.ts: encrypted at rest under the dispute's key, deleted with it. The audit logs (the records log, the dispute log, the submission log and the API-token audit log) stay encrypted under the separate audit-log key, which neither effect deletes, so they remain readable after the records go. */
 const RETENTION_DOCUMENT_KEYS = [RUN_KEY, LIVE_RUN_KEY] as const;
 const RETENTION_RECORD_KEYS = ENCRYPTED_RECORD_KEYS;
 const RETENTION_RECORD_PREFIXES = ENCRYPTED_RECORD_PREFIXES;
@@ -984,6 +984,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
    * draft replacing it, or a send-back deleting it, never changes what a later seal covers.
    */
   private async rememberDeliveredProposal(state: Dispute): Promise<void> {
+    if (!(await this.documentStore().recordsState()).recordsHeld) return;
     const live = await this.readLiveProposal();
     if (live !== undefined && this.proposalDeliveredFor(state, live.version)) {
       await this.documentStore().putEncryptedText(DELIVERED_PROPOSAL_KEY, JSON.stringify(live));
@@ -1452,10 +1453,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return json({ error: "submissions are open for a filed dispute before it closes; nothing was stored", state: this.partyStateView(state) }, 409);
     }
     const store = this.documentStore();
-    const adapter = kvAdapter(this.ctx.storage.kv);
     const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
     if (request.method === "GET") {
-      return json(await scopedPayload(store, adapter, party, proposalMerits));
+      return json(await scopedPayload(store, party, proposalMerits));
     }
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const raw = await request.text();
@@ -1471,12 +1471,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (request.headers.get(API_CHANNEL_HEADER) === "ApiToken" && parsed.input.tier === "Tier3PrivateLimit") {
       return json({ accepted: false, error: "Setting or changing a private limit comes from a verified person, never from an API token. Nothing was stored." }, 403);
     }
-    const verdict = await submitSubmission(store, adapter, party, parsed.input);
+    const verdict = await submitSubmission(store, party, parsed.input);
     if (!verdict.ok) {
       const status = verdict.reason === "owner-mismatch" ? 403 : 400;
       return json({ error: verdict.message, privilegeWarning: PRIVILEGE_WARNING_TEXT }, status);
     }
-    const payload = await scopedPayload(store, adapter, party, proposalMerits);
+    const payload = await scopedPayload(store, party, proposalMerits);
     return json({ accepted: true, submission: verdict.view, entry: verdict.entry, ...payload }, 201);
   }
 
@@ -1486,7 +1486,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (viewer === "Neutral" && new URL(request.url).hostname !== "dispute") return json({ error: "no scoped viewer" }, 403);
     const state = await this.stateNow();
     const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
-    return json(await scopedPayload(this.documentStore(), kvAdapter(this.ctx.storage.kv), viewer, proposalMerits));
+    return json(await scopedPayload(this.documentStore(), viewer, proposalMerits));
   }
 
   private async withdrawSubmission(request: Request, submissionId: number): Promise<Response> {
@@ -1519,7 +1519,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         citedIds.add(id);
       }
     }
-    const verdict = await withdrawSubmissionRecord(this.documentStore(), kvAdapter(this.ctx.storage.kv), party, submissionId, {
+    const verdict = await withdrawSubmissionRecord(this.documentStore(), party, submissionId, {
       submissionsOpen: state.deadline < 0 || state.today < state.deadline,
       citedIds: [...citedIds],
       runInFlight: state.phase === "Drafting",
@@ -1529,7 +1529,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     const store = this.documentStore();
     const proposalMerits = this.proposalDeliveredFor(state, state.current.version) ? state.current.merits : null;
-    const payload = await scopedPayload(store, kvAdapter(this.ctx.storage.kv), party, proposalMerits);
+    const payload = await scopedPayload(store, party, proposalMerits);
     return json({ accepted: true, withdrawn: verdict.view, entry: verdict.entry, submissions: apiSubmissionsList(payload.submissions), submissionLog: payload.submissionLog });
   }
 
@@ -1618,9 +1618,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return { error: result.error, status: result.status, state: result.state ?? (await this.stateNow()) };
   }
 
-  /** Issues the release notice to each party once a released state is recorded; recording is once per party, so a repeated call changes nothing. */
+  /** Issues the release notice to each party once a released state is recorded; recording is once per party, so a repeated call changes nothing. Once the records have gone at close + 7 years nothing is re-issued (or re-sealed): the notices went with the records and no new encryption key is minted for them. */
   private async issueReleaseNotices(state: Dispute): Promise<void> {
     if (state.phase !== "Released") return;
+    if (!(await this.documentStore().recordsState()).recordsHeld) return;
     const entries = buildReleaseNotices({
       disputeId: this.ctx.id.toString(),
       closedOn: state.closedOn,
@@ -3334,18 +3335,18 @@ export class DisputeObject extends DurableObject<AppEnv> {
     await this.retentionSweep().catch(() => undefined);
     const apiAuditRoute = /^\/api\/disputes\/[^/]+\/api-audit$/.exec(new URL(request.url).pathname);
     if (apiAuditRoute !== null) {
-      const readAudit = (): TokenAuditEntry[] => {
-        const raw = this.ctx.storage.kv.get<string>(API_AUDIT_KEY);
+      const readAudit = async (): Promise<TokenAuditEntry[]> => {
+        const raw = await this.documentStore().auditLogText(API_AUDIT_KEY);
         return raw === undefined ? [] : (JSON.parse(raw) as TokenAuditEntry[]);
       };
-      if (request.method === "GET") return json({ entries: readAudit() });
+      if (request.method === "GET") return json({ entries: await readAudit() });
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
       const entry = (body.value as { entry?: TokenAuditEntry } | null)?.entry;
       if (entry === undefined || typeof entry.tokenId !== "string" || typeof entry.action !== "string") return json({ error: "a token audit entry is required" }, 400);
-      const entries = [...readAudit(), entry];
-      this.ctx.storage.kv.put(API_AUDIT_KEY, JSON.stringify(entries));
+      const entries = [...(await readAudit()), entry];
+      await this.documentStore().saveAuditLogText(API_AUDIT_KEY, JSON.stringify(entries));
       return json({ recorded: true, entries }, 201);
     }
     const payment = /^\/api\/disputes\/[^/]+\/payments\/(checkout|fake-confirm|webhook)$/.exec(new URL(request.url).pathname);
