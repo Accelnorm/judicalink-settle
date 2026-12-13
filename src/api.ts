@@ -584,6 +584,7 @@ export interface PaymentCheckout {
   readonly currency: string;
   readonly status: string;
   readonly redirectUrl: string;
+  readonly state?: Dispute;
 }
 
 const checkoutOf = (body: unknown): PaymentCheckout => {
@@ -608,6 +609,7 @@ const checkoutOf = (body: unknown): PaymentCheckout => {
     currency: payment.currency,
     status: payment.status,
     redirectUrl: payment.redirectUrl,
+    state: isRecord(body) && body.state !== undefined ? stateOf(body) : undefined,
   };
 };
 

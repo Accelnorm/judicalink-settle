@@ -1090,6 +1090,14 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       const checkout = await startPaymentCheckout(id);
+      if (checkout.amountCents <= 0) {
+        if (checkout.state !== undefined) setDispute(checkout.state);
+        setPaymentCheckout(undefined);
+        setPaymentMessage(
+          "Your share is $0 under the clause allocation, so no checkout was started and nothing was charged; the $0 share is recorded as settled. No AI run starts on this dispute until a positive amount has actually been paid by a party whose share is positive.",
+        );
+        return;
+      }
       setPaymentCheckout(checkout);
       setPaymentMessage(
         `Checkout started for your share: $${checkout.amountCents / 100} (${checkout.currency}). Confirm the test payment at the local fake checkout to record it; no real charge is made anywhere.`,

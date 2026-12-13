@@ -91,6 +91,7 @@ describe("serving the respondent", () => {
       rulesVersion: 3,
       servedDay: 5,
       respondentShare: 500,
+      clauseSettings: "Mode B, cost penalty on, fee allocation 0% claimant / 100% respondent, model Gemini",
       servedAtMs: Date.parse("2026-12-11T00:00:00.000Z"),
     });
     expect(entry.joinDeadlineDay).toBe(5 + JOIN_DAYS);
@@ -101,6 +102,7 @@ describe("serving the respondent", () => {
     expect(entry.body).toContain("/api/rules");
     expect(entry.body).toContain(NOTICE_TEXT);
     expect(entry.body).toContain("Pay your allocated share of the fixed fee, $500, then join");
+    expect(entry.body).toContain("clause settings declared at filing are: Mode B, cost penalty on, fee allocation 0% claimant / 100% respondent, model Gemini");
     expect(entry.body).toContain("no email was sent anywhere");
     expect(entry.deliveryEvidence).toContain(entry.id);
     expect(entry.deliveryEvidence).toContain("2026-12-11T00:00:00.000Z");

@@ -239,16 +239,27 @@ pure def alwaysNoClauseMeansDefaults(d: Dispute): bool =
 ### No AI run starts on an unpaid real dispute
 
 The claimant's share must be paid, and the respondent's too unless the
-dispute went ahead without them. A quoted fee (over $5M) is set by the
-operator before anyone pays. Paying arrives by the person's own web
+dispute went ahead without them. Paid means a positive amount actually
+paid: a party whose allocated share is $0 (a 0% allocation, or a percentage
+that rounds to $0 of a small fee) recording that $0 share is not a payment,
+so at least one party must have paid a positive amount before any run —
+where the claimant's share is $0 and the respondent is absent and has paid
+nothing, nobody has paid and no run starts. A quoted fee (over $5M) is set
+by the operator before anyone pays. Paying arrives by the person's own web
 session, never by an API token.
 
 ```quint
 pure def canSetQuote(d: Dispute, by: Actor, fee: int): bool =
   by == Operator and d.fee == QUOTED and fee > 0 and d.paid.size() == 0 and (d.phase == Filed or d.phase == Invited)
 pure def setQuote(d: Dispute, by: Actor, fee: int): Dispute = { ...d, fee: fee }
+pure def shareOf(d: Dispute, party: Actor): int =
+  if (party == Claimant) claimantShare(d.fee, d.terms.claimantPercent)
+  else respondentShare(d.fee, d.terms.claimantPercent)
+pure def paidPositive(d: Dispute, party: Actor): bool =
+  isParty(party) and d.paid.contains(party) and shareOf(d, party) > 0
 pure def feesPaid(d: Dispute): bool =
   d.paid.contains(Claimant) and (d.paid.contains(Respondent) or d.respondentAbsent)
+    and (paidPositive(d, Claimant) or paidPositive(d, Respondent))
 pure def canPay(d: Dispute, by: Actor, channel: Channel): bool =
   channel == PersonSession and isParty(by) and not(d.demo) and d.fee != QUOTED and not(d.paid.contains(by)) and (d.phase == Filed or d.phase == Served)
 pure def pay(d: Dispute, by: Actor, channel: Channel): Dispute = { ...d, paid: d.paid.union(Set(by)), log: d.log.append(PaidEntry({ party: by })) }
@@ -322,12 +333,16 @@ pure def sometimesJoined(d: Dispute): bool = d.joined
 Only after the joining deadline has passed. A dispute by invitation has
 no clause, so this path never applies to it. The guard itself checks the
 record: the proof-of-service entry for this dispute's service is in the
-audit log, not merely that the phase says Served.
+audit log, not merely that the phase says Served. Going ahead also needs
+a positive amount actually paid by someone: where the claimant's share
+is $0 and the respondent has paid nothing positive, going ahead would
+leave a dispute nobody paid for, so it is refused and the dispute stays
+Served, with the respondent's ordinary joining path still open.
 
 ```quint
 pure def canGoAheadWithout(d: Dispute, by: Actor): bool =
   by == Platform and d.phase == Served and d.underClause and not(d.joined) and d.joinBy >= 0 and d.today > d.joinBy
-    and d.paid.contains(Claimant)
+    and d.paid.contains(Claimant) and (paidPositive(d, Claimant) or paidPositive(d, Respondent))
     and d.log.includes(ServiceProofEntry({ day: d.joinBy - JOIN_DAYS, method: d.serviceMethod, recipient: d.serviceRecipient, servedAtMs: d.serviceServedAtMs, evidence: d.serviceEvidence }))
 pure def goAheadWithout(d: Dispute, by: Actor): Dispute =
   { ...d, phase: Open, respondentAbsent: true, log: d.log.append(WentAheadWithoutRespondent) }

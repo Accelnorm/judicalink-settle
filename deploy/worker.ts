@@ -164,14 +164,14 @@ import {
   type TokenAuditEntry,
 } from "../src/partyapi.ts";
 import { partyApiOpenApi } from "../src/openapi.ts";
-import { PLATFORM_RULES_VERSIONS, rulesTextHash } from "../src/clauseContent.ts";
+import { PLATFORM_RULES_VERSIONS, rulesTextHash, rulesTextToServe } from "../src/clauseContent.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
 import { EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
-import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
+import { FakePaymentProvider, PAYMENT_CURRENCY, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { LocalFakeCompanyRegistry, type CompanyCheckResult } from "../src/verification.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
 import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
@@ -484,10 +484,10 @@ export class RegistryObject extends DurableObject {
     return seeded;
   }
 
-  private async rulesText(version: number): Promise<string | undefined> {
+  private async rulesText(version: number, textHash: number): Promise<string | undefined> {
     const stored = await this.store().get(`${RULEBOOK_TEXT_PREFIX}${version}`);
-    if (stored !== undefined) return stored;
-    return PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
+    const bundled = PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
+    return rulesTextToServe(stored, bundled, textHash);
   }
 
   private async rulesAnswer(versionParam: string | null): Promise<Response> {
@@ -496,12 +496,12 @@ export class RegistryObject extends DurableObject {
       const version = Number(versionParam);
       const known = rules.versions.find((item) => item.number === version);
       if (!Number.isSafeInteger(version) || known === undefined) return json({ error: "no such Platform Rules version" }, 404);
-      const text = await this.rulesText(version);
+      const text = await this.rulesText(version, known.textHash);
       return json({ version, textHash: known.textHash, ...(text === undefined ? {} : { text }) });
     }
     const versions = [];
     for (const item of rules.versions) {
-      const text = await this.rulesText(item.number);
+      const text = await this.rulesText(item.number, item.textHash);
       versions.push({ number: item.number, textHash: item.textHash, ...(text === undefined ? {} : { text }) });
     }
     return json({ version: inForce(rules), versions });
@@ -1838,6 +1838,20 @@ export class DisputeObject extends DurableObject<AppEnv> {
         return json({ error: `you can only pay your own share as the ${senderParty.toLowerCase()} of this dispute; nothing was charged` }, 403);
       }
       const state = await this.stateNow();
+      if (state.fee !== QUOTED && shareFor(state, senderParty) === 0 && canPay(state, senderParty, "PersonSession")) {
+        const applied = await this.applyPayEvent(senderParty);
+        if (!applied.ok) {
+          return json(
+            { accepted: false, error: "Your share of the fee is $0 under the clause allocation, so there is no payment to take, and recording the $0 share was refused. Nothing was charged.", state: this.partyStateView(applied.state) },
+            409,
+          );
+        }
+        return json({
+          accepted: true,
+          payment: { intentId: "zero-share", disputeId, party: senderParty, amountCents: 0, currency: PAYMENT_CURRENCY, status: "succeeded", redirectUrl: "" },
+          state: this.partyStateView(applied.state),
+        });
+      }
       const verdict = await createCheckoutFor(store, disputeId, state, senderParty);
       if (!verdict.ok) return json({ accepted: false, error: verdict.message, state: this.partyStateView(state) }, verdict.status);
       return json({ accepted: true, payment: verdict.checkout, state: this.partyStateView(state) });
@@ -4662,6 +4676,7 @@ export default {
         rulesVersion: preState.rulesVersion,
         servedDay: preState.today,
         respondentShare: preState.fee === QUOTED ? undefined : shareFor(preState, "Respondent"),
+        clauseSettings: `${preState.terms.mode === "ModeD" ? "Mode D" : "Mode B"}, ${preState.terms.costPenalty ? "cost penalty on" : "no cost penalty"}, fee allocation ${preState.terms.claimantPercent}% claimant / ${100 - preState.terms.claimantPercent}% respondent, model ${preState.terms.model.tag === "Pick" ? preState.terms.model.provider : "the default model (none named)"}, human review ${preState.terms.review === "ReviewAlways" ? "always required" : preState.terms.review === "ReviewOff" ? "off under the clause" : "as the Platform Rules require"}`,
         servedAtMs: Date.now(),
       });
       await registryRecordNotice(env, entry);
@@ -4728,7 +4743,7 @@ export default {
       } else {
         event = { type: "goAheadWithout" };
         refused =
-          "the rules do not allow going ahead without the respondent now: the joining deadline must have passed on proof of service under a clause, with the claimant's share paid. Nothing was recorded.";
+          "the rules do not allow going ahead without the respondent now: the joining deadline must have passed on proof of service under a clause, with the claimant's share paid and a positive amount actually paid by a party. Nothing was recorded.";
       }
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/events`, {

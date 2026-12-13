@@ -9,7 +9,7 @@ import { expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
 import Stack from "../alchemy.run.ts";
-import type { Dispute } from "../gen/dispute.ts";
+import { canStartRun, feesPaid, type Dispute } from "../gen/dispute.ts";
 import { CITATION_ERIE, CITATION_HOWEY, CITATION_MADE_UP } from "../src/citations.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
 
@@ -546,6 +546,21 @@ test("published Platform Rules versions stay readable and unchanged after a late
   const v2 = yield* callRules(`${base}/api/rules?version=2`);
   expect(v2.body.text).toContain("version 2");
   expect(v2.body.textHash).not.toBe(v1Before.body.textHash);
+
+  const hashOnly = yield* callRules(`${base}/api/rules/publish`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ textHash: 424242 }),
+  });
+  expect(hashOnly.status).toBe(200);
+  const hashOnlyVersion = hashOnly.body.version ?? 0;
+  expect(hashOnlyVersion).toBeGreaterThan(2);
+  expect(hashOnly.body.versions?.find((item) => item.number === hashOnlyVersion)).toEqual({ number: hashOnlyVersion, textHash: 424242 });
+  const hashOnlyServed = yield* callRules(`${base}/api/rules?version=${hashOnlyVersion}`);
+  expect(hashOnlyServed.status).toBe(200);
+  expect(hashOnlyServed.body.version).toBe(hashOnlyVersion);
+  expect(hashOnlyServed.body.textHash).toBe(424242);
+  expect(hashOnlyServed.body.text).toBeUndefined();
   expect((yield* callRules(`${base}/api/rules?version=99`)).status).toBe(404);
 }));
 
@@ -673,6 +688,116 @@ test("the signed-in claimant pays their fixed share through the local fake check
   expect(quotedPaid.status).toBe(200);
   expect(quotedPaid.body.state?.paid).toEqual(["Claimant"]);
   expect(quotedPaid.body.state?.fee).toBe(7500);
+}));
+
+// spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"
+test("a $0 claimant share takes no checkout and no run starts without a positive payment, until the respondent pays positive and joins", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type ZeroBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    duplicate?: boolean;
+    state?: Dispute;
+    notice?: { body?: string; joinDeadlineDay?: number };
+    run?: { stage?: string } | null;
+    payment?: { intentId?: string; amountCents?: number; currency?: string; party?: string };
+    user?: { email?: string; emailVerified?: boolean };
+    inbox?: { email?: string; token?: string }[];
+  };
+  const callZ = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as ZeroBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callZ(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callZ(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+
+  const claimantCookie = yield* signInVerified("zero-claimant@example.test");
+  const filed = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "zero-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 60000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+      noticeAcknowledged: true,
+      claimantPercent: 0,
+      costPenalty: true,
+    },
+    claimantCookie,
+  );
+  expect(filed.status).toBe(201);
+  expect(filed.body.state?.terms.claimantPercent).toBe(0);
+  expect(filed.body.state?.fee).toBe(500);
+  const id = filed.body.id ?? "";
+
+  const zeroCheckout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, claimantCookie);
+  expect(zeroCheckout.status).toBe(200);
+  expect(zeroCheckout.body.payment).toMatchObject({ amountCents: 0, currency: "usd", party: "Claimant" });
+  expect(zeroCheckout.body.state?.paid).toEqual(["Claimant"]);
+  expect(zeroCheckout.body.state?.log.filter((entry) => entry.tag === "PaidEntry")).toEqual([{ tag: "PaidEntry", party: "Claimant" }]);
+  expect((yield* post(`/api/disputes/${id}/payments/checkout`, {}, claimantCookie)).status).toBe(409);
+
+  const served = yield* post(`/api/disputes/${id}/respondent-notice/serve`, {});
+  expect(served.status).toBe(200);
+  expect(served.body.state?.phase).toBe("Served");
+  expect(served.body.notice?.body).toContain("clause settings declared at filing");
+  expect(served.body.notice?.body).toContain("cost penalty on");
+  expect(served.body.notice?.body).toContain("fee allocation 0% claimant / 100% respondent");
+
+  const clocked = yield* post(`/api/disputes/${id}/clock`, { today: 15 }, undefined, { "x-acting-as": "Platform" });
+  expect(clocked.status).toBe(200);
+  expect(clocked.body.state?.today).toBe(15);
+  const ahead = yield* post(`/api/disputes/${id}/go-ahead-without`, {}, undefined, { "x-acting-as": "Platform" });
+  expect(ahead.status).toBe(409);
+  expect(ahead.body.state?.phase).toBe("Served");
+  expect(ahead.body.state?.respondentAbsent).toBe(false);
+  expect((yield* send(base, id, "Platform", { type: "startRun" })).status).toBe(409);
+
+  const respondentCookie = yield* signInVerified("zero-respondent@example.test");
+  const acknowledged = yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie);
+  expect(acknowledged.status).toBe(200);
+  const respondentCheckout = yield* post(`/api/disputes/${id}/payments/checkout`, { party: "Respondent" }, respondentCookie);
+  expect(respondentCheckout.status).toBe(200);
+  expect(respondentCheckout.body.payment).toMatchObject({ amountCents: 100000, currency: "usd", party: "Respondent" });
+  const respondentPaid = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: respondentCheckout.body.payment?.intentId }, respondentCookie);
+  expect(respondentPaid.status).toBe(200);
+  expect(respondentPaid.body.state?.paid).toEqual(["Claimant", "Respondent"]);
+  const joined = yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie);
+  expect(joined.status).toBe(200);
+  expect(joined.body.state?.phase).toBe("Open");
+  expect(joined.body.state?.joined).toBe(true);
+  const joinedState = joined.body.state;
+  expect(joinedState !== undefined && feesPaid(joinedState)).toBe(true);
+  expect(joinedState !== undefined && canStartRun(joinedState, "Platform")).toBe(true);
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Delivery note", text: "Shared delivery note zero: the work was delivered late.", privilegeWarningSeen: true }, claimantCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "argument", text: "Shared respondent argument zero: payment was due on delivery.", privilegeWarningSeen: true }, respondentCookie)).status).toBe(201);
+  const started = yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie);
+  expect(started.status).toBe(200);
+  expect(started.body.run?.stage).toBe("claimant-merits");
 }));
 
 // spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Pay the fee up front"
