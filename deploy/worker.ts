@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -48,6 +48,11 @@
 //   POST /api/disputes/:id/sign             a party signs the delivered version, stating their authority, session-gated;
 //                                           the local fake e-signature provider (src/signatures.ts) completes an envelope
 //                                           for the exact delivered bytes before the machine's sign event is applied
+//   POST /api/disputes/:id/company-verification  the platform's company check (src/verification.ts, local fake
+//                                          registry): a party runs it on their own company before signing above the
+//                                          threshold, and the assigned Mode D arbitrator runs it on either company
+//                                          (a respondent who took no part included); the result is recorded in the
+//                                          audit log through the machine's verifyCompany event, sender Platform
 //   GET  /api/disputes/:id/settlement-agreement  the signed settlement agreement either party can download, once settled
 //   GET  /api/roster                        the dev roster's public profiles (licence and jurisdiction, no affiliations)
 //   GET|POST /api/disputes/:id/roster[...]  roster selection (src/roster.ts): operator profile checks and platform
@@ -71,8 +76,10 @@ import {
   canSendBack,
   canSetQuote,
   canSign,
+  canVerifyCompany,
   disclosuresSufficient,
   isClosed,
+  signerVerified,
   type Dispute,
 } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
@@ -103,6 +110,7 @@ import { inForce, initial as rulebookInitial, step as rulebookStep, type Ruleboo
 import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
 import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
+import { LocalFakeCompanyRegistry, type CompanyCheckResult } from "../src/verification.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
 import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
 import {
@@ -1464,7 +1472,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     if (!canSign(before, party, true)) {
       return json(
-        { accepted: false, error: "The rules do not allow you to sign this version now: the proposal must be delivered, you must not have signed it already, and any company verification for this amount must have passed. Nothing was signed.", state: this.partyStateView(before) },
+        {
+          accepted: false,
+          error: !signerVerified(before, party)
+            ? "You cannot sign yet: for an amount this large, your company's verification must pass before your signature counts. Run the company check (POST company-verification) before signing; if it fails, it tells you how to fix it — correct your company's exact legal name as registered and run the check again. Nothing was signed."
+            : "The rules do not allow you to sign this version now: the proposal must be delivered and you must not have signed it already. Nothing was signed.",
+          state: this.partyStateView(before),
+        },
         409,
       );
     }
@@ -1496,6 +1510,59 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     const agreement = applied.state.phase === "Settled" ? await this.agreementFor(applied.state) : undefined;
     return json({ accepted: true, state: this.partyStateView(applied.state), signature, ...(agreement === undefined ? {} : { agreement }) });
+  }
+
+  /** The platform's company check for one party (spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"): a party runs it on their own company, the assigned Mode D arbitrator on either company, a respondent who took no part included. The company name arrives from the outer worker, read from the filing beside the dispute, never from the caller; the lookup runs at the registry boundary (src/verification.ts) and the result is recorded through the machine's verifyCompany event, sender Platform, pass or fail. */
+  private async companyVerification(request: Request): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    const caller = actingAs(request.headers.get(ACTING_AS));
+    if (caller === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+    let body: { party?: unknown; companyName?: unknown };
+    try {
+      body = JSON.parse(raw) as { party?: unknown; companyName?: unknown };
+    } catch {
+      return json({ error: "not JSON" }, 400);
+    }
+    const party = body.party === "Claimant" || body.party === "Respondent" ? body.party : undefined;
+    if (party === undefined) return json({ error: "name the party whose company is being checked" }, 400);
+    const companyName = typeof body.companyName === "string" && body.companyName.trim() !== "" ? body.companyName : undefined;
+    const state = await this.stateNow();
+    const run = this.readLiveRun();
+    const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
+    const neutral = (caller as string) === "Neutral";
+    if (neutral) {
+      if (state.terms.mode !== "ModeD" || state.neutral < 0) {
+        return this.reviewAnswer(state, run, 403, {
+          error: "Only the assigned arbitrator of a Mode D dispute runs a company check on either party; nothing was checked.",
+        });
+      }
+      const readRefusal = this.reviewReadRefusal(state, reviewerEmail);
+      if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
+    } else if ((caller as string) === "Claimant" || (caller as string) === "Respondent") {
+      if ((caller as string) !== party) {
+        return json({ accepted: false, error: "A party runs the company check only on their own company; nothing was checked.", state: this.partyStateView(state) }, 403);
+      }
+    } else {
+      return json({ error: "only a party of this dispute, or its assigned Mode D arbitrator, runs a company check" }, 403);
+    }
+    if (!canVerifyCompany(state, "Platform", party, true)) {
+      const message = "The company check cannot run now: the dispute is a demo, not yet filed, or already closed. Nothing was checked.";
+      return neutral ? this.reviewAnswer(state, run, 409, { error: message }) : json({ accepted: false, error: message, state: this.partyStateView(state) }, 409);
+    }
+    const result: CompanyCheckResult = await new LocalFakeCompanyRegistry().checkCompany({ party, companyName });
+    const platform = actingAs("Platform");
+    if (platform === undefined) return json({ error: "no platform sender" }, 500);
+    const applied = await this.apply({ type: "verifyCompany", party, passed: result.passed }, platform);
+    if ("error" in applied) {
+      return neutral
+        ? this.reviewAnswer(applied.state, run, applied.status, { error: "The check ran, but the dispute rules refused to record it; nothing was verified." })
+        : json({ accepted: false, error: "The check ran, but the dispute rules refused to record it; nothing was verified.", state: this.partyStateView(applied.state) }, applied.status);
+    }
+    return neutral
+      ? this.reviewAnswer(applied.state, run, 200, { verification: result })
+      : json({ accepted: true, state: this.partyStateView(applied.state), verification: result });
   }
 
   private async settlementAgreement(request: Request): Promise<Response> {
@@ -2484,6 +2551,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (liveProposal !== null) return request.method === "GET" ? this.proposalView(request) : json({ error: "method not allowed" }, 405);
     const signingRoute = /^\/api\/disputes\/[^/]+\/sign$/.exec(new URL(request.url).pathname);
     if (signingRoute !== null) return this.signing(request);
+    const companyVerificationRoute = /^\/api\/disputes\/[^/]+\/company-verification$/.exec(new URL(request.url).pathname);
+    if (companyVerificationRoute !== null) return this.companyVerification(request);
     const agreementRoute = /^\/api\/disputes\/[^/]+\/settlement-agreement$/.exec(new URL(request.url).pathname);
     if (agreementRoute !== null) return this.settlementAgreement(request);
     const awardDisclosureRoute = /^\/api\/disputes\/[^/]+\/award-disclosure$/.exec(new URL(request.url).pathname);
@@ -3417,6 +3486,54 @@ export default {
         }),
       );
     }
+    const companyVerificationMatch = /^\/api\/disputes\/([^/]+)\/company-verification$/.exec(url.pathname);
+    if (companyVerificationMatch) {
+      const id = companyVerificationMatch[1] ?? "";
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; a company check is for a filed dispute's parties and its arbitrator" }, 404);
+      const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!parsed.ok) return parsed.response;
+      const requested = (parsed.value as { party?: unknown } | null)?.party;
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const forward = async (headers: Record<string, string>, party: string): Promise<Response> => {
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/company-verification`, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...headers },
+            body: JSON.stringify({ party, companyName: party === "Claimant" ? record.claimantCompany : record.respondentCompany }),
+          }),
+        );
+        if (answer.ok) {
+          try {
+            const state = ((await answer.clone().json()) as { state?: Dispute }).state;
+            if (state !== undefined) await syncRegistryState(env, id, state);
+          } catch {
+            // The dashboard index sync is best-effort beside the dispute's own answer.
+          }
+        }
+        return answer;
+      };
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("party" in gate) {
+        if (requested !== undefined && requested !== gate.party) {
+          return json({ error: "A party runs the company check only on their own company; nothing was checked." }, 403);
+        }
+        return forward({ [ACTING_AS]: gate.party }, gate.party);
+      }
+      const reviewer = await reviewerGate(request, env);
+      if ("response" in reviewer) return reviewer.response;
+      if (requested !== "Claimant" && requested !== "Respondent") {
+        return json({ error: "Name the party whose company is being checked: Claimant or Respondent." }, 400);
+      }
+      return forward({ [ACTING_AS]: "Neutral", [REVIEWER_EMAIL_HEADER]: reviewer.user.email }, requested);
+    }
     const modelMatch = /^\/api\/disputes\/([^/]+)\/model$/.exec(url.pathname);
     if (modelMatch) {
       const id = modelMatch[1] ?? "";
@@ -3649,7 +3766,7 @@ export default {
           askExtension:
             "an extension of a filed dispute's deadline takes both parties through their verified sessions; a direct askExtension event records nothing and moves no deadline",
           verifyCompany:
-            "a party's company is verified for a filed dispute by the platform's own check, never by a caller-supplied header; a direct verifyCompany event records nothing and verifies nobody",
+            "a party's company is verified for a filed dispute only by the platform's own check through POST /api/disputes/:id/company-verification, never by a caller-supplied header or a direct event; a direct verifyCompany event records nothing and verifies nobody",
           sign:
             "a filed dispute's proposal is signed only by each party through their own verified session, stating their authority; a direct sign event records nothing and binds nobody",
           adopt:

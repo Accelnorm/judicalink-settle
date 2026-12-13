@@ -3348,3 +3348,177 @@ test("a Mode D clause dispute runs to a signed arbitrator's award, California is
   expect(absentProposal.body.proposalBytes).toContain('"respondentAbsent":true');
   expect(absentProposal.body.proposalBytes).toContain("Adopted as their own award by Mara Ellison");
 }));
+
+// spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"
+test("company verification: above the threshold a Mode B signature waits for that party's registry check (a failure is logged and tells the company how to fix it), and a Mode D award waits for both companies checked by the platform, an absent respondent included", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type CheckBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    verification?: { party?: string; status?: string; passed?: boolean; reason?: string; fixMessage?: string };
+    award?: { text?: string } | null;
+    run?: { stage?: string };
+    inbox?: { email?: string; token?: string }[];
+    payment?: { intentId?: string };
+    selection?: { disclosed?: number[] };
+  };
+  const callC = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as CheckBody, headers: response.headers };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, extra?: Record<string, string>) =>
+    callC(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...(extra ?? {}) },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callC(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const login = yield* post("/api/auth/login", { email, password });
+      return cookieOf(login.headers).split(";")[0] ?? "";
+    });
+  const payShare = (disputeId: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${disputeId}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      expect((yield* post(`/api/disputes/${disputeId}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie)).status).toBe(200);
+    });
+  const CONTRACT = { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." };
+  const submitShared = (disputeId: string, cookie: string, text: string) =>
+    post(`/api/disputes/${disputeId}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text, privilegeWarningSeen: true }, cookie);
+
+  // Mode B above the threshold: signing is refused until the signer's own company check passes; the check runs
+  // only on the caller's own company, its result is recorded in the audit log, and a failure tells how to fix it.
+  const claimant = yield* signInVerified("t18-claimant@example.test");
+  const respondent = yield* signInVerified("t18-respondent@example.test");
+  const stranger = yield* signInVerified("t18-stranger@example.test");
+  const filed = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t18-respondent@example.test",
+      claimantCompany: "Acme Claimant Inc",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 300000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: CONTRACT,
+      noticeAcknowledged: true,
+    },
+    claimant,
+  );
+  expect(filed.status).toBe(201);
+  const id = filed.body.id ?? "";
+  yield* payShare(id, claimant);
+  expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondent)).status).toBe(200);
+  yield* payShare(id, respondent);
+  expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondent)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/review/ask-off`, {}, claimant)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/review/ask-off`, {}, respondent)).status).toBe(200);
+  expect((yield* submitShared(id, claimant, "Shared t18 claimant note: the invoice was due.")).status).toBe(201);
+  expect((yield* submitShared(id, respondent, "Shared t18 respondent note: the work was delivered.")).status).toBe(201);
+  expect((yield* post(`/api/disputes/${id}/live-run/start`, {}, claimant)).status).toBe(200);
+  let delivered = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimant);
+  for (let step = 0; step < 4; step++) delivered = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimant);
+  expect(delivered.body.state?.phase).toBe("Delivered");
+
+  const blockedSign = yield* post(`/api/disputes/${id}/sign`, { authority: true }, claimant);
+  expect(blockedSign.status).toBe(409);
+  expect(blockedSign.body.error).toContain("exact legal name");
+  expect(blockedSign.body.state?.signatures).toEqual([]);
+  const directCheck = yield* send(base, id, "Platform", { type: "verifyCompany", party: "Claimant", passed: true });
+  expect(directCheck.status).toBe(409);
+  expect(directCheck.body.state?.verified).toEqual([]);
+  expect((yield* post(`/api/disputes/${id}/company-verification`, { party: "Claimant" }, stranger)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${id}/company-verification`, { party: "Claimant" }, respondent)).status).toBe(403);
+
+  const respondentCheck = yield* post(`/api/disputes/${id}/company-verification`, {}, respondent);
+  expect(respondentCheck.status).toBe(200);
+  expect(respondentCheck.body.verification).toMatchObject({ party: "Respondent", status: "failed", passed: false, reason: "no-company-on-file" });
+  expect(respondentCheck.body.verification?.fixMessage).toContain("exact legal name");
+  expect(respondentCheck.body.state?.log).toContainEqual({ tag: "CompanyVerifiedEntry", party: "Respondent", passed: false });
+  expect((yield* post(`/api/disputes/${id}/sign`, { authority: true }, respondent)).status).toBe(409);
+
+  const claimantCheck = yield* post(`/api/disputes/${id}/company-verification`, { party: "Claimant" }, claimant);
+  expect(claimantCheck.status).toBe(200);
+  expect(claimantCheck.body.verification).toMatchObject({ party: "Claimant", status: "passed", passed: true });
+  expect(claimantCheck.body.state?.log).toContainEqual({ tag: "CompanyVerifiedEntry", party: "Claimant", passed: true });
+  const claimantSigned = yield* post(`/api/disputes/${id}/sign`, { authority: true }, claimant);
+  expect(claimantSigned.status).toBe(200);
+  expect(claimantSigned.body.state?.signatures).toEqual(["Claimant"]);
+
+  // Mode D: the platform checks both companies, a respondent who took no part included; the assigned arbitrator
+  // runs the checks, and the award is issued on both passes with no verification decision recorded.
+  const reviewer = yield* signInVerified("mara.ellison@dev-neutral.local");
+  expect((yield* post("/api/dev-reviewer", { email: "mara.ellison@dev-neutral.local" })).status).toBe(200);
+  const dClaimant = yield* signInVerified("t18d-claimant@example.test");
+  const dRespondent = yield* signInVerified("t18d-respondent@example.test");
+  const dFiled = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t18d-respondent@example.test",
+      claimantCompany: "Acme Claimant Inc",
+      respondentCompany: "Example Respondent Ltd",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 60000,
+      underClause: true,
+      mode: "ModeD",
+      clauseReference: "Section 9",
+      contract: CONTRACT,
+      noticeAcknowledged: true,
+    },
+    dClaimant,
+  );
+  expect(dFiled.status).toBe(201);
+  const dId = dFiled.body.id ?? "";
+  yield* payShare(dId, dClaimant);
+  expect((yield* post(`/api/disputes/${dId}/respondent-notice/serve`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${dId}/clock`, { today: 15 })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${dId}/go-ahead-without`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${dId}/roster/check-profile`, { neutral: 1 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${dId}/roster/conflict-check`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${dId}/roster/disclose-view`, { neutral: 1 }, dClaimant)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${dId}/roster/disclose-view`, { neutral: 1 }, dRespondent)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${dId}/roster/assign-by-platform`, { neutral: 1 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* submitShared(dId, dClaimant, "Shared t18d claimant note: the invoice was due.")).status).toBe(201);
+  expect((yield* post(`/api/disputes/${dId}/live-run/start`, {}, dClaimant)).status).toBe(200);
+  let draftAnswer = yield* post(`/api/disputes/${dId}/live-run/step`, {}, dClaimant);
+  for (let step = 0; step < 4; step++) draftAnswer = yield* post(`/api/disputes/${dId}/live-run/step`, {}, dClaimant);
+  expect(draftAnswer.body.state?.phase).toBe("Proposed");
+  expect(draftAnswer.body.state?.respondentAbsent).toBe(true);
+  expect((yield* post(`/api/disputes/${dId}/award/disclose-outside-material`, {}, reviewer)).status).toBe(200);
+  const earlyAdopt = yield* post(`/api/disputes/${dId}/award/adopt`, {}, reviewer);
+  expect(earlyAdopt.status).toBe(409);
+  expect(earlyAdopt.body.error).toContain("verification");
+  expect((yield* post(`/api/disputes/${dId}/company-verification`, { party: "Respondent" }, dClaimant)).status).toBe(403);
+  const respondentCompany = yield* post(`/api/disputes/${dId}/company-verification`, { party: "Respondent" }, reviewer);
+  expect(respondentCompany.status).toBe(200);
+  expect(respondentCompany.body.verification).toMatchObject({ party: "Respondent", status: "passed", passed: true });
+  expect(respondentCompany.body.state?.log).toContainEqual({ tag: "CompanyVerifiedEntry", party: "Respondent", passed: true });
+  const claimantCompany = yield* post(`/api/disputes/${dId}/company-verification`, { party: "Claimant" }, reviewer);
+  expect(claimantCompany.status).toBe(200);
+  expect(claimantCompany.body.verification).toMatchObject({ party: "Claimant", status: "passed", passed: true });
+  const adopted = yield* post(`/api/disputes/${dId}/award/adopt`, {}, reviewer);
+  expect(adopted.status).toBe(200);
+  expect(adopted.body.state?.phase).toBe("Awarded");
+  expect(adopted.body.state?.verificationDecided).toBe(false);
+  expect(adopted.body.state?.verified).toEqual(expect.arrayContaining(["Claimant", "Respondent"]));
+  expect(adopted.body.award?.text).toContain("both parties' companies were verified");
+}));
