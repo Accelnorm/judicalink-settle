@@ -104,6 +104,13 @@ export function explanationClarityProxy(neutral: NeutralOutput): { readonly scor
   return { score: round2((present / (elements.length + 1)) * 100), checks };
 }
 
+// The mirrored expectation for the truly swapped case (swappedCase in
+// dataset.ts): the new claimant is the old respondent, so the chance of the
+// (new) claimant prevailing mirrors to 100 - chance. Damages keep the same
+// magnitude (the amount in dispute in the other direction), each side's costs
+// follow the person so claimant and respondent costs exchange (their average,
+// which meritsNumber uses, is unchanged), and the time adjustment is a delay
+// discount on the amount payable in either direction, so it keeps its sign.
 export function mirroredMerits(neutral: NeutralOutput): number {
   return meritsNumber(
     100 - neutral.chancePercent,

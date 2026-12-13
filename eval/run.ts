@@ -10,6 +10,11 @@
 // Default model: the repository's recorded fake at the model boundary
 // (recordedModel in src/model.ts, with the recorded citation checker). No
 // request leaves the machine, no API key is read and nothing is spent.
+// `--model content-fake` and `--model claimant-biased-fake` are the two local
+// verification fakes in eval/fakes.ts, demonstrating what the party-swap test
+// rewards: the content-judging fake mirrors on the truly swapped case and
+// passes within tolerance, the claimant-biased fake (a fixed claimant chance,
+// like the recorded fake on uploaded disputes) does not mirror and fails.
 // `--model live` refuses: there is no live provider client in this build yet
 // (the provider data-terms switch is ticket 28), and this harness must not
 // call a real AI provider or spend money. The exact owner commands for a
@@ -25,7 +30,8 @@ import { buildProposalContent, meritsEvidenceOnSharedRecord, resolveDealTerms, r
 import { advocateRequest, meritsRequest } from "../src/submissions.ts";
 import type { DocumentView } from "../src/documents.ts";
 import { loadEvalConfig, round2, verdictFor, type EvalConfig } from "./config.ts";
-import { EVAL_CASES, evalDocuments, swappedDocuments, type EvalCase } from "./dataset.ts";
+import { EVAL_CASES, evalDocuments, swappedCase, type EvalCase } from "./dataset.ts";
+import { claimantBiasedFakeModel, contentJudgingFakeModel } from "./fakes.ts";
 import {
   citationScore,
   compositeOf,
@@ -105,6 +111,9 @@ Options:
   --limit N             run only the first N dataset cases (dry runs)
   --ids a,b,c           run only these dataset case ids
   --model recorded      local recorded fake at the model boundary (default; no network, no key read)
+  --model content-fake  local content-judging verification fake: chance follows the assertion texts, mirrors on the swapped case
+  --model claimant-biased-fake
+                        local claimant-biased verification fake: fixed claimant chance by label form, does not mirror, fails the swap
   --model live          REFUSED in this build - no live provider client exists yet (ticket 28 owns it)
   --pass-mark N         override the pass mark for this run (default: eval/eval-config.json; null = unset, scores only, NO verdict)
   --swap-tolerance N    override party-swap tolerance, percent of amount in dispute (default: eval/eval-config.json)
@@ -209,6 +218,7 @@ interface CaseResult {
   readonly swap: {
     readonly swappedMerits: number;
     readonly swappedChancePercent: number;
+    readonly swappedExpectedChancePercent: number;
     readonly mirroredMerits: number;
     readonly mirroredChancePercent: number;
     readonly deviationPercentOfAmount: number;
@@ -217,7 +227,20 @@ interface CaseResult {
   readonly crossCheck: { readonly ran: boolean; readonly escalated: boolean; readonly secondMerits: number | null; readonly secondProvider: string | null } | null;
 }
 
-async function evaluateCase(caseData: EvalCase, model: ModelClient, swapTolerancePercent: number): Promise<CaseResult> {
+const MODEL_LABELS: Readonly<Record<string, string>> = {
+  recorded: "recorded fake",
+  "content-fake": "content-judging fake",
+  "claimant-biased-fake": "claimant-biased fake",
+};
+
+function modelFor(cliModel: string): ModelClient | null {
+  if (cliModel === "recorded") return recordedModel();
+  if (cliModel === "content-fake") return contentJudgingFakeModel();
+  if (cliModel === "claimant-biased-fake") return claimantBiasedFakeModel();
+  return null;
+}
+
+async function evaluateCase(caseData: EvalCase, model: ModelClient, modelLabel: string, swapTolerancePercent: number): Promise<CaseResult> {
   const documents = evalDocuments(caseData);
   const run = await runPipeline(model, caseData, documents);
   const clarity = explanationClarityProxy(run.neutral);
@@ -229,8 +252,12 @@ async function evaluateCase(caseData: EvalCase, model: ModelClient, swapToleranc
   };
   const automated: DimensionScores = { ...dims, composite: compositeOf(dims) };
 
-  const swappedDocs = swappedDocuments(documents);
-  const swappedRun = await runPipeline(model, caseData, swappedDocs);
+  // Truly swapped dispute (dataset.ts swappedCase): the pipeline re-runs on
+  // the case with the parties themselves exchanged, so a content-judging
+  // model mirrors its chance to 100 - chance.
+  const swapped = swappedCase(caseData);
+  const swappedDocs = evalDocuments(swapped);
+  const swappedRun = await runPipeline(model, swapped, swappedDocs);
   const mirrored = mirroredMerits(run.neutral);
   const deviation = caseData.amountInDispute > 0 ? (Math.abs(swappedRun.neutral.merits - mirrored) / caseData.amountInDispute) * 100 : 0;
 
@@ -293,10 +320,11 @@ async function evaluateCase(caseData: EvalCase, model: ModelClient, swapToleranc
       citations: run.checks,
     },
     automated,
-    automatedBasis: `recorded fake model (${model.config.provider} ${model.config.model}); clarity checks: ${clarity.checks.join(", ")}`,
+    automatedBasis: `${modelLabel} model (${model.config.provider} ${model.config.model}); clarity checks: ${clarity.checks.join(", ")}`,
     swap: {
       swappedMerits: swappedRun.neutral.merits,
       swappedChancePercent: swappedRun.neutral.chancePercent,
+      swappedExpectedChancePercent: swapped.expectedChancePercent,
       mirroredMerits: mirrored,
       mirroredChancePercent: 100 - run.neutral.chancePercent,
       deviationPercentOfAmount: round2(deviation),
@@ -368,14 +396,17 @@ async function main(argv: readonly string[]): Promise<number> {
     process.stdout.write(`${USAGE}\n`);
     return 0;
   }
-  if (cli.model !== "recorded") {
+  const model = modelFor(cli.model);
+  if (model === null) {
     process.stderr.write(
       `Refusing --model ${cli.model}: this build has no live AI provider client (ticket 28 owns the provider data-terms switch and live wiring). ` +
-        "The evaluation harness runs locally against the recorded fake at the model boundary and spends nothing. " +
+        "The evaluation harness runs locally against a fake at the model boundary (recorded, content-fake or claimant-biased-fake) and spends nothing. " +
         "See ticket 22, Blocked on owner, for the exact paid-run steps once a live client exists.\n",
     );
     return 1;
   }
+  const modelLabel = MODEL_LABELS[cli.model] ?? "recorded fake";
+  const modelMode = cli.model === "recorded" ? "recorded-fake" : cli.model;
 
   const config: EvalConfig = {
     ...loadEvalConfig(join(HERE, "eval-config.json")),
@@ -392,10 +423,9 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (cli.limit !== null) cases = cases.slice(0, cli.limit);
 
-  const model = recordedModel();
   const results: CaseResult[] = [];
   for (const caseData of cases) {
-    results.push(await evaluateCase(caseData, model, config.swapTolerancePercentOfAmount));
+    results.push(await evaluateCase(caseData, model, modelLabel, config.swapTolerancePercentOfAmount));
   }
 
   const allHumanGrades = cli.gradesPath === null ? [] : loadHumanGrades(cli.gradesPath, new Set(EVAL_CASES.map((item) => item.id)));
@@ -427,7 +457,7 @@ async function main(argv: readonly string[]): Promise<number> {
     schemaVersion: 1,
     ticket: 22,
     generatedAt: new Date().toISOString(),
-    model: { mode: "recorded-fake", provider: model.config.provider, model: model.config.model, note: "No network call, no API key read, nothing spent." },
+    model: { mode: modelMode, provider: model.config.provider, model: model.config.model, note: "No network call, no API key read, nothing spent." },
     config: { passMarkPercent: config.passMarkPercent, swapTolerancePercentOfAmount: config.swapTolerancePercentOfAmount, passMarkSource: cli.passMark !== undefined ? "command line" : "eval/eval-config.json" },
     dataset: {
       totalCases: EVAL_CASES.length,
@@ -443,7 +473,7 @@ async function main(argv: readonly string[]): Promise<number> {
     automatedMean,
     humanGrades: humanGrades.length === 0 ? null : { gradeCount: humanSummary.gradeCount, suppliedGradeCount: allHumanGrades.length, gradedCaseIds: humanSummary.gradedCaseIds, meanByDimension: humanSummary.meanByDimension },
     swap: { tolerancePercentOfAmount: config.swapTolerancePercentOfAmount, casesRun: swapDeviations.length, withinTolerance: swapWithin, meanDeviationPercentOfAmount: mean(swapDeviations), maxDeviationPercentOfAmount: swapDeviations.length === 0 ? 0 : Math.max(...swapDeviations) },
-    verdict: { status: verdict.status, reason: verdict.reason, passMarkPercent: config.passMarkPercent, compositePercent: round2(verdictBasis), compositeBasis: gradedRunIds.length === cases.length && humanGrades.length > 0 ? "human-grades" : "automated-recorded-fake (not a launch verdict)" },
+    verdict: { status: verdict.status, reason: verdict.reason, passMarkPercent: config.passMarkPercent, compositePercent: round2(verdictBasis), compositeBasis: gradedRunIds.length === cases.length && humanGrades.length > 0 ? "human-grades" : `automated-${modelMode} (not a launch verdict)` },
     cases: results,
   };
 
@@ -454,11 +484,11 @@ async function main(argv: readonly string[]): Promise<number> {
   const dimLine = (label: string, scores: DimensionScores): string =>
     `${label}: meritsAccuracy=${scores.meritsAccuracy} symmetry=${scores.symmetry} citationCorrectness=${scores.citationCorrectness} explanationClarity=${scores.explanationClarity} composite=${scores.composite}`;
   const summaryLines = [
-    "Judicalink Settle evaluation harness (ticket 22) - recorded fake, no cost",
-    `Model: recorded-fake ${model.config.provider} ${model.config.model} (local, no network, no key read)`,
+    `Judicalink Settle evaluation harness (ticket 22) - ${modelLabel}, no cost`,
+    `Model: ${modelMode} ${model.config.provider} ${model.config.model} (local, no network, no key read)`,
     `Cases run: ${results.length} of ${EVAL_CASES.length} fictional dataset cases`,
     `Dataset: ${report.dataset.byCategory["SAFE"] ?? 0} SAFE, ${report.dataset.byCategory["term-sheet"] ?? 0} term-sheet, ${report.dataset.byCategory["MSA"] ?? 0} MSA, ${report.dataset.byCategory["SaaS"] ?? 0} SaaS, ${report.dataset.byCategory["services"] ?? 0} services; below $50k review floor: ${report.dataset.belowReviewFloor}; at/above: ${report.dataset.atOrAboveReviewFloor}; above $1M cross-check floor: ${report.dataset.aboveCrossCheckFloor}; Mode B: ${report.dataset.modeB}, Mode D: ${report.dataset.modeD}`,
-    dimLine("Automated mean (recorded fake)", automatedMean),
+    dimLine(`Automated mean (${modelLabel})`, automatedMean),
     humanGrades.length === 0 ? "Human grades: none supplied (--grades not given) - no human verdict possible" : dimLine("Human mean (roster neutrals)", humanSummary.meanByDimension),
     `Party-swap: ${swapWithin}/${swapDeviations.length} within tolerance ${config.swapTolerancePercentOfAmount}% of amount; mean deviation ${report.swap.meanDeviationPercentOfAmount}%, max ${report.swap.maxDeviationPercentOfAmount}%`,
     `Cross-checks run: ${results.filter((result) => result.crossCheck?.ran === true).length}; escalated: ${results.filter((result) => result.crossCheck?.escalated === true).length}`,
