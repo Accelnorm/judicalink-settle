@@ -22,7 +22,8 @@ import {
   startRun,
   type Dispute,
 } from "../gen/dispute.ts";
-import { EncryptedDocumentStore, memoryAdapter, type StorageAdapter } from "../src/documents.ts";
+import { EncryptedDocumentStore, kvAdapter, memoryAdapter, type StorageAdapter } from "../src/documents.ts";
+import { boundSigner, canBindAnchorSigner } from "../gen/records.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
 import {
   BrowserInjectedWallet,
@@ -95,6 +96,12 @@ const fakeAuthorities = (): readonly [LocalFakeTimestampAuthority, LocalFakeTime
 const newStore = (): { store: EncryptedDocumentStore; adapter: StorageAdapter } => {
   const adapter = memoryAdapter();
   return { store: new EncryptedDocumentStore(adapter), adapter };
+};
+
+const bindSigner = async (store: EncryptedDocumentStore, party: "Claimant" | "Respondent", chain: "Ethereum" | "Solana", signer: string): Promise<void> => {
+  const normalized = chain === "Ethereum" ? signer.toLowerCase() : signer;
+  const next = await store.applyRecordsEvent({ type: "bindAnchorSigner", party, chain, signer: normalized }, "Platform");
+  if (boundSigner(next, party, chain) !== normalized) throw new Error("test signer binding was refused");
 };
 
 describe("the sealed record of a rejected proposal", () => {
@@ -287,6 +294,8 @@ describe("the sealed record of a rejected proposal", () => {
     const ethTxId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
     const solFrom = base58Encode(new Uint8Array(32).fill(5));
     const solTxId = await new FakeSolanaWallet("wallet-standard", fakeReader, solFrom).send(solIx);
+    await bindSigner(store, "Claimant", "Ethereum", ETH_FROM);
+    await bindSigner(store, "Respondent", "Solana", solFrom);
     const ethRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, fakeReader);
     expect(ethRecorded.ok).toBe(true);
     const solRecorded = await recordAnchorVerified(store, { party: "Respondent", chain: "Solana", txId: solTxId, expectedSigner: solFrom }, fakeReader);
@@ -343,6 +352,8 @@ describe("the sealed record of a rejected proposal", () => {
     expect(wrongData.ok).toBe(false);
     if (!wrongData.ok) expect(wrongData.reason).toBe("data-mismatch");
 
+    await bindSigner(store, "Claimant", "Ethereum", ETH_FROM);
+    await bindSigner(store, "Respondent", "Solana", base58Encode(new Uint8Array(32).fill(3)));
     const goodEth = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, rpcFor(`0x${hashHex}`, "0x10", "0x12"));
     expect(goodEth.ok).toBe(true);
 
@@ -429,6 +440,7 @@ describe("the sealed record of a rejected proposal", () => {
     const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
     if (ethTx === undefined) throw new Error("anchor build failed");
     const fakeTxId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    await bindSigner(store, "Claimant", "Ethereum", ETH_FROM);
     expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: fakeTxId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
     await askToUnsealRecord(store, "Claimant");
     await askToUnsealRecord(store, "Respondent");
@@ -447,6 +459,7 @@ describe("the sealed record of a rejected proposal", () => {
     const ethTx = buildEthereumAnchorTransaction({ hashHex, fromAddress: ETH_FROM });
     if (ethTx === undefined) throw new Error("anchor build failed");
     const txId = await new FakeEthereumWallet("wallet-connect", fakeReader).send(ethTx);
+    await bindSigner(store, "Respondent", "Ethereum", ETH_FROM);
     expect((await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
     await askToUnsealRecord(store, "Claimant");
     await askToUnsealRecord(store, "Respondent");
@@ -483,6 +496,7 @@ describe("the sealed record of a rejected proposal", () => {
     expect(wrongClaim.ok).toBe(false);
     if (!wrongClaim.ok) expect(wrongClaim.reason).toBe("signer-mismatch");
     expect((await sealedRecordView(store)).anchors).toEqual([]);
+    await bindSigner(store, "Respondent", "Ethereum", ETH_FROM);
     const rightClaim = await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, reader);
     expect(rightClaim.ok).toBe(true);
     expect((await sealedRecordView(store)).anchors).toContainEqual({ chain: "Ethereum", party: "Respondent", tx: txId, hash: sealed.hashHex });
@@ -565,6 +579,7 @@ describe("the sealed record of a rejected proposal", () => {
     const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
     if (ethTx === undefined) throw new Error("anchor build failed");
     const txId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    await bindSigner(store, "Claimant", "Ethereum", ETH_FROM);
     expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
     await askToUnsealRecord(store, "Claimant");
     await askToUnsealRecord(store, "Respondent");
@@ -588,5 +603,196 @@ describe("the sealed record of a rejected proposal", () => {
     const verification = await verifySealForRelease(store, new RecordedChainAnchorReader({}));
     expect(verification.tokensVerified).toBe(true);
     expect((await sealedRecordView(store)).hashHex).toBe(first.hashHex);
+  });
+
+  // spec/records.md, "A sealed record exists only when the clause opted in and the proposal was not accepted"; spec/records.md, "Its hash is in the audit log"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+  it("seals exactly once through two separate store instances over one storage with slow authorities, and still releases", async () => {
+    const backing = new Map<string, string>();
+    const kv = {
+      get: (key: string) => backing.get(key),
+      put: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+      delete: (key: string) => {
+        backing.delete(key);
+      },
+      list: ({ prefix }: { prefix: string }) => [...backing.entries()].filter(([key]) => key.startsWith(prefix)) as Iterable<[string, string]>,
+    };
+    expect(kvAdapter(kv)).toBe(kvAdapter(kv));
+    const storeA = new EncryptedDocumentStore(kvAdapter(kv));
+    const storeB = new EncryptedDocumentStore(kvAdapter(kv));
+    expect(storeA.adapter).toBe(storeB.adapter);
+    const slowFake = (name: string) => {
+      const fake = new LocalFakeTimestampAuthority(name, () => GEN_TIME_MS);
+      return {
+        authority: name,
+        devFake: true,
+        requestTimestamp: async (hashHex: string) => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return fake.requestTimestamp(hashHex);
+        },
+        verify: (token: Parameters<typeof fake.verify>[0], hashHex: string) => fake.verify(token, hashHex),
+      };
+    };
+    const dispute = releasedByNotice(true);
+    const attempt = (store: EncryptedDocumentStore, saltHex: string) =>
+      sealRejectedProposal({ store, dispute, proposalBytes: PROPOSAL_BYTES, day: 31, authorities: [slowFake("LocalFakeTSA1"), slowFake("LocalFakeTSA2")], saltHex });
+    const [first, second] = await Promise.all([attempt(storeA, SALT), attempt(storeB, "ffeeddccbbaa99887766554433221100")]);
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect([first.already, second.already].filter(Boolean)).toHaveLength(1);
+    expect(first.hashHex).toBe(second.hashHex);
+    const view = await sealedRecordView(storeB);
+    expect(view.hashHex).toBe(first.hashHex);
+    expect(view.log.filter((entry) => entry.tag === "SealAnchored")).toHaveLength(1);
+    const payload = await storeB.sealedRecord<SealedRecordPayload>();
+    expect(payload?.hashHex).toBe(first.hashHex);
+    expect(await verifySealForRelease(storeA, new RecordedChainAnchorReader({}))).toMatchObject({ tokensVerified: true });
+    const [askA, askB] = await Promise.all([askToUnsealRecord(storeA, "Claimant"), askToUnsealRecord(storeB, "Respondent")]);
+    expect(askA.ok && askB.ok).toBe(true);
+    const released = await unsealJointly(storeB, new RecordedChainAnchorReader({}));
+    expect(released.ok).toBe(true);
+    if (released.ok) expect(released.proposalBytes).toBe(PROPOSAL_BYTES);
+  });
+
+  // spec/records.md, "The seal is timestamped by two independent authorities"
+  it("verifies recorded-format tokens in every RFC 5652/5754 signer shape the configured authorities use, through the real client", async () => {
+    const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    const hashBytes = Uint8Array.from(Buffer.from(hashHex, "hex"));
+    const recordedAuthority = async (
+      name: string,
+      keyPair: CryptoKeyPair,
+      shape: { readonly digestHash: "SHA-256" | "SHA-384" | "SHA-512"; readonly signatureAlgorithmOid: string },
+    ) => {
+      const spki = new Uint8Array(await crypto.subtle.exportKey("spki", keyPair.publicKey));
+      return new HttpTimestampAuthority(name, `https://tsa.example.test/${name}`, async (_url, init) => {
+        const nonceHex = timestampRequestNonceHex(init.body) ?? "";
+        const minted = await mintSignedTimestampToken({
+          hashBytes,
+          genTimeMs: GEN_TIME_MS,
+          authorityName: name,
+          privateKey: keyPair.privateKey,
+          publicSpki: spki,
+          nonceBytes: Uint8Array.from(Buffer.from(nonceHex, "hex")),
+          digestHash: shape.digestHash,
+          signatureAlgorithmOid: shape.signatureAlgorithmOid,
+        });
+        return { ok: true, status: 200, arrayBuffer: async () => minted.slice().buffer as ArrayBuffer };
+      });
+    };
+    const rsaPair = async (hash: "SHA-256" | "SHA-384" | "SHA-512") =>
+      (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash }, false, ["sign", "verify"])) as CryptoKeyPair;
+    const ecPair = async (namedCurve: "P-256" | "P-384" | "P-521") =>
+      (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve }, false, ["sign", "verify"])) as CryptoKeyPair;
+    const shapes: readonly { readonly label: string; readonly authority: HttpTimestampAuthority }[] = [
+      { label: "sha256WithRSAEncryption + SHA-256", authority: await recordedAuthority("Sectigo", await rsaPair("SHA-256"), { digestHash: "SHA-256", signatureAlgorithmOid: "1.2.840.113549.1.1.11" }) },
+      { label: "rsaEncryption + SHA-384 digest", authority: await recordedAuthority("Sectigo", await rsaPair("SHA-384"), { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.113549.1.1.1" }) },
+      { label: "sha384WithRSAEncryption + SHA-384", authority: await recordedAuthority("Sectigo", await rsaPair("SHA-384"), { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.113549.1.1.12" }) },
+      { label: "sha512WithRSAEncryption + SHA-512", authority: await recordedAuthority("Sectigo", await rsaPair("SHA-512"), { digestHash: "SHA-512", signatureAlgorithmOid: "1.2.840.113549.1.1.13" }) },
+      { label: "ECDSA P-256 ecdsa-with-SHA256", authority: await recordedAuthority("DigiCert", await ecPair("P-256"), { digestHash: "SHA-256", signatureAlgorithmOid: "1.2.840.10045.4.3.2" }) },
+      { label: "ECDSA P-384 ecdsa-with-SHA384", authority: await recordedAuthority("DigiCert", await ecPair("P-384"), { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.10045.4.3.3" }) },
+      { label: "ECDSA P-384 ecPublicKey + SHA-384", authority: await recordedAuthority("DigiCert", await ecPair("P-384"), { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.10045.2.1" }) },
+      { label: "ECDSA P-521 ecdsa-with-SHA512", authority: await recordedAuthority("DigiCert", await ecPair("P-521"), { digestHash: "SHA-512", signatureAlgorithmOid: "1.2.840.10045.4.3.4" }) },
+    ];
+    for (const { label, authority } of shapes) {
+      const token = await authority.requestTimestamp(hashHex);
+      expect(token, label).toBeDefined();
+      if (token === undefined) continue;
+      expect(await verifyTimestampToken(token, hashHex), label).toBe(true);
+      expect(await verifyTimestampToken(token, "0".repeat(64)), label).toBe(false);
+      const tampered = Buffer.from(token.tokenBase64, "base64");
+      tampered[tampered.length - 10] = (tampered[tampered.length - 10] ?? 0) ^ 0xff;
+      expect(await verifyTimestampToken({ ...token, tokenBase64: tampered.toString("base64") }, hashHex), label).toBe(false);
+    }
+  });
+
+  // spec/records.md, "The seal is timestamped by two independent authorities"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+  it("seals and releases through recorded-format DigiCert/Sectigo-shape authorities", async () => {
+    const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    const hashBytes = Uint8Array.from(Buffer.from(hashHex, "hex"));
+    const recorded = async (name: string, keyPair: CryptoKeyPair, shape: { readonly digestHash: "SHA-384"; readonly signatureAlgorithmOid: string }) => {
+      const spki = new Uint8Array(await crypto.subtle.exportKey("spki", keyPair.publicKey));
+      return new HttpTimestampAuthority(name, `https://tsa.example.test/${name}`, async (_url, init) => {
+        const nonceHex = timestampRequestNonceHex(init.body) ?? "";
+        const minted = await mintSignedTimestampToken({
+          hashBytes,
+          genTimeMs: GEN_TIME_MS,
+          authorityName: name,
+          privateKey: keyPair.privateKey,
+          publicSpki: spki,
+          nonceBytes: Uint8Array.from(Buffer.from(nonceHex, "hex")),
+          digestHash: shape.digestHash,
+          signatureAlgorithmOid: shape.signatureAlgorithmOid,
+        });
+        return { ok: true, status: 200, arrayBuffer: async () => minted.slice().buffer as ArrayBuffer };
+      });
+    };
+    const digicert = await recorded(
+      "DigiCert",
+      (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, false, ["sign", "verify"])) as CryptoKeyPair,
+      { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.10045.4.3.3" },
+    );
+    const sectigo = await recorded(
+      "Sectigo",
+      (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-384" }, false, ["sign", "verify"])) as CryptoKeyPair,
+      { digestHash: "SHA-384", signatureAlgorithmOid: "1.2.840.113549.1.1.12" },
+    );
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: [digicert, sectigo], saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    expect(sealed.hashHex).toBe(hashHex);
+    expect(sealed.state.tsaFirst).toBe("DigiCert");
+    expect(sealed.state.tsaSecond).toBe("Sectigo");
+    expect(await verifySealForRelease(store, new RecordedChainAnchorReader({}))).toMatchObject({ tokensVerified: true });
+    await askToUnsealRecord(store, "Claimant");
+    await askToUnsealRecord(store, "Respondent");
+    const released = await unsealJointly(store, new RecordedChainAnchorReader({}));
+    expect(released.ok).toBe(true);
+    if (released.ok) expect(released.proposalBytes).toBe(PROPOSAL_BYTES);
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("binds one wallet per party per chain: first binding, correction before the first anchor and same-address rebind allowed; other-party naming and different binding after the first anchor refused", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const otherEth = "0x2222222222222222222222222222222222222222";
+    let records = await store.recordsState();
+    expect(canBindAnchorSigner(records, "Platform", "Claimant", "Ethereum", ETH_FROM)).toBe(true);
+    await bindSigner(store, "Claimant", "Ethereum", ETH_FROM);
+    records = await store.recordsState();
+    expect(boundSigner(records, "Claimant", "Ethereum")).toBe(ETH_FROM);
+    expect(canBindAnchorSigner(records, "Platform", "Claimant", "Ethereum", ETH_FROM)).toBe(true);
+    await bindSigner(store, "Claimant", "Ethereum", otherEth);
+    records = await store.recordsState();
+    expect(boundSigner(records, "Claimant", "Ethereum")).toBe(otherEth);
+    await bindSigner(store, "Claimant", "Ethereum", ETH_FROM);
+    records = await store.recordsState();
+    expect(canBindAnchorSigner(records, "Platform", "Respondent", "Ethereum", ETH_FROM)).toBe(false);
+    const refusedOther = await store.applyRecordsEvent({ type: "bindAnchorSigner", party: "Respondent", chain: "Ethereum", signer: ETH_FROM }, "Platform");
+    expect(boundSigner(refusedOther, "Respondent", "Ethereum")).toBe("");
+    const solAddr = base58Encode(new Uint8Array(32).fill(5));
+    await bindSigner(store, "Claimant", "Solana", solAddr);
+    records = await store.recordsState();
+    expect(canBindAnchorSigner(records, "Platform", "Respondent", "Solana", solAddr)).toBe(false);
+    expect(canBindAnchorSigner(records, "Platform", "Respondent", "Ethereum", otherEth)).toBe(true);
+
+    const fakeReader = new LocalFakeChainAnchorReader();
+    const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const txId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
+    records = await store.recordsState();
+    expect(canBindAnchorSigner(records, "Platform", "Claimant", "Ethereum", otherEth)).toBe(false);
+    const refusedLate = await store.applyRecordsEvent({ type: "bindAnchorSigner", party: "Claimant", chain: "Ethereum", signer: otherEth }, "Platform");
+    expect(boundSigner(refusedLate, "Claimant", "Ethereum")).toBe(ETH_FROM);
+    expect(canBindAnchorSigner(records, "Platform", "Claimant", "Ethereum", ETH_FROM)).toBe(true);
+
+    const unboundClaim = await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader);
+    expect(unboundClaim.ok).toBe(false);
+    if (!unboundClaim.ok) expect(unboundClaim.reason).toBe("signer-not-bound");
+    expect((await sealedRecordView(store)).anchors.filter((anchor) => anchor.party === "Respondent")).toEqual([]);
   });
 });

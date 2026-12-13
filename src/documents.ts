@@ -236,9 +236,13 @@ interface SyncKv {
   list(options: { prefix: string }): Iterable<[string, string]>;
 }
 
-/** A durable object's synchronous key-value storage as the adapter above, so one dispute's encrypted documents live in its own object. */
+const kvAdapters = new WeakMap<SyncKv, StorageAdapter>();
+
+/** A durable object's synchronous key-value storage as the adapter above, so one dispute's encrypted documents live in its own object. One adapter stands for one underlying storage: every caller wrapping the same storage shares the same adapter object, whatever store instance it builds. */
 export function kvAdapter(kv: SyncKv): StorageAdapter {
-  return {
+  const cached = kvAdapters.get(kv);
+  if (cached !== undefined) return cached;
+  const adapter: StorageAdapter = {
     get: async (key) => kv.get(key),
     put: async (key, value) => {
       kv.put(key, value);
@@ -248,6 +252,26 @@ export function kvAdapter(kv: SyncKv): StorageAdapter {
     },
     keysWithPrefix: async (prefix) => [...kv.list({ prefix } as { prefix: string })].map(([key]) => key),
   };
+  kvAdapters.set(kv, adapter);
+  return adapter;
+}
+
+const recordsQueues = new WeakMap<object, Promise<void>>();
+
+/** Runs `task` behind every other queued records task for the same storage, so concurrent read-modify-writes of the records state cannot interleave: each task reads the state the previous one saved. Keyed on the storage adapter, so separate store instances over one storage still queue behind each other. */
+function queuedByAdapter<T>(adapter: object, task: () => Promise<T>): Promise<T> {
+  const prior = recordsQueues.get(adapter) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  recordsQueues.set(adapter, prior.then(() => current, () => current));
+  return prior
+    .catch(() => undefined)
+    .then(task)
+    .finally(() => {
+      release();
+    });
 }
 
 /** One document to store: its bytes and the text already extracted and translated for it at the boundary. */
@@ -306,7 +330,8 @@ const privateLimitKey = (owner: Actor) => `privateLimit:${owner}`;
  */
 export class EncryptedDocumentStore {
   private keyPromise: Promise<CryptoKey | undefined> | undefined;
-  private readonly adapter: StorageAdapter;
+  /** The one storage this store reads and writes; two stores over one adapter are one dispute's store, and queue behind each other on it. */
+  readonly adapter: StorageAdapter;
 
   constructor(adapter: StorageAdapter) {
     this.adapter = adapter;
@@ -347,7 +372,9 @@ export class EncryptedDocumentStore {
 
   private async records(): Promise<Records> {
     const raw = await this.adapter.get(RECORDS_STORAGE_KEY);
-    return raw === undefined ? recordsInitial : (JSON.parse(raw) as Records);
+    if (raw === undefined) return recordsInitial;
+    const parsed = JSON.parse(raw) as Records;
+    return { ...parsed, anchorSigners: parsed.anchorSigners ?? [] };
   }
 
   private async saveRecords(records: Records): Promise<void> {
@@ -365,11 +392,13 @@ export class EncryptedDocumentStore {
    * steps (close, seal, recordAnchor, askToUnseal, unseal) take through the records machine.
    */
   async applyRecordsEvent(event: RecordsEvent, by: Actor): Promise<Records> {
-    const records = await this.records();
-    if (!recordsEnabled(records, event, by)) return records;
-    const next = recordsStep(records, event, by).state;
-    await this.saveRecords(next);
-    return next;
+    return queuedByAdapter(this.adapter, async () => {
+      const records = await this.records();
+      if (!recordsEnabled(records, event, by)) return records;
+      const next = recordsStep(records, event, by).state;
+      await this.saveRecords(next);
+      return next;
+    });
   }
 
   /**
@@ -469,9 +498,23 @@ export class EncryptedDocumentStore {
    * key until the DeleteRecords effect after 7 years removes the sealed record and the key. The caller names the
    * further keys standing in this same storage that go with each effect — the AI working files with the
    * documents, the final proposal and signature records with the records. The log keeps only the content-free
-   * Deleted entries.
+   * Deleted entries. The sweep's read-modify-write of the records state queues behind concurrent records
+   * events on the same storage, exactly as an applied event does.
    */
   async sweep(
+    nowMs: number,
+    disputeToday?: number,
+    extra?: {
+      readonly documentKeys?: readonly string[];
+      readonly documentPrefixes?: readonly string[];
+      readonly recordKeys?: readonly string[];
+      readonly recordPrefixes?: readonly string[];
+    },
+  ): Promise<{ deleted: boolean; documentsDeleted: boolean; recordsDeleted: boolean; log: RecordsEntry[] }> {
+    return queuedByAdapter(this.adapter, () => this.sweepLocked(nowMs, disputeToday, extra));
+  }
+
+  private async sweepLocked(
     nowMs: number,
     disputeToday?: number,
     extra?: {

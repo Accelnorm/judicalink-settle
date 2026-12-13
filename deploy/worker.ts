@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/dispute.md, "At most 3 rounds"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/dispute.md, "At most 3 rounds"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -103,6 +103,7 @@ import {
 } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
 import { otherProvider, type Provider } from "../gen/models.ts";
+import { boundSigner, canBindAnchorSigner } from "../gen/records.ts";
 import { advocateInput, canSetPrivateLimit, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import {
   ACTING_AS,
@@ -874,6 +875,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
   /** Set at each fetch entry: real public timestamp/RPC services, or the localhost dev fakes. Defaults real, so a deployment that never says otherwise seals for real. */
   private sealRealMode = true;
 
+  /** The one document store of this object, built once: every route of this dispute goes through the same store instance over the same storage. */
+  private documentStoreInstance: EncryptedDocumentStore | undefined;
+
   private readonly runtime = ManagedRuntime.make(
     Layer.provide(dispute, KeyValueStore.layerStorage(() => storageOver(this.ctx.storage.kv))),
   );
@@ -1259,7 +1263,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private documentStore(): EncryptedDocumentStore {
-    return new EncryptedDocumentStore(kvAdapter(this.ctx.storage.kv));
+    this.documentStoreInstance ??= new EncryptedDocumentStore(kvAdapter(this.ctx.storage.kv));
+    return this.documentStoreInstance;
   }
 
   private uploadsAnswer(documents: unknown, amount: number | undefined, deletionLog: unknown, status = 200): Response {
@@ -1640,10 +1645,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
    */
   /**
    * Binds a wallet address to a party for one chain's anchors, called only after a build succeeded (so
-   * the address is well-formed and a seal stands): an address already bound to the other party cannot
-   * be bound again, and a party may correct their bound address only until their first anchor on that
-   * chain is recorded, after which the bound address stands for good. Returns the refusal message
-   * where binding is refused.
+   * the address is well-formed and a seal stands), through the records machine's own guard
+   * (`canBindAnchorSigner`, spec/records.md, "An on-chain anchor is recorded only for the seal's own
+   * hash, once finalized"): an address already bound to the other party cannot be bound again, and a
+   * party may correct their bound address only until their first anchor on that chain is recorded,
+   * after which the bound address stands for good. Returns the refusal message where binding is
+   * refused; callers build and send nothing where it refuses.
    */
   private async bindAnchorSigner(
     party: "Claimant" | "Respondent",
@@ -1651,21 +1658,22 @@ export class DisputeObject extends DurableObject<AppEnv> {
     address: string,
     store: EncryptedDocumentStore,
   ): Promise<string | undefined> {
-    const equals = (a: string, b: string): boolean => (chain === "Ethereum" ? a.toLowerCase() === b.toLowerCase() : a === b);
-    const otherParty = party === "Claimant" ? "Respondent" : "Claimant";
-    const otherBound = this.ctx.storage.kv.get<string>(`anchorSigner:${otherParty}:${chain}`);
-    if (otherBound !== undefined && equals(otherBound, address)) {
-      return `That ${chain} wallet address is already bound to the other party's anchor for this dispute: a wallet can anchor for one party only, so nothing was built for it here.`;
-    }
-    const mine = this.ctx.storage.kv.get<string>(`anchorSigner:${party}:${chain}`);
-    if (mine !== undefined && equals(mine, address)) return undefined;
-    if (mine !== undefined) {
-      const records = await store.recordsState();
-      if (records.anchors.some((anchor) => anchor.party === party && anchor.chain === chain)) {
+    const signer = chain === "Ethereum" ? address.toLowerCase() : address;
+    const records = await store.recordsState();
+    if (!canBindAnchorSigner(records, "Platform", party, chain, signer)) {
+      const otherParty = party === "Claimant" ? "Respondent" : "Claimant";
+      if (records.anchorSigners.some((binding) => binding.party === otherParty && binding.chain === chain && binding.signer === signer)) {
+        return `That ${chain} wallet address is already bound to the other party's anchor for this dispute: a wallet can anchor for one party only, so nothing was built for it here.`;
+      }
+      if (boundSigner(records, party, chain) !== signer && records.anchors.some((anchor) => anchor.party === party && anchor.chain === chain)) {
         return `This party already recorded a ${chain} anchor from their bound wallet address, so that address stands for this dispute and no different one can be bound.`;
       }
+      return `That ${chain} wallet address cannot be bound to this party's anchor for this dispute while the record stands as it does, so nothing was built for it here.`;
     }
-    this.ctx.storage.kv.put(`anchorSigner:${party}:${chain}`, address);
+    const next = await store.applyRecordsEvent({ type: "bindAnchorSigner", party, chain, signer }, "Platform");
+    if (boundSigner(next, party, chain) !== signer) {
+      return `That ${chain} wallet address cannot be bound to this party's anchor for this dispute while the record stands as it does, so nothing was built for it here.`;
+    }
     return undefined;
   }
 
@@ -1735,22 +1743,25 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (chain === "Ethereum") {
         const tx = buildEthereumAnchorTransaction({ hashHex: record.sealHash, fromAddress: ethereumFromAddress ?? "" });
         if (tx === undefined) return json({ ok: false, error: "the dev fake wallet needs this party's Ethereum wallet address to build the self-send; nothing was signed" }, 409);
+        const refused = await this.bindAnchorSigner(party, "Ethereum", tx.from, store);
+        if (refused !== undefined) return json({ ok: false, error: refused }, 409);
         const txId = await new FakeEthereumWallet("injected").send(tx);
         await this.rememberFakeAnchor("Ethereum", txId, tx.data, tx.from);
-        await this.bindAnchorSigner(party, "Ethereum", tx.from, store);
         return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built transaction in its own wallet." });
       }
       const ix = buildSolanaMemoInstruction(record.sealHash);
       if (ix === undefined) return json({ ok: false, error: "there is no sealed hash to anchor; nothing was signed" }, 409);
       const devFakePubkey = base58Encode(new Uint8Array(32).fill(7));
+      const refused = await this.bindAnchorSigner(party, "Solana", devFakePubkey, store);
+      if (refused !== undefined) return json({ ok: false, error: refused }, 409);
       const txId = await new FakeSolanaWallet("wallet-standard", undefined, devFakePubkey).send(ix);
       await this.rememberFakeAnchor("Solana", txId, ix.dataText, devFakePubkey);
-      await this.bindAnchorSigner(party, "Solana", devFakePubkey, store);
       return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built Memo instruction in its own wallet." });
     }
     if (action === "anchor-record") {
       const txId = typeof body.txId === "string" ? body.txId : "";
-      const storedSigner = this.ctx.storage.kv.get<string>(`anchorSigner:${party}:${chain}`);
+      const bound = boundSigner(await store.recordsState(), party, chain);
+      const storedSigner = bound !== "" ? bound : undefined;
       const clientSigner =
         chain === "Ethereum"
           ? typeof body.ethereumFromAddress === "string"

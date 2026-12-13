@@ -32,6 +32,7 @@ type UnsealReason = JointRequest | TribunalOrder
 type SealState = NoSeal | Sealed | Unsealed({ reason: UnsealReason })
 type Chain = Ethereum | Solana
 type Anchor = { chain: Chain, party: Actor, tx: str, hash: str }
+type SignerBinding = { party: Actor, chain: Chain, signer: str }
 type Entry = Deleted({ what: Holding, day: int }) | KeepAsked({ party: Actor }) | SealAnchored({ hash: str })
   | Timestamped({ hash: str, first: str, second: str }) | ChainAnchored({ chain: Chain, party: Actor, tx: str })
   | SealReleased({ reason: UnsealReason })
@@ -40,14 +41,14 @@ type Records = {
   demo: bool, started: bool, closed: bool, accepted: bool, costPenalty: bool,
   since: int, today: int,
   docsHeld: bool, recordsHeld: bool, keepAsks: Set[Actor],
-  seal: SealState, sealHash: str, tsaFirst: str, tsaSecond: str, anchors: List[Anchor], unsealAsks: Set[Actor],
+  seal: SealState, sealHash: str, tsaFirst: str, tsaSecond: str, anchors: List[Anchor], anchorSigners: List[SignerBinding], unsealAsks: Set[Actor],
   log: List[Entry]
 }
 type Outcome = { state: Records, out: List[Effect] }
 pure val initial: Records = {
   demo: false, started: false, closed: false, accepted: false, costPenalty: false,
   since: 0, today: 0, docsHeld: true, recordsHeld: true, keepAsks: Set(),
-  seal: NoSeal, sealHash: "", tsaFirst: "", tsaSecond: "", anchors: List(), unsealAsks: Set(), log: List()
+  seal: NoSeal, sealHash: "", tsaFirst: "", tsaSecond: "", anchors: List(), anchorSigners: List(), unsealAsks: Set(), log: List()
 }
 pure val dayValues = Set(0, 1, 6, 7, 8, 89, 90, 91, 2554, 2555, 2556)
 pure def bothKeep(r: Records): bool = bothParties(r.keepAsks)
@@ -202,19 +203,59 @@ first anchor on the chain is recorded, and never nameable by the other
 party — so a transaction is credited only to the party its sending
 wallet is bound to.
 
+The binding is records state, modelled here as pure defs over
+`anchorSigners`: `canBindAnchorSigner` is the exact policy the shell
+applies at a successful build (the shell records the binding through
+`bindAnchorSigner` where the guard allows it, and refuses the build
+where it does not), and `recordAnchor` names the sending wallet
+(`signer`) and requires it to be the wallet bound to that party on
+that chain, beside `signerVerified` recording that the platform's own
+query showed the transaction came from it. Wallet addresses reach the
+machine normalized at the boundary — Ethereum addresses lowercased,
+Solana addresses exact — so the model compares them as exact strings.
+`alwaysOneSignerPerPartyAndChain` and
+`alwaysSignerBoundToAtMostOneParty` are the binding invariants:
+one wallet per party per chain, and no wallet bound to both parties
+on one chain. Rebinding the same address is always allowed; binding
+a different address is refused once that party has a recorded anchor
+on the chain, and refused in every case where the other party's
+binding already names that address.
+
 ```quint
 pure val txValues = Set("txaa11", "txbb22")
 pure val txHashValues = Set("aa11", "bb22")
-pure def canRecordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signerVerified: bool): bool =
-  by == Platform and isParty(party) and r.seal == Sealed and r.recordsHeld and finalized and tx != "" and txHash == r.sealHash and signerVerified
-pure def recordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signerVerified: bool): Records =
+pure val signerValues = Set("signer-a", "signer-b")
+pure def signerBoundTo(r: Records, party: Actor, chain: Chain, signer: str): bool =
+  r.anchorSigners.some(b => b.party == party and b.chain == chain and b.signer == signer)
+pure def boundSigner(r: Records, party: Actor, chain: Chain): str =
+  r.anchorSigners.foldl("", (acc, b) => if (b.party == party and b.chain == chain) b.signer else acc)
+pure def canBindAnchorSigner(r: Records, by: Actor, party: Actor, chain: Chain, signer: str): bool =
+  by == Platform and isParty(party) and signer != "" and r.seal == Sealed and r.recordsHeld
+    and not(r.anchorSigners.some(b => b.chain == chain and b.signer == signer and b.party != party))
+    and (not(r.anchorSigners.some(b => b.party == party and b.chain == chain and b.signer != signer))
+      or not(r.anchors.some(a => a.party == party and a.chain == chain)))
+pure def bindAnchorSigner(r: Records, by: Actor, party: Actor, chain: Chain, signer: str): Records =
+  val kept = r.anchorSigners.foldl(List(), (acc, b) => if (b.party == party and b.chain == chain) acc else acc.append(b))
+  { ...r, anchorSigners: kept.append({ party: party, chain: chain, signer: signer }) }
+pure def canRecordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signer: str, signerVerified: bool): bool =
+  by == Platform and isParty(party) and r.seal == Sealed and r.recordsHeld and finalized and tx != "" and txHash == r.sealHash and signer != "" and signerBoundTo(r, party, chain, signer) and signerVerified
+pure def recordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signer: str, signerVerified: bool): Records =
   { ...r, anchors: r.anchors.append({ chain: chain, party: party, tx: tx, hash: txHash }),
     log: r.log.append(ChainAnchored({ chain: chain, party: party, tx: tx })) }
 pure def alwaysAnchorsCarryTheSealHash(r: Records): bool =
   (r.seal == NoSeal implies r.anchors == List())
     and r.anchors.every(a => a.hash == r.sealHash and isParty(a.party))
+pure def alwaysOneSignerPerPartyAndChain(r: Records): bool =
+  r.anchorSigners.every(b => isParty(b.party) and b.signer != ""
+    and r.anchorSigners.every(o => not(o.party == b.party and o.chain == b.chain) or o.signer == b.signer))
+pure def alwaysSignerBoundToAtMostOneParty(r: Records): bool =
+  r.anchorSigners.every(b => r.anchorSigners.every(o => not(o.chain == b.chain and o.signer == b.signer) or o.party == b.party))
+pure def alwaysAnchorPartyHasBoundSigner(r: Records): bool =
+  r.anchors.every(a => r.anchorSigners.some(b => b.party == a.party and b.chain == a.chain and b.signer != ""))
+pure def sometimesSignerBound(r: Records): bool = r.anchorSigners != List()
+pure val eval_witness_sometimesSignerBound = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true), ("bindAnchorSigner", Platform, Claimant, Ethereum, "signer-a"))
 pure def sometimesAnchoredOnChain(r: Records): bool = r.anchors != List()
-pure val eval_witness_sometimesAnchoredOnChain = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true), ("recordAnchor", Platform, Claimant, Ethereum, "txaa11", "aa11", true, true))
+pure val eval_witness_sometimesAnchoredOnChain = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true), ("bindAnchorSigner", Platform, Claimant, Ethereum, "signer-a"), ("recordAnchor", Platform, Claimant, Ethereum, "txaa11", "aa11", true, "signer-a", true))
 ```
 
 ### It is released only on a joint request or a tribunal's order after the merits

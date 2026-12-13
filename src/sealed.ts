@@ -4,7 +4,7 @@
 // platform builds but a party signs in its own wallet, and verification of the stored tokens and every
 // recorded anchor before any release. The records machine decides seal, anchor and release; this module
 // does the hashing, the network calls and the transaction building the machine cannot.
-import { enabled as recordsEnabled, type Chain, type Records } from "../gen/records.ts";
+import { enabled as recordsEnabled, signerBoundTo, type Chain, type Records } from "../gen/records.ts";
 import type { Dispute } from "../gen/dispute.ts";
 import type { Actor } from "../gen/submissions.ts";
 import { bytesToBase64, base64ToBytes, type EncryptedDocumentStore } from "./documents.ts";
@@ -190,6 +190,43 @@ const OID_SHA256 = "2.16.840.1.101.3.4.2.1";
 const OID_RSA_ENCRYPTION = "1.2.840.113549.1.1.1";
 const OID_SIGNED_DATA = "1.2.840.113549.1.7.2";
 const OID_TST_INFO = "1.2.840.113549.1.9.16.1.4";
+const OID_EC_PUBLIC_KEY = "1.2.840.10045.2.1";
+
+type DigestHashName = "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512";
+
+const digestNameByOid: Readonly<Record<string, DigestHashName>> = {
+  "1.3.14.3.2.26": "SHA-1",
+  "2.16.840.1.101.3.4.2.1": "SHA-256",
+  "2.16.840.1.101.3.4.2.2": "SHA-384",
+  "2.16.840.1.101.3.4.2.3": "SHA-512",
+};
+
+const digestOidByName: Readonly<Record<DigestHashName, string>> = {
+  "SHA-1": "1.3.14.3.2.26",
+  "SHA-256": OID_SHA256,
+  "SHA-384": "2.16.840.1.101.3.4.2.2",
+  "SHA-512": "2.16.840.1.101.3.4.2.3",
+};
+
+const rsaSignatureHashByOid: Readonly<Record<string, DigestHashName>> = {
+  "1.2.840.113549.1.1.5": "SHA-1",
+  "1.2.840.113549.1.1.11": "SHA-256",
+  "1.2.840.113549.1.1.12": "SHA-384",
+  "1.2.840.113549.1.1.13": "SHA-512",
+};
+
+const ecdsaSignatureHashByOid: Readonly<Record<string, DigestHashName>> = {
+  "1.2.840.10045.4.1": "SHA-1",
+  "1.2.840.10045.4.3.2": "SHA-256",
+  "1.2.840.10045.4.3.3": "SHA-384",
+  "1.2.840.10045.4.3.4": "SHA-512",
+};
+
+const ecdsaCurveByOid: Readonly<Record<string, { readonly namedCurve: "P-256" | "P-384" | "P-521"; readonly componentSize: number }>> = {
+  "1.2.840.10045.3.1.7": { namedCurve: "P-256", componentSize: 32 },
+  "1.3.132.0.34": { namedCurve: "P-384", componentSize: 48 },
+  "1.3.132.0.35": { namedCurve: "P-521", componentSize: 66 },
+};
 
 const algorithmIdentifier = (oid: string): Uint8Array<ArrayBuffer> => derSeq(derOid(oid), derNull());
 
@@ -333,12 +370,44 @@ function certSpkiAndValidity(cert: DerNode): { readonly spki: Uint8Array; readon
   return spki !== undefined && notBeforeMs !== undefined && notAfterMs !== undefined ? { spki, notBeforeMs, notAfterMs, subjectCn } : undefined;
 }
 
+function spkiNamedCurve(spki: Uint8Array): { readonly namedCurve: "P-256" | "P-384" | "P-521"; readonly componentSize: number } | undefined {
+  const root = parseDer(spki);
+  const alg = root?.tag === 0x30 ? root.children[0] : undefined;
+  if (alg?.tag !== 0x30 || oidText(alg.children[0]?.content ?? new Uint8Array(0)) !== OID_EC_PUBLIC_KEY) return undefined;
+  const curveOid = alg.children[1] !== undefined && alg.children[1].tag === 0x06 ? oidText(alg.children[1].content) : undefined;
+  return curveOid !== undefined ? ecdsaCurveByOid[curveOid] : undefined;
+}
+
+function ecdsaRawSignature(derSignature: Uint8Array, componentSize: number): Uint8Array<ArrayBuffer> | undefined {
+  const root = parseDer(derSignature);
+  if (root?.tag !== 0x30 || root.children.length !== 2) return undefined;
+  const raw = new Uint8Array(componentSize * 2);
+  for (const [index, part] of root.children.entries()) {
+    if (part?.tag !== 0x02) return undefined;
+    const body = part.content.length > 1 && part.content[0] === 0 ? part.content.subarray(1) : part.content;
+    if (body.length > componentSize) return undefined;
+    raw.set(body, index * componentSize + (componentSize - body.length));
+  }
+  return raw;
+}
+
+function derEcdsaSignature(rawSignature: Uint8Array): Uint8Array<ArrayBuffer> | undefined {
+  if (rawSignature.length === 0 || rawSignature.length % 2 !== 0) return undefined;
+  const half = rawSignature.length / 2;
+  return derSeq(derIntegerBytes(rawSignature.subarray(0, half)), derIntegerBytes(rawSignature.subarray(half)));
+}
+
 /**
- * Verifies a token's CMS signature cryptographically: the signed attributes must name the TSTInfo
- * content type and the digest of the exact eContent bytes, and the RSA signature over them must verify
- * under a certificate carried in the token whose validity window covers the generation time, and the
- * echoed nonce must be the nonce sent, and the certificate's subject must name the authority. (Chaining
- * that certificate to a pinned authority root is the owner's live trust-anchor setup; the signature
+ * Verifies a token's CMS signature cryptographically, in any signature shape RFC 5652/5754 allow a
+ * timestamping authority to use: the signed attributes must name the TSTInfo content type and the
+ * digest of the exact eContent bytes under the SignerInfo's digestAlgorithm, and the signature over
+ * them must verify under a certificate carried in the token whose validity window covers the
+ * generation time. RSA signers may name `rsaEncryption` (hash from the digestAlgorithm) or a
+ * `sha*WithRSAEncryption` algorithm (hash implied by the OID, which must agree with the
+ * digestAlgorithm); ECDSA signers may name `ecdsa-with-SHA*` or the `ecPublicKey` OID with the
+ * digestAlgorithm carrying the hash, the curve read from the certificate's key. The echoed nonce
+ * must be the nonce sent, and the certificate's subject must name the authority. (Chaining that
+ * certificate to a pinned authority root is the owner's live trust-anchor setup; the signature
  * itself is always checked.)
  */
 async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampToken, authority: string): Promise<boolean> {
@@ -362,10 +431,25 @@ async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampTo
   const signatureNode = signerInfo.children.slice(signedAttrsIndex + 1).find((child) => child.tag === 0x04);
   if (signatureNode === undefined || signatureNode.content.length === 0) return false;
   const algOid = signatureAlg?.tag === 0x30 ? oidText(signatureAlg.children[0]?.content ?? new Uint8Array(0)) : undefined;
-  if (algOid !== OID_RSA_ENCRYPTION) return false;
+  const digestAlgNode = signedAttrsIndex >= 1 ? signerInfo.children[signedAttrsIndex - 1] : undefined;
+  const digestOid = digestAlgNode?.tag === 0x30 ? oidText(digestAlgNode.children[0]?.content ?? new Uint8Array(0)) : undefined;
+  const digestName = digestOid !== undefined ? digestNameByOid[digestOid] : undefined;
+  let scheme: { readonly kind: "rsa"; readonly hash: DigestHashName } | { readonly kind: "ecdsa"; readonly hash: DigestHashName } | undefined;
+  if (algOid !== undefined && algOid === OID_RSA_ENCRYPTION) {
+    scheme = digestName !== undefined ? { kind: "rsa", hash: digestName } : undefined;
+  } else if (algOid !== undefined && rsaSignatureHashByOid[algOid] !== undefined) {
+    const hash = rsaSignatureHashByOid[algOid] as DigestHashName;
+    scheme = digestName === hash ? { kind: "rsa", hash } : undefined;
+  } else if (algOid !== undefined && ecdsaSignatureHashByOid[algOid] !== undefined) {
+    const hash = ecdsaSignatureHashByOid[algOid] as DigestHashName;
+    scheme = digestName === hash ? { kind: "ecdsa", hash } : undefined;
+  } else if (algOid !== undefined && algOid === OID_EC_PUBLIC_KEY) {
+    scheme = digestName !== undefined ? { kind: "ecdsa", hash: digestName } : undefined;
+  }
+  if (scheme === undefined) return false;
   let digestMatches = false;
   let contentTypeMatches = false;
-  const eContentDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", tstOctet.content.slice().buffer as ArrayBuffer));
+  const eContentDigest = new Uint8Array(await crypto.subtle.digest(scheme.hash, tstOctet.content.slice().buffer as ArrayBuffer));
   for (const attr of signedAttrs.children) {
     if (attr.tag !== 0x30) continue;
     const attrOid = oidText(attr.children[0]?.content ?? new Uint8Array(0));
@@ -382,14 +466,31 @@ async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampTo
     if (identified === undefined) continue;
     if (!identified.subjectCn.toLowerCase().includes(authority.toLowerCase())) continue;
     if (parsed.genTimeMs < identified.notBeforeMs || parsed.genTimeMs > identified.notAfterMs) continue;
+    if (scheme.kind === "rsa") {
+      let key: CryptoKey;
+      try {
+        key = await crypto.subtle.importKey("spki", identified.spki.slice().buffer as ArrayBuffer, { name: "RSASSA-PKCS1-v1_5", hash: scheme.hash }, false, ["verify"]);
+      } catch {
+        continue;
+      }
+      const ok = await crypto.subtle
+        .verify("RSASSA-PKCS1-v1_5", key, signatureNode.content.slice().buffer as ArrayBuffer, signatureInput.slice().buffer as ArrayBuffer)
+        .catch(() => false);
+      if (ok) return true;
+      continue;
+    }
+    const curve = spkiNamedCurve(identified.spki);
+    if (curve === undefined) continue;
+    const rawSignature = ecdsaRawSignature(signatureNode.content, curve.componentSize);
+    if (rawSignature === undefined) return false;
     let key: CryptoKey;
     try {
-      key = await crypto.subtle.importKey("spki", identified.spki.slice().buffer as ArrayBuffer, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+      key = await crypto.subtle.importKey("spki", identified.spki.slice().buffer as ArrayBuffer, { name: "ECDSA", namedCurve: curve.namedCurve }, false, ["verify"]);
     } catch {
       continue;
     }
     const ok = await crypto.subtle
-      .verify("RSASSA-PKCS1-v1_5", key, signatureNode.content.slice().buffer as ArrayBuffer, signatureInput.slice().buffer as ArrayBuffer)
+      .verify({ name: "ECDSA", hash: scheme.hash }, key, rawSignature.slice().buffer as ArrayBuffer, signatureInput.slice().buffer as ArrayBuffer)
       .catch(() => false);
     if (ok) return true;
   }
@@ -415,7 +516,10 @@ export function buildSignerCertificateDer(spkiRaw: Uint8Array, authorityName: st
 /**
  * Mints a granted, properly CMS-signed TimeStampResp DER for one hash: signed attributes over the exact
  * TSTInfo bytes, signed with the authority key whose certificate (carrying `publicSpki`) rides along.
- * Used by the local fake authority and by tests serving recorded-style responses through the real client.
+ * `digestHash` and `signatureAlgorithmOid` select the signer shape minted — `rsaEncryption` with the
+ * digest carried separately (the default), a `sha*WithRSAEncryption` OID, or an ECDSA OID — so tests
+ * can serve recorded-format responses in the shapes real authorities use through the real client.
+ * Used by the local fake authority and by those tests.
  */
 export async function mintSignedTimestampToken(input: {
   readonly hashBytes: Uint8Array;
@@ -424,6 +528,8 @@ export async function mintSignedTimestampToken(input: {
   readonly privateKey: CryptoKey;
   readonly publicSpki: Uint8Array;
   readonly nonceBytes?: Uint8Array;
+  readonly digestHash?: DigestHashName;
+  readonly signatureAlgorithmOid?: string;
 }): Promise<Uint8Array<ArrayBuffer>> {
   const tstParts: Uint8Array[] = [
     derInteger(1),
@@ -434,24 +540,36 @@ export async function mintSignedTimestampToken(input: {
   ];
   if (input.nonceBytes !== undefined) tstParts.push(derIntegerBytes(input.nonceBytes));
   const tstInfo = derSeq(...tstParts);
-  const digest = await crypto.subtle.digest("SHA-256", tstInfo.slice().buffer as ArrayBuffer);
+  const digestHash = input.digestHash ?? "SHA-256";
+  const digestOid = digestOidByName[digestHash];
+  const signatureAlgorithmOid = input.signatureAlgorithmOid ?? OID_RSA_ENCRYPTION;
+  const digest = await crypto.subtle.digest(digestHash, tstInfo.slice().buffer as ArrayBuffer);
   const signedAttrsContent = concatBytes(
     derSeq(derOid("1.2.840.113549.1.9.3"), derSet(derOid(OID_TST_INFO))),
     derSeq(derOid("1.2.840.113549.1.9.4"), derSet(derOctet(new Uint8Array(digest)))),
   );
-  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", input.privateKey, tlv(0x31, signedAttrsContent).slice().buffer as ArrayBuffer);
+  const signedAttrsDer = tlv(0x31, signedAttrsContent);
+  let signatureDer: Uint8Array<ArrayBuffer>;
+  if (ecdsaSignatureHashByOid[signatureAlgorithmOid] !== undefined || signatureAlgorithmOid === OID_EC_PUBLIC_KEY) {
+    const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: digestHash }, input.privateKey, signedAttrsDer.slice().buffer as ArrayBuffer));
+    const encoded = derEcdsaSignature(raw);
+    if (encoded === undefined) throw new Error("the ECDSA signature is not even-length");
+    signatureDer = encoded;
+  } else {
+    signatureDer = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", input.privateKey, signedAttrsDer.slice().buffer as ArrayBuffer)) as Uint8Array<ArrayBuffer>;
+  }
   const issuerName = derSeq(derSet(derSeq(derOid("2.5.4.3"), tlv(0x0c, new TextEncoder().encode(input.authorityName)))));
   const signerInfo = derSeq(
     derInteger(1),
     derSeq(issuerName, derInteger(1)),
-    algorithmIdentifier(OID_SHA256),
+    algorithmIdentifier(digestOid),
     tlv(0xa0, signedAttrsContent),
-    algorithmIdentifier(OID_RSA_ENCRYPTION),
-    derOctet(new Uint8Array(signature)),
+    algorithmIdentifier(signatureAlgorithmOid),
+    derOctet(signatureDer),
   );
   const contentInfo = derSeq(derOid(OID_TST_INFO), tlv(0xa0, derOctet(tstInfo)));
   const cert = buildSignerCertificateDer(input.publicSpki, input.authorityName, input.genTimeMs);
-  const signedData = derSeq(derInteger(1), derSet(algorithmIdentifier(OID_SHA256)), contentInfo, tlv(0xa0, cert), derSet(signerInfo));
+  const signedData = derSeq(derInteger(1), derSet(algorithmIdentifier(digestOid)), contentInfo, tlv(0xa0, cert), derSet(signerInfo));
   return derSeq(derSeq(derInteger(0)), derSeq(derOid(OID_SIGNED_DATA), tlv(0xa0, signedData)));
 }
 
@@ -667,17 +785,20 @@ const isClosedPhase = (phase: Dispute["phase"]): boolean => phase === "Settled" 
 const sealAttempts = new WeakMap<object, Promise<void>>();
 
 /**
- * Seals a rejected proposal once per dispute store: concurrent attempts (two parties opening the page at
+ * Seals a rejected proposal once per dispute storage: concurrent attempts (two parties opening the page at
  * the same moment, say) queue behind the attempt in flight, so a second attempt can never overwrite or
- * unwind the payload of the seal that won.
+ * unwind the payload of the seal that won. The queue is keyed on the storage itself, not on any one store
+ * instance, so attempts made through separate store instances over the same storage — as the deployed
+ * worker makes them — still wait their turn.
  */
 export async function sealRejectedProposal(input: Parameters<typeof sealRejectedProposalOnce>[0]): Promise<SealOutcome> {
-  const prior = sealAttempts.get(input.store) ?? Promise.resolve();
+  const queueKey: object = input.store.adapter;
+  const prior = sealAttempts.get(queueKey) ?? Promise.resolve();
   let releaseCurrent: () => void = () => undefined;
   const current = new Promise<void>((resolve) => {
     releaseCurrent = resolve;
   });
-  sealAttempts.set(input.store, prior.then(() => current, () => current));
+  sealAttempts.set(queueKey, prior.then(() => current, () => current));
   await prior.catch(() => undefined);
   try {
     return await sealRejectedProposalOnce(input);
@@ -1419,11 +1540,21 @@ export async function recordAnchorVerified(
   if (!anchorDataMatches(input.chain, status.data, records.sealHash)) {
     return refuse("data-mismatch", `The ${input.chain} transaction does not carry exactly the seal hash, so nothing was recorded.`, records);
   }
-  const signerVerified = status.signer !== undefined && status.signer.toLowerCase() === input.expectedSigner.toLowerCase();
-  if (!signerVerified) {
+  const signerMatches =
+    status.signer !== undefined &&
+    (input.chain === "Ethereum" ? status.signer.toLowerCase() === input.expectedSigner.toLowerCase() : status.signer === input.expectedSigner);
+  if (!signerMatches) {
     return refuse(
       "signer-mismatch",
       `The ${input.chain} transaction was sent by ${status.signer ?? "another wallet"}, not by the wallet address named for this party's anchor, so nothing was recorded for this party.`,
+      records,
+    );
+  }
+  const normalizedSigner = input.chain === "Ethereum" ? input.expectedSigner.toLowerCase() : input.expectedSigner;
+  if (!signerBoundTo(records, input.party, input.chain, normalizedSigner)) {
+    return refuse(
+      "signer-not-bound",
+      `The ${input.chain} wallet address named for this party's anchor is not the wallet bound to this party for that chain, so nothing was recorded for this party.`,
       records,
     );
   }
@@ -1431,7 +1562,7 @@ export async function recordAnchorVerified(
     return refuse("already-recorded", "This anchor is already recorded for the seal, so it was not recorded twice.", records);
   }
   records = await store.applyRecordsEvent(
-    { type: "recordAnchor", party: input.party, chain: input.chain, tx: input.txId, txHash: records.sealHash, finalized: true, signerVerified: true },
+    { type: "recordAnchor", party: input.party, chain: input.chain, tx: input.txId, txHash: records.sealHash, finalized: true, signer: normalizedSigner, signerVerified: true },
     "Platform",
   );
   if (!records.anchors.some((anchor) => anchor.chain === input.chain && anchor.tx === input.txId && anchor.party === input.party)) {
