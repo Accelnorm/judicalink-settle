@@ -545,7 +545,7 @@ export class HttpTimestampAuthority implements TimestampAuthority {
       return undefined;
     }
     const parsed = parseTimestampTokenBytes(bytes);
-    const nonceHex = hexOf(nonce);
+    const nonceHex = integerHexOf(nonce);
     if (parsed === undefined || parsed.imprintHashHex !== hashHex.toLowerCase() || parsed.nonceHex !== nonceHex) return undefined;
     return { authority: this.authority, tokenBase64: bytesToBase64(bytes), genTimeMs: parsed.genTimeMs, imprintHashHex: parsed.imprintHashHex, nonceHex };
   }
@@ -601,7 +601,7 @@ export class LocalFakeTimestampAuthority implements TimestampAuthority {
     });
     const parsed = parseTimestampTokenBytes(bytes);
     if (parsed === undefined) return undefined;
-    return { authority: this.authority, tokenBase64: bytesToBase64(bytes), genTimeMs: parsed.genTimeMs, imprintHashHex: parsed.imprintHashHex, nonceHex: hexOf(nonceBytes) };
+    return { authority: this.authority, tokenBase64: bytesToBase64(bytes), genTimeMs: parsed.genTimeMs, imprintHashHex: parsed.imprintHashHex, nonceHex: integerHexOf(nonceBytes) };
   }
 
   async verify(token: TimestampToken, hashHex: string): Promise<boolean> {
