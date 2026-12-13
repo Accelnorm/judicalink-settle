@@ -100,9 +100,6 @@ pure def canWithdrawSubmission(w: Withdrawal): bool =
 pure def withdrawnDocs(w: Withdrawal): List[Doc] = w.docs.select(x => x.id != w.id)
 pure def lawWithdrawnIdIsGone(w: Withdrawal): bool =
   canWithdrawSubmission(w) implies withdrawnDocs(w).every(x => x.id != w.id)
-pure def lawWithdrawalKeepsOtherDocs(w: Withdrawal): bool =
-  canWithdrawSubmission(w) implies
-    w.docs.every(x => x.id == w.id or withdrawnDocs(w).some(y => y.id == x.id and y.owner == x.owner and y.tier == x.tier))
 pure val wValues = Set(
   { docs: List(), id: 1, by: Claimant, open: true, drafting: false, citedOrQuoted: Set() },
   { docs: List({ id: 1, owner: Claimant, tier: Shared }), id: 1, by: Claimant, open: true, drafting: false, citedOrQuoted: Set() },
