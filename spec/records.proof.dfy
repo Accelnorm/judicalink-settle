@@ -27,6 +27,7 @@ lemma bindAnchorSigner_ensures(r: Records, by_: submissions_Actor, party: submis
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysDemoUploadGoneAfterSevenDays(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysRecordsKeptSevenYears(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysRecordsGoAfterSevenYears(bindAnchorSigner(r, by_, party, chain, signer)))
+  ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysAuditLogKeptAfterRecordsGo(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSealOnlyWithCostPenalty(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSealHashLogged(bindAnchorSigner(r, by_, party, chain, signer)))
   ensures (inv(r) ==> canBindAnchorSigner(r, by_, party, chain, signer) ==> alwaysSealTimestampedTwice(bindAnchorSigner(r, by_, party, chain, signer)))
