@@ -43,11 +43,13 @@ import {
   buildSolanaMemoInstruction,
   buildSolanaMemoTransaction,
   buildTimestampTokenBytes,
+  mintSignedTimestampToken,
   recordAnchorVerified,
   saltedHashHex,
   sealRejectedProposal,
   sealedRecordView,
   timestampRequestImprintHex,
+  timestampRequestNonceHex,
   unsealByTribunalOrder,
   unsealJointly,
   verifySealForRelease,
@@ -114,7 +116,7 @@ describe("the sealed record of a rejected proposal", () => {
     expect(payload?.saltHex).toBe(SALT);
     expect(payload?.tokens[0].authority).toBe("LocalFakeTSA1");
     expect(payload?.tokens[1].authority).toBe("LocalFakeTSA2");
-    for (const token of payload?.tokens ?? []) expect(verifyTimestampToken(token, expectedHash)).toBe(true);
+    for (const token of payload?.tokens ?? []) expect(await verifyTimestampToken(token, expectedHash)).toBe(true);
     const guessedHash = await saltedHashHex(PROPOSAL_BYTES, "ffffffffffffffffffffffffffffffff");
     expect(guessedHash).not.toBe(expectedHash);
     const unsalted = await saltedHashHex(PROPOSAL_BYTES, SALT);
@@ -209,19 +211,37 @@ describe("the sealed record of a rejected proposal", () => {
   // spec/records.md, "The seal is timestamped by two independent authorities"
   it("sends an RFC 3161 request carrying only the imprint hash, and reads recorded granted responses back to the same hash", async () => {
     const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
-    const hashBytes = new TextEncoder().encode(hashHex).length === 128 ? Uint8Array.from(Buffer.from(hashHex, "hex")) : Uint8Array.from(Buffer.from(hashHex, "hex"));
-    const recorded = buildTimestampTokenBytes(hashBytes, GEN_TIME_MS, new TextEncoder().encode("recorded-signature-bytes"));
+    const hashBytes = Uint8Array.from(Buffer.from(hashHex, "hex"));
+    const pair = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, false, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
     const seen: { url: string; body: Uint8Array; contentType: string | undefined }[] = [];
     const authority = new HttpTimestampAuthority("RecordedTSA", "https://tsa.example.test/tsa", async (url, init) => {
       seen.push({ url, body: Uint8Array.from(init.body), contentType: init.headers["content-type"] });
-      return { ok: true, status: 200, arrayBuffer: async () => recorded.slice().buffer as ArrayBuffer };
+      const nonceHex = timestampRequestNonceHex(init.body) ?? "";
+      const minted = await mintSignedTimestampToken({
+        hashBytes,
+        genTimeMs: GEN_TIME_MS,
+        authorityName: "RecordedTSA",
+        privateKey: pair.privateKey,
+        publicSpki: spki,
+        nonceBytes: Uint8Array.from(Buffer.from(nonceHex, "hex")),
+      });
+      return { ok: true, status: 200, arrayBuffer: async () => minted.slice().buffer as ArrayBuffer };
     });
     const token = await authority.requestTimestamp(hashHex);
     expect(token?.authority).toBe("RecordedTSA");
     expect(token?.imprintHashHex).toBe(hashHex);
     expect(token?.genTimeMs).toBe(GEN_TIME_MS);
-    expect(token !== undefined && verifyTimestampToken(token, hashHex)).toBe(true);
-    expect(token !== undefined && verifyTimestampToken(token, "0".repeat(64))).toBe(false);
+    expect(token !== undefined && (await verifyTimestampToken(token, hashHex))).toBe(true);
+    expect(token !== undefined && (await verifyTimestampToken(token, "0".repeat(64)))).toBe(false);
+    if (token !== undefined) {
+      const tamperedBytes = Buffer.from(token.tokenBase64, "base64");
+      tamperedBytes[tamperedBytes.length - 20] = (tamperedBytes[tamperedBytes.length - 20] ?? 0) ^ 0xff;
+      expect(await verifyTimestampToken({ ...token, tokenBase64: tamperedBytes.toString("base64") }, hashHex)).toBe(false);
+    }
     expect(seen).toHaveLength(1);
     expect(seen[0]?.contentType).toBe("application/timestamp-query");
     expect(timestampRequestImprintHex(seen[0]?.body ?? new Uint8Array())).toBe(hashHex);
@@ -265,10 +285,11 @@ describe("the sealed record of a rejected proposal", () => {
     const solIx = buildSolanaMemoInstruction(hashHex);
     if (ethTx === undefined || solIx === undefined) throw new Error("anchor builds failed");
     const ethTxId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
-    const solTxId = await new FakeSolanaWallet("wallet-standard", fakeReader).send(solIx);
-    const ethRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId }, fakeReader);
+    const solFrom = base58Encode(new Uint8Array(32).fill(5));
+    const solTxId = await new FakeSolanaWallet("wallet-standard", fakeReader, solFrom).send(solIx);
+    const ethRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, fakeReader);
     expect(ethRecorded.ok).toBe(true);
-    const solRecorded = await recordAnchorVerified(store, { party: "Respondent", chain: "Solana", txId: solTxId }, fakeReader);
+    const solRecorded = await recordAnchorVerified(store, { party: "Respondent", chain: "Solana", txId: solTxId, expectedSigner: solFrom }, fakeReader);
     expect(solRecorded.ok).toBe(true);
     const view = await sealedRecordView(store);
     expect(view.anchors).toContainEqual({ chain: "Ethereum", party: "Claimant", tx: ethTxId, hash: hashHex });
@@ -314,18 +335,22 @@ describe("the sealed record of a rejected proposal", () => {
         },
       );
 
-    const unfinalized = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId }, rpcFor(`0x${hashHex}`, "0x10", "0x05"));
+    const unfinalized = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, rpcFor(`0x${hashHex}`, "0x10", "0x05"));
     expect(unfinalized.ok).toBe(false);
     if (!unfinalized.ok) expect(unfinalized.reason).toBe("not-finalized");
 
-    const wrongData = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId }, rpcFor(`0x${"00".repeat(32)}`, "0x10", "0x12"));
+    const wrongData = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, rpcFor(`0x${"00".repeat(32)}`, "0x10", "0x12"));
     expect(wrongData.ok).toBe(false);
     if (!wrongData.ok) expect(wrongData.reason).toBe("data-mismatch");
 
-    const goodEth = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId }, rpcFor(`0x${hashHex}`, "0x10", "0x12"));
+    const goodEth = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: ethTxId, expectedSigner: ETH_FROM }, rpcFor(`0x${hashHex}`, "0x10", "0x12"));
     expect(goodEth.ok).toBe(true);
 
-    const goodSol = await recordAnchorVerified(store, { party: "Respondent", chain: "Solana", txId: solTxId }, rpcFor(`0x${hashHex}`, "0x10", "0x12"));
+    const goodSol = await recordAnchorVerified(
+      store,
+      { party: "Respondent", chain: "Solana", txId: solTxId, expectedSigner: base58Encode(new Uint8Array(32).fill(3)) },
+      rpcFor(`0x${hashHex}`, "0x10", "0x12"),
+    );
     expect(goodSol.ok).toBe(true);
     const view = await sealedRecordView(store);
     expect(view.anchors.filter((anchor) => anchor.chain === "Ethereum")).toHaveLength(1);
@@ -396,7 +421,7 @@ describe("the sealed record of a rejected proposal", () => {
       solanaStatus: async () => ({ finalized: false, data: undefined, unavailable: true }),
     };
     const txId = `0x${"cd".repeat(32)}`;
-    const notRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId }, unavailableReader);
+    const notRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, unavailableReader);
     expect(notRecorded.ok).toBe(false);
     if (!notRecorded.ok) expect(notRecorded.reason).toBe("rpc-unavailable");
 
@@ -404,7 +429,7 @@ describe("the sealed record of a rejected proposal", () => {
     const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
     if (ethTx === undefined) throw new Error("anchor build failed");
     const fakeTxId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
-    expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: fakeTxId }, fakeReader)).ok).toBe(true);
+    expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: fakeTxId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
     await askToUnsealRecord(store, "Claimant");
     await askToUnsealRecord(store, "Respondent");
     const released = await unsealJointly(store, unavailableReader);
@@ -422,7 +447,7 @@ describe("the sealed record of a rejected proposal", () => {
     const ethTx = buildEthereumAnchorTransaction({ hashHex, fromAddress: ETH_FROM });
     if (ethTx === undefined) throw new Error("anchor build failed");
     const txId = await new FakeEthereumWallet("wallet-connect", fakeReader).send(ethTx);
-    expect((await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId }, fakeReader)).ok).toBe(true);
+    expect((await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
     await askToUnsealRecord(store, "Claimant");
     await askToUnsealRecord(store, "Respondent");
 

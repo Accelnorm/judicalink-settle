@@ -701,9 +701,19 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       setAnchorChain("Ethereum");
-      const provider = (window as Window & { ethereum?: EthereumInjectedProvider }).ethereum;
+      let provider = (window as Window & { ethereum?: EthereumInjectedProvider }).ethereum;
       if (provider === undefined) {
-        throw new Error("No injected Ethereum wallet was found in this browser. In a WalletConnect wallet's browser it appears as the injected provider; otherwise sign the built transaction in your own wallet and paste its transaction id below. Nothing was sent.");
+        const projectId = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_WALLETCONNECT_PROJECT_ID ?? "";
+        const moduleUrl = "https://cdn.jsdelivr.net/npm/@walletconnect/ethereum-provider@2.21.0/dist/index.es.js";
+        const wcModule = (await import(/* @vite-ignore */ moduleUrl).catch(() => undefined)) as
+          | { EthereumProvider?: { init: (options: unknown) => Promise<EthereumInjectedProvider> } }
+          | undefined;
+        if (wcModule?.EthereumProvider === undefined || projectId === "") {
+          throw new Error(
+            "No injected Ethereum wallet was found in this browser, and WalletConnect needs its project id configured (VITE_WALLETCONNECT_PROJECT_ID, an owner setup step). Sign the built transaction in your own wallet app and paste its transaction id below. Nothing was sent.",
+          );
+        }
+        provider = await wcModule.EthereumProvider.init({ projectId, chains: [1], showQrModal: true });
       }
       const wallet = new BrowserInjectedWallet(provider);
       const from = await wallet.connect();

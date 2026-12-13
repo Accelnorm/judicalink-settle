@@ -62,6 +62,7 @@ export interface TimestampToken {
   readonly tokenBase64: string;
   readonly genTimeMs: number;
   readonly imprintHashHex: string;
+  readonly nonceHex: string;
 }
 
 /** The timestamping boundary: request a token for a hash (only the hash leaves), and verify a stored token against a hash again. */
@@ -86,6 +87,7 @@ interface DerNode {
   readonly tag: number;
   readonly content: Uint8Array;
   readonly children: DerNode[];
+  readonly raw: Uint8Array;
 }
 
 function parseDerAt(bytes: Uint8Array, start: number, end: number): { node: DerNode; next: number } | undefined {
@@ -116,7 +118,7 @@ function parseDerAt(bytes: Uint8Array, start: number, end: number): { node: DerN
     }
     if (childPos !== pos + length) return undefined;
   }
-  return { node: { tag, content, children }, next: pos + length };
+  return { node: { tag, content, children, raw: bytes.subarray(start, pos + length) }, next: pos + length };
 }
 
 function parseDer(bytes: Uint8Array): DerNode | undefined {
@@ -227,6 +229,7 @@ export interface ParsedTimestampToken {
   readonly imprintHashHex: string;
   readonly genTimeMs: number;
   readonly signaturePresent: boolean;
+  readonly nonceHex: string | undefined;
 }
 
 /** Parses DER bytes of an RFC 3161 TimeStampResp: granted status, the token's TSTInfo imprint and generation time, and a present signer signature. */
@@ -256,7 +259,197 @@ export function parseTimestampTokenBytes(bytes: Uint8Array): ParsedTimestampToke
   const signaturePresent =
     signerInfos?.tag === 0x31 &&
     signerInfos.children.some((signer) => signer.tag === 0x30 && signer.children.some((part) => part.tag === 0x04 && part.content.length > 0));
-  return { status, imprintHashHex: hexOf(hashedMessage.content), genTimeMs, signaturePresent };
+  const nonceNode = tstInfo.children.slice(5).find((child) => child.tag === 0x02);
+  return { status, imprintHashHex: hexOf(hashedMessage.content), genTimeMs, signaturePresent, nonceHex: nonceNode !== undefined ? integerHexOf(nonceNode.content) : undefined };
+}
+
+function integerHexOf(content: Uint8Array): string {
+  const body = content.length > 1 && content[0] === 0 && (content[1] ?? 0) >= 0x80 ? content.subarray(1) : content;
+  return hexOf(body);
+}
+
+function oidText(content: Uint8Array): string | undefined {
+  if (content.length === 0) return undefined;
+  const first = content[0] ?? 0;
+  const arcs: number[] = [Math.floor(first / 40), first % 40];
+  let value = 0;
+  let open = false;
+  for (const byte of content.subarray(1)) {
+    value = value * 128 + (byte & 0x7f);
+    open = true;
+    if ((byte & 0x80) === 0) {
+      arcs.push(value);
+      value = 0;
+      open = false;
+    }
+  }
+  return open ? undefined : arcs.join(".");
+}
+
+function asn1TimeMs(node: DerNode): number | undefined {
+  const text = new TextDecoder().decode(node.content);
+  if (node.tag === 0x18) return generalizedTimeMs(text);
+  if (node.tag !== 0x17) return undefined;
+  const match = /^(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?(Z|[+-]\d{4})?$/.exec(text);
+  if (match === null) return undefined;
+  const [, yy, mo, dd, hh, mm, ss, zone] = match;
+  let ms = Date.UTC(2000 + Number(yy), Number(mo) - 1, Number(dd), Number(hh), Number(mm), Number(ss ?? 0));
+  if (zone !== undefined && zone !== "Z") {
+    const sign = zone.startsWith("-") ? 1 : -1;
+    ms += sign * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(3, 5))) * 60_000;
+  }
+  return ms;
+}
+
+function certSpkiAndValidity(cert: DerNode): { readonly spki: Uint8Array; readonly notBeforeMs: number; readonly notAfterMs: number } | undefined {
+  const tbs = cert.children[0];
+  if (tbs?.tag !== 0x30) return undefined;
+  let spki: Uint8Array | undefined;
+  let notBeforeMs: number | undefined;
+  let notAfterMs: number | undefined;
+  for (const child of tbs.children) {
+    if (child.tag === 0x30 && child.children.length === 2 && (child.children[0]?.tag === 0x17 || child.children[0]?.tag === 0x18)) {
+      notBeforeMs = asn1TimeMs(child.children[0]);
+      notAfterMs = asn1TimeMs(child.children[1]);
+    }
+    if (
+      child.tag === 0x30 &&
+      child.children.length === 2 &&
+      child.children[0]?.tag === 0x30 &&
+      child.children[1]?.tag === 0x03
+    ) {
+      spki = child.raw;
+    }
+  }
+  return spki !== undefined && notBeforeMs !== undefined && notAfterMs !== undefined ? { spki, notBeforeMs, notAfterMs } : undefined;
+}
+
+/**
+ * Verifies a token's CMS signature cryptographically: the signed attributes must name the TSTInfo
+ * content type and the digest of the exact eContent bytes, and the RSA signature over them must verify
+ * under a certificate carried in the token whose validity window covers the generation time, and the
+ * echoed nonce must be the nonce sent. (Chaining that certificate to a pinned authority root is the
+ * owner's live trust-anchor setup; the signature itself is always checked.)
+ */
+async function verifyTokenSignature(bytes: Uint8Array, parsed: ParsedTimestampToken): Promise<boolean> {
+  const root = parseDer(bytes);
+  const contentInfo = root?.tag === 0x30 ? root.children[1] : undefined;
+  const signedDataHolder = contentInfo?.tag === 0x30 ? contentInfo.children[1] : undefined;
+  const signedData = signedDataHolder?.tag === 0xa0 ? signedDataHolder.children[0] : undefined;
+  if (signedData?.tag !== 0x30 || signedData.children.length < 3) return false;
+  const tstHolder = signedData.children[2];
+  const tstContent = tstHolder?.tag === 0x30 ? tstHolder.children[1] : undefined;
+  const tstOctet = tstContent?.tag === 0xa0 ? tstContent.children[0] : undefined;
+  if (tstOctet?.tag !== 0x04) return false;
+  const certsHolder = signedData.children.slice(3, -1).find((child) => child.tag === 0xa0);
+  const signerInfos = signedData.children[signedData.children.length - 1];
+  const signerInfo = signerInfos?.tag === 0x31 ? signerInfos.children[0] : undefined;
+  if (signerInfo?.tag !== 0x30) return false;
+  const signedAttrsIndex = signerInfo.children.findIndex((child) => child.tag === 0xa0);
+  const signedAttrs = signedAttrsIndex >= 0 ? signerInfo.children[signedAttrsIndex] : undefined;
+  if (signedAttrs === undefined) return false;
+  const signatureAlg = signerInfo.children[signedAttrsIndex + 1];
+  const signatureNode = signerInfo.children.slice(signedAttrsIndex + 1).find((child) => child.tag === 0x04);
+  if (signatureNode === undefined || signatureNode.content.length === 0) return false;
+  const algOid = signatureAlg?.tag === 0x30 ? oidText(signatureAlg.children[0]?.content ?? new Uint8Array(0)) : undefined;
+  if (algOid !== OID_RSA_ENCRYPTION) return false;
+  let digestMatches = false;
+  let contentTypeMatches = false;
+  const eContentDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", tstOctet.content.slice().buffer as ArrayBuffer));
+  for (const attr of signedAttrs.children) {
+    if (attr.tag !== 0x30) continue;
+    const attrOid = oidText(attr.children[0]?.content ?? new Uint8Array(0));
+    const valueSet = attr.children[1];
+    const value = valueSet?.tag === 0x31 ? valueSet.children[0] : undefined;
+    if (attrOid === "1.2.840.113549.1.9.3" && value?.tag === 0x06 && oidText(value.content) === OID_TST_INFO) contentTypeMatches = true;
+    if (attrOid === "1.2.840.113549.1.9.4" && value?.tag === 0x04 && hexOf(value.content) === hexOf(eContentDigest)) digestMatches = true;
+  }
+  if (!contentTypeMatches || !digestMatches) return false;
+  const signatureInput = tlv(0x31, signedAttrs.content);
+  const certs = (certsHolder?.children ?? []).filter((cert) => cert.tag === 0x30);
+  for (const cert of certs) {
+    const identified = certSpkiAndValidity(cert);
+    if (identified === undefined) continue;
+    if (parsed.genTimeMs < identified.notBeforeMs || parsed.genTimeMs > identified.notAfterMs) continue;
+    let key: CryptoKey;
+    try {
+      key = await crypto.subtle.importKey("spki", identified.spki.slice().buffer as ArrayBuffer, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    } catch {
+      continue;
+    }
+    const ok = await crypto.subtle
+      .verify("RSASSA-PKCS1-v1_5", key, signatureNode.content.slice().buffer as ArrayBuffer, signatureInput.slice().buffer as ArrayBuffer)
+      .catch(() => false);
+    if (ok) return true;
+  }
+  return false;
+}
+
+const utcTimeContent = (ms: number): Uint8Array<ArrayBuffer> => {
+  const date = new Date(ms);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  const text = `${pad(date.getUTCFullYear() % 100)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
+  return tlv(0x17, new TextEncoder().encode(text));
+};
+
+/** Builds one X.509 certificate DER carrying the given SPKI and issuer/subject name, for a signing authority's token (its own signature field is a placeholder the verifier never reads). */
+export function buildSignerCertificateDer(spkiRaw: Uint8Array, authorityName: string, genTimeMs: number): Uint8Array<ArrayBuffer> {
+  const name = derSeq(derSet(derSeq(derOid("2.5.4.3"), tlv(0x0c, new TextEncoder().encode(authorityName)))));
+  const sha256WithRsa = algorithmIdentifier("1.2.840.113549.1.1.11");
+  const validity = derSeq(utcTimeContent(genTimeMs - 86_400_000), utcTimeContent(genTimeMs + 315_576_000_000));
+  const tbs = derSeq(tlv(0xa0, derInteger(2)), derInteger(1), sha256WithRsa, name, validity, name, spkiRaw);
+  return derSeq(tbs, sha256WithRsa, tlv(0x03, concatBytes(Uint8Array.from([0]), new Uint8Array(8))));
+}
+
+/**
+ * Mints a granted, properly CMS-signed TimeStampResp DER for one hash: signed attributes over the exact
+ * TSTInfo bytes, signed with the authority key whose certificate (carrying `publicSpki`) rides along.
+ * Used by the local fake authority and by tests serving recorded-style responses through the real client.
+ */
+export async function mintSignedTimestampToken(input: {
+  readonly hashBytes: Uint8Array;
+  readonly genTimeMs: number;
+  readonly authorityName: string;
+  readonly privateKey: CryptoKey;
+  readonly publicSpki: Uint8Array;
+  readonly nonceBytes?: Uint8Array;
+}): Promise<Uint8Array<ArrayBuffer>> {
+  const tstParts: Uint8Array[] = [
+    derInteger(1),
+    derOid("1.3.6.1.4.1.99999.1"),
+    messageImprint(input.hashBytes),
+    derInteger(Math.max(1, Math.floor(input.genTimeMs / 1000))),
+    generalizedTimeContent(input.genTimeMs),
+  ];
+  if (input.nonceBytes !== undefined) tstParts.push(derIntegerBytes(input.nonceBytes));
+  const tstInfo = derSeq(...tstParts);
+  const digest = await crypto.subtle.digest("SHA-256", tstInfo.slice().buffer as ArrayBuffer);
+  const signedAttrsContent = concatBytes(
+    derSeq(derOid("1.2.840.113549.1.9.3"), derSet(derOid(OID_TST_INFO))),
+    derSeq(derOid("1.2.840.113549.1.9.4"), derSet(derOctet(new Uint8Array(digest)))),
+  );
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", input.privateKey, tlv(0x31, signedAttrsContent).slice().buffer as ArrayBuffer);
+  const issuerName = derSeq(derSet(derSeq(derOid("2.5.4.3"), tlv(0x0c, new TextEncoder().encode(input.authorityName)))));
+  const signerInfo = derSeq(
+    derInteger(1),
+    derSeq(issuerName, derInteger(1)),
+    algorithmIdentifier(OID_SHA256),
+    tlv(0xa0, signedAttrsContent),
+    algorithmIdentifier(OID_RSA_ENCRYPTION),
+    derOctet(new Uint8Array(signature)),
+  );
+  const contentInfo = derSeq(derOid(OID_TST_INFO), tlv(0xa0, derOctet(tstInfo)));
+  const cert = buildSignerCertificateDer(input.publicSpki, input.authorityName, input.genTimeMs);
+  const signedData = derSeq(derInteger(1), derSet(algorithmIdentifier(OID_SHA256)), contentInfo, tlv(0xa0, cert), derSet(signerInfo));
+  return derSeq(derSeq(derInteger(0)), derSeq(derOid(OID_SIGNED_DATA), tlv(0xa0, signedData)));
+}
+
+/** The nonce inside DER bytes of a TimeStampReq built here, so a recorded response can echo the nonce the client actually sent. */
+export function timestampRequestNonceHex(bytes: Uint8Array): string | undefined {
+  const root = parseDer(bytes);
+  if (root?.tag !== 0x30) return undefined;
+  const nonce = root.children.slice(2).find((child) => child.tag === 0x02);
+  return nonce !== undefined ? integerHexOf(nonce.content) : undefined;
 }
 
 /** The imprint hash inside DER bytes of an RFC 3161 TimeStampReq built here: only that hash is in the request. */
@@ -300,8 +493,8 @@ export function buildTimestampTokenBytes(hashBytes: Uint8Array, genTimeMs: numbe
   return derSeq(derSeq(derInteger(0)), derSeq(derOid(OID_SIGNED_DATA), tlv(0xa0, signedData)));
 }
 
-/** Verifies a stored token against the seal hash: it must parse as a granted token, carry exactly that imprint, a generation time, and a signer signature. */
-export function verifyTimestampToken(token: TimestampToken, hashHex: string): boolean {
+/** Verifies a stored token against the seal hash: a granted token carrying exactly that imprint, the nonce that was sent, and a CMS signature that cryptographically verifies under a certificate in the token covering the generation time. */
+export async function verifyTimestampToken(token: TimestampToken, hashHex: string): Promise<boolean> {
   let bytes: Uint8Array;
   try {
     bytes = base64ToBytes(token.tokenBase64);
@@ -309,7 +502,9 @@ export function verifyTimestampToken(token: TimestampToken, hashHex: string): bo
     return false;
   }
   const parsed = parseTimestampTokenBytes(bytes);
-  return parsed !== undefined && parsed.signaturePresent && parsed.imprintHashHex === hashHex.toLowerCase() && parsed.imprintHashHex.length === 64;
+  if (parsed === undefined || parsed.imprintHashHex !== hashHex.toLowerCase() || parsed.imprintHashHex.length !== 64) return false;
+  if (parsed.nonceHex === undefined || parsed.nonceHex !== token.nonceHex.toLowerCase()) return false;
+  return verifyTokenSignature(bytes, parsed);
 }
 
 /**
@@ -350,8 +545,9 @@ export class HttpTimestampAuthority implements TimestampAuthority {
       return undefined;
     }
     const parsed = parseTimestampTokenBytes(bytes);
-    if (parsed === undefined || parsed.imprintHashHex !== hashHex.toLowerCase()) return undefined;
-    return { authority: this.authority, tokenBase64: bytesToBase64(bytes), genTimeMs: parsed.genTimeMs, imprintHashHex: parsed.imprintHashHex };
+    const nonceHex = hexOf(nonce);
+    if (parsed === undefined || parsed.imprintHashHex !== hashHex.toLowerCase() || parsed.nonceHex !== nonceHex) return undefined;
+    return { authority: this.authority, tokenBase64: bytesToBase64(bytes), genTimeMs: parsed.genTimeMs, imprintHashHex: parsed.imprintHashHex, nonceHex };
   }
 
   async verify(token: TimestampToken, hashHex: string): Promise<boolean> {
@@ -359,16 +555,33 @@ export class HttpTimestampAuthority implements TimestampAuthority {
   }
 }
 
-/** The local fake authority for dev runs and tests: mints a correctly shaped token for the hash it is handed, at the injected clock, and says so. */
+/**
+ * The local fake authority for dev runs and tests: mints a genuinely CMS-signed token for the hash it
+ * is handed (its own RSA keypair, generated here, signing the real signed attributes), at the injected
+ * clock, and says so. The signature verifies exactly as a real authority's does; only the trust chain
+ * to a public root is absent, as it is for any token until the owner pins the roots.
+ */
 export class LocalFakeTimestampAuthority implements TimestampAuthority {
   readonly authority: string;
   readonly devFake = true;
   private readonly clockMs: () => number;
   readonly requests: string[] = [];
+  private keyMaterialPromise: Promise<{ readonly privateKey: CryptoKey; readonly spki: Uint8Array }> | undefined;
 
   constructor(authority: string, clockMs: () => number = () => Date.now()) {
     this.authority = authority;
     this.clockMs = clockMs;
+  }
+
+  private keyMaterial(): Promise<{ readonly privateKey: CryptoKey; readonly spki: Uint8Array }> {
+    this.keyMaterialPromise ??= (async () => {
+      const pair = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, false, [
+        "sign",
+        "verify",
+      ])) as CryptoKeyPair;
+      return { privateKey: pair.privateKey, spki: new Uint8Array((await crypto.subtle.exportKey("spki", pair.publicKey)) as ArrayBuffer) };
+    })();
+    return this.keyMaterialPromise;
   }
 
   async requestTimestamp(hashHex: string): Promise<TimestampToken | undefined> {
@@ -376,10 +589,19 @@ export class LocalFakeTimestampAuthority implements TimestampAuthority {
     if (hashBytes === undefined || hashBytes.length !== 32) return undefined;
     this.requests.push(hashHex.toLowerCase());
     const genTimeMs = this.clockMs();
-    const bytes = buildTimestampTokenBytes(hashBytes, genTimeMs, new TextEncoder().encode(`dev-fake-signature:${this.authority}`));
+    const nonceBytes = crypto.getRandomValues(new Uint8Array(8));
+    const { privateKey, spki } = await this.keyMaterial();
+    const bytes = await mintSignedTimestampToken({
+      hashBytes,
+      genTimeMs,
+      authorityName: this.authority,
+      privateKey,
+      publicSpki: spki,
+      nonceBytes,
+    });
     const parsed = parseTimestampTokenBytes(bytes);
     if (parsed === undefined) return undefined;
-    return { authority: this.authority, tokenBase64: bytesToBase64(bytes), genTimeMs: parsed.genTimeMs, imprintHashHex: parsed.imprintHashHex };
+    return { authority: this.authority, tokenBase64: bytesToBase64(bytes), genTimeMs: parsed.genTimeMs, imprintHashHex: parsed.imprintHashHex, nonceHex: hexOf(nonceBytes) };
   }
 
   async verify(token: TimestampToken, hashHex: string): Promise<boolean> {
@@ -402,7 +624,8 @@ const asTimestampToken = (value: unknown): TimestampToken | undefined => {
   if (typeof value.authority !== "string" || value.authority === "") return undefined;
   if (typeof value.tokenBase64 !== "string" || typeof value.imprintHashHex !== "string") return undefined;
   if (typeof value.genTimeMs !== "number" || !Number.isSafeInteger(value.genTimeMs)) return undefined;
-  return { authority: value.authority, tokenBase64: value.tokenBase64, genTimeMs: value.genTimeMs, imprintHashHex: value.imprintHashHex };
+  if (typeof value.nonceHex !== "string" || !/^[0-9a-f]*$/i.test(value.nonceHex)) return undefined;
+  return { authority: value.authority, tokenBase64: value.tokenBase64, genTimeMs: value.genTimeMs, imprintHashHex: value.imprintHashHex, nonceHex: value.nonceHex.toLowerCase() };
 };
 
 const asPayload = (value: unknown): SealedRecordPayload | undefined => {
@@ -1152,13 +1375,13 @@ const anchorDataMatches = (chain: Chain, data: string | undefined, sealHash: str
 
 /**
  * Records one party's anchor in the audit log, only after the platform's own read-only query shows the
- * transaction finalized carrying exactly the seal hash and sent by the wallet address named for the build
- * (`expectedSigner`, where the caller names one). An unfinalized, wrong-data, or someone else's
+ * transaction finalized carrying exactly the seal hash and sent by the wallet address bound to this
+ * party at build time (`expectedSigner`, always required). An unfinalized, wrong-data, or someone else's
  * transaction records nothing and credits nobody; anchoring stays optional and never blocks anything else.
  */
 export async function recordAnchorVerified(
   store: EncryptedDocumentStore,
-  input: { readonly party: Party; readonly chain: Chain; readonly txId: string; readonly expectedSigner?: string },
+  input: { readonly party: Party; readonly chain: Chain; readonly txId: string; readonly expectedSigner: string },
   reader: ChainAnchorReader,
 ): Promise<AnchorRecordOutcome> {
   const refuse = (reason: string, message: string, state: Records): AnchorRecordOutcome => ({ ok: false, reason, message, state });
@@ -1185,9 +1408,7 @@ export async function recordAnchorVerified(
   if (!anchorDataMatches(input.chain, status.data, records.sealHash)) {
     return refuse("data-mismatch", `The ${input.chain} transaction does not carry exactly the seal hash, so nothing was recorded.`, records);
   }
-  const signerVerified =
-    input.expectedSigner === undefined ||
-    (status.signer !== undefined && status.signer.toLowerCase() === input.expectedSigner.toLowerCase());
+  const signerVerified = status.signer !== undefined && status.signer.toLowerCase() === input.expectedSigner.toLowerCase();
   if (!signerVerified) {
     return refuse(
       "signer-mismatch",
@@ -1228,8 +1449,8 @@ export async function verifySealForRelease(store: EncryptedDocumentStore, reader
     payload.tokens[0].authority !== payload.tokens[1].authority &&
     payload.tokens[0].authority === records.tsaFirst &&
     payload.tokens[1].authority === records.tsaSecond &&
-    verifyTimestampToken(payload.tokens[0], payload.hashHex) &&
-    verifyTimestampToken(payload.tokens[1], payload.hashHex);
+    (await verifyTimestampToken(payload.tokens[0], payload.hashHex)) &&
+    (await verifyTimestampToken(payload.tokens[1], payload.hashHex));
   let anchorsVerified = true;
   for (const anchor of records.anchors) {
     const status = await anchorStatusOf(reader, anchor.chain, anchor.tx);
