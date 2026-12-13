@@ -32,6 +32,9 @@
 //   POST /api/disputes/:id/rounds/extension  a party asks to extend the deadline; both parties asking the same day extends it, session-gated
 //   POST /api/disputes/:id/release/failure-notice  a party's written notice that the step failed; it releases the dispute, session-gated
 //   GET  /api/disputes/:id/release/notices  the release notice issued to the signed-in party, when the dispute was released
+//   GET  /api/disputes/:id/sealed-record   the cost-penalty seal's party view (src/sealed.ts), session-gated; sealing happens on release
+//   POST /api/disputes/:id/sealed-record/(anchor-build|fake-wallet|anchor-record|ask-unseal)  a party's anchor and release-ask steps, session-gated
+//   POST /api/disputes/:id/sealed-record/unseal-by-order  local operator-dev step: record a tribunal's order releasing the seal
 //   POST /api/disputes/:id/clock           local operator-dev step: advance a filed dispute's clock; never on the public events route
 //   POST /api/disputes/:id/go-ahead-without  local operator-dev step: go ahead without the respondent once the joining deadline has passed
 //   GET|POST /api/disputes/:id/submissions  a filed dispute party's own scoped submissions (src/submissions.ts), session-gated
@@ -114,6 +117,22 @@ import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIn
 import { LocalFakeCompanyRegistry, type CompanyCheckResult } from "../src/verification.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
 import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
+import {
+  FakeEthereumWallet,
+  FakeSolanaWallet,
+  LocalFakeTimestampAuthority,
+  RecordedChainAnchorReader,
+  askToUnsealRecord,
+  buildAnchorTransaction,
+  buildEthereumAnchorTransaction,
+  buildSolanaMemoInstruction,
+  recordAnchorVerified,
+  sealRejectedProposal,
+  sealedRecordView,
+  unsealByTribunalOrder,
+  unsealJointly,
+  type ChainAnchorStatus,
+} from "../src/sealed.ts";
 import {
   AUTHORITY_STATEMENT,
   LocalFakeESignProvider,
@@ -1148,6 +1167,129 @@ export class DisputeObject extends DurableObject<AppEnv> {
       issuedAtMs: Date.now(),
     });
     await recordReleaseNotices(kvAdapter(this.ctx.storage.kv), entries);
+    if (state.terms.costPenalty) {
+      const proposal = this.readLiveProposal();
+      if (proposal !== undefined) {
+        await sealRejectedProposal({
+          store: this.documentStore(),
+          dispute: state,
+          proposalBytes: proposal.bytes,
+          proposalVersion: proposal.version,
+          day: state.closedOn,
+          authorities: [new LocalFakeTimestampAuthority("LocalFakeTSA1"), new LocalFakeTimestampAuthority("LocalFakeTSA2")],
+        }).catch(() => undefined);
+      }
+    }
+  }
+
+  /** The fake wallets' recorded anchor answers for this dispute, as a recorded-responses chain reader. */
+  private async fakeChainReader(): Promise<RecordedChainAnchorReader> {
+    const raw = this.ctx.storage.kv.get<string>("fakeChainAnchors");
+    let ethereum: Record<string, ChainAnchorStatus> = {};
+    let solana: Record<string, ChainAnchorStatus> = {};
+    if (raw !== undefined) {
+      try {
+        const parsed = JSON.parse(raw) as { ethereum?: Record<string, ChainAnchorStatus>; solana?: Record<string, ChainAnchorStatus> };
+        if (parsed.ethereum !== undefined) ethereum = parsed.ethereum;
+        if (parsed.solana !== undefined) solana = parsed.solana;
+      } catch {
+        ethereum = {};
+        solana = {};
+      }
+    }
+    return new RecordedChainAnchorReader({ ethereum, solana });
+  }
+
+  private async rememberFakeAnchor(chain: "Ethereum" | "Solana", txId: string, data: string): Promise<void> {
+    const raw = this.ctx.storage.kv.get<string>("fakeChainAnchors");
+    let parsed: { ethereum: Record<string, ChainAnchorStatus>; solana: Record<string, ChainAnchorStatus> } = { ethereum: {}, solana: {} };
+    if (raw !== undefined) {
+      try {
+        const stored = JSON.parse(raw) as { ethereum?: Record<string, ChainAnchorStatus>; solana?: Record<string, ChainAnchorStatus> };
+        parsed = { ethereum: stored.ethereum ?? {}, solana: stored.solana ?? {} };
+      } catch {
+        parsed = { ethereum: {}, solana: {} };
+      }
+    }
+    if (chain === "Ethereum") parsed.ethereum[txId] = { finalized: true, data };
+    else parsed.solana[txId] = { finalized: true, data };
+    this.ctx.storage.kv.put("fakeChainAnchors", JSON.stringify(parsed));
+  }
+
+  /**
+   * The sealed-record routes inside this dispute's object, called by a party (x-acting-as) or, for a
+   * tribunal order, the operator: the party-facing seal view, the built anchor transaction for the
+   * party's own wallet, the dev fake-wallet signing step, recording an anchor only once the read-only
+   * query shows it finalized with the seal hash, and release on a joint ask or a tribunal's order.
+   */
+  private async sealedRecord(request: Request, action: string | undefined): Promise<Response> {
+    const caller = request.headers.get(ACTING_AS);
+    const store = this.documentStore();
+    if (action === undefined) {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "the sealed record is read by a party of this dispute" }, 403);
+      await this.issueReleaseNotices(await this.stateNow()).catch(() => undefined);
+      return json({ sealed: await sealedRecordView(store) });
+    }
+    if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+    let body: Record<string, unknown> = {};
+    if (raw.trim() !== "") {
+      try {
+        body = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return json({ error: "not JSON" }, 400);
+      }
+    }
+    if (action === "unseal-by-order") {
+      if (caller !== "Operator") return json({ error: "only the operator records a tribunal's order here" }, 403);
+      const outcome = await unsealByTribunalOrder(store, await this.fakeChainReader(), body.meritsDecided === true);
+      if (!outcome.ok) return json({ ok: false, error: outcome.message, sealed: await sealedRecordView(store) }, 409);
+      return json({ ok: true, sealed: await sealedRecordView(store), proposalBytes: outcome.proposalBytes, reason: outcome.reason });
+    }
+    if (caller !== "Claimant" && caller !== "Respondent") return json({ error: "this sealed-record step is for a party of this dispute" }, 403);
+    const party = caller;
+    if (action === "ask-unseal") {
+      const asked = await askToUnsealRecord(store, party);
+      if (!asked.ok) return json({ ok: false, error: asked.message, sealed: await sealedRecordView(store) }, 409);
+      const released = await unsealJointly(store, await this.fakeChainReader());
+      return json({
+        ok: true,
+        sealed: await sealedRecordView(store),
+        releasedProposalBytes: released.ok ? released.proposalBytes : undefined,
+      });
+    }
+    const chain = body.chain === "Solana" ? "Solana" : body.chain === "Ethereum" ? "Ethereum" : undefined;
+    if (chain === undefined) return json({ error: "an anchor step names its chain: Ethereum or Solana" }, 400);
+    const ethereumFromAddress = typeof body.ethereumFromAddress === "string" ? body.ethereumFromAddress : undefined;
+    if (action === "anchor-build") {
+      const built = await buildAnchorTransaction(store, { party, chain, ethereumFromAddress });
+      if (!built.ok) return json({ ok: false, error: built.message }, 409);
+      return json({ ok: true, tx: built.tx, walletRoutes: built.walletRoutes, suggestion: built.suggestion });
+    }
+    if (action === "fake-wallet") {
+      const record = await store.recordsState();
+      if (chain === "Ethereum") {
+        const tx = buildEthereumAnchorTransaction({ hashHex: record.sealHash, fromAddress: ethereumFromAddress ?? "" });
+        if (tx === undefined) return json({ ok: false, error: "the dev fake wallet needs this party's Ethereum wallet address to build the self-send; nothing was signed" }, 409);
+        const txId = await new FakeEthereumWallet("injected").send(tx);
+        await this.rememberFakeAnchor("Ethereum", txId, tx.data);
+        return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built transaction in its own wallet." });
+      }
+      const ix = buildSolanaMemoInstruction(record.sealHash);
+      if (ix === undefined) return json({ ok: false, error: "there is no sealed hash to anchor; nothing was signed" }, 409);
+      const txId = await new FakeSolanaWallet("wallet-standard").send(ix);
+      await this.rememberFakeAnchor("Solana", txId, ix.dataText);
+      return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built Memo instruction in its own wallet." });
+    }
+    if (action === "anchor-record") {
+      const txId = typeof body.txId === "string" ? body.txId : "";
+      const outcome = await recordAnchorVerified(store, { party, chain, txId }, await this.fakeChainReader());
+      if (!outcome.ok) return json({ ok: false, error: outcome.message, sealed: await sealedRecordView(store) }, 409);
+      return json({ ok: true, sealed: await sealedRecordView(store) });
+    }
+    return json({ error: "no such sealed-record step" }, 404);
   }
 
   private async applyPayEvent(party: Party): Promise<{ readonly ok: boolean; readonly state: Dispute }> {
@@ -2626,6 +2768,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const entry = await releaseNoticeFor(kvAdapter(this.ctx.storage.kv), this.ctx.id.toString(), caller);
       return json({ notices: entry === undefined ? [] : [entry] });
     }
+    const sealedRoute = /^\/api\/disputes\/[^/]+\/sealed-record(?:\/(anchor-build|fake-wallet|anchor-record|ask-unseal|unseal-by-order))?$/.exec(new URL(request.url).pathname);
+    if (sealedRoute !== null) return this.sealedRecord(request, sealedRoute[1]);
     if (request.method === "GET") return json({ state: this.partyStateView(await this.runtime.runPromise(current())) });
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
@@ -3683,6 +3827,61 @@ export default {
         }
       }
       return answer;
+    }
+    const sealedMatch = /^\/api\/disputes\/([^/]+)\/sealed-record(?:\/(anchor-build|fake-wallet|anchor-record|ask-unseal|unseal-by-order))?$/.exec(url.pathname);
+    if (sealedMatch) {
+      const id = sealedMatch[1] ?? "";
+      const action = sealedMatch[2];
+      if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
+      const record = await registryLookup(env, id);
+      if (record === undefined) return json({ error: "no such filed dispute; the sealed record is for a filed dispute's parties" }, 404);
+      let stub: DurableObjectStub;
+      try {
+        stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
+      } catch {
+        return json({ error: "no such dispute" }, 404);
+      }
+      const suffix = action === undefined ? "" : `/${action}`;
+      if (action === "unseal-by-order") {
+        if (!localOnly) {
+          return json(
+            { error: "recording a tribunal's order is a local operator-dev step in this emulator; production tribunal-order intake is blocked on the owner" },
+            403,
+          );
+        }
+        if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+        if (request.headers.get(ACTING_AS) !== "Operator") {
+          return json({ error: "only the operator records a tribunal's order here; nothing was released" }, 403);
+        }
+        const text = await request.text();
+        if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+        return stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}/sealed-record/unseal-by-order`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: "Operator" },
+            body: text,
+          }),
+        );
+      }
+      if (action === "fake-wallet" && !localOnly) {
+        return json({ error: "the fake wallet is a local dev step in this emulator; in production the party signs the built anchor transaction in its own wallet" }, 403);
+      }
+      const gate = partyForRecord(await sessionUserFor(request, env), record);
+      if ("response" in gate) return gate.response;
+      if (action === undefined) {
+        if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+        return stub.fetch(new Request(`http://dispute/api/disputes/${id}/sealed-record`, { headers: { [ACTING_AS]: gate.party } }));
+      }
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      const text = await request.text();
+      if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      return stub.fetch(
+        new Request(`http://dispute/api/disputes/${id}/sealed-record${suffix}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          body: text,
+        }),
+      );
     }
     const roundsMatch = /^\/api\/disputes\/([^/]+)\/(rounds|release)\/(respond|extension|failure-notice|notices)$/.exec(url.pathname);
     if (roundsMatch) {

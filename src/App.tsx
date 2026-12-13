@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
@@ -30,6 +30,11 @@ import {
   loadGeminiRealAllowed,
   loadProposal,
   loadReleaseNotices,
+  askToUnseal,
+  buildChainAnchor,
+  fakeWalletAnchor,
+  loadSealedRecord,
+  recordChainAnchor,
   loadSettlementAgreement,
   loadAward,
   loadAwardDisclosure,
@@ -79,6 +84,7 @@ import {
   type RosterView,
   type PaymentCheckout,
   type ReleaseNotice,
+  type SealedRecordView,
   type RespondentNotice,
   type SettlementAgreementView,
   type AwardView,
@@ -236,6 +242,13 @@ export function App() {
   const [extensionUntil, setExtensionUntil] = useState("");
   const [roundsMessage, setRoundsMessage] = useState<string>();
   const [releaseNotices, setReleaseNotices] = useState<readonly ReleaseNotice[]>([]);
+  const [sealedView, setSealedView] = useState<SealedRecordView>();
+  const [sealedMessage, setSealedMessage] = useState<string>();
+  const [anchorBuildText, setAnchorBuildText] = useState<string>();
+  const [anchorChain, setAnchorChain] = useState<"Ethereum" | "Solana">("Ethereum");
+  const [ethereumWalletAddress, setEthereumWalletAddress] = useState("");
+  const [anchorTxId, setAnchorTxId] = useState("");
+  const [releasedProposalBytes, setReleasedProposalBytes] = useState<string>();
   const [authorityConfirmed, setAuthorityConfirmed] = useState(false);
   const [companyLegalName, setCompanyLegalName] = useState("");
   const [signMessage, setSignMessage] = useState<string>();
@@ -663,6 +676,57 @@ export function App() {
       setDispute(answer);
       setRoundsMessage("Your written notice that the step has failed is recorded and releases the dispute: each party is free to go to arbitration or court.");
       setReleaseNotices(await loadReleaseNotices(id));
+    });
+
+  const doLoadSealedRecord = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setSealedView(await loadSealedRecord(id));
+    });
+
+  const doBuildAnchor = (chain: "Ethereum" | "Solana") =>
+    run(async () => {
+      if (id === undefined) return;
+      setAnchorChain(chain);
+      const built = await buildChainAnchor(id, chain, chain === "Ethereum" ? ethereumWalletAddress.trim() : undefined);
+      setAnchorBuildText(
+        `${chain} anchor built for your own wallet (sign and pay there; the platform holds no wallet and pays no fees), via ${built.walletRoutes.join(" or ")}:\n${JSON.stringify(built.tx)}\n${built.suggestion}`,
+      );
+      setSealedMessage(`The ${chain} anchor transaction is built above. Sign it in your own wallet, then record its transaction id below; nothing is recorded until the platform's own read-only query shows it finalized carrying exactly the seal hash.`);
+    });
+
+  const doFakeWalletAnchor = (chain: "Ethereum" | "Solana") =>
+    run(async () => {
+      if (id === undefined) return;
+      setAnchorChain(chain);
+      const txId = await fakeWalletAnchor(id, chain, chain === "Ethereum" ? ethereumWalletAddress.trim() : undefined);
+      setAnchorTxId(txId);
+      setSealedView(await recordChainAnchor(id, chain, txId));
+      setSealedMessage(
+        `Dev fake wallet only: no real transaction was signed or sent. The fake ${chain} transaction ${txId} stands finalized in this local build and is recorded as this party's anchor. Anchoring is optional and blocks nothing.`,
+      );
+    });
+
+  const doRecordAnchorTx = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const txId = anchorTxId.trim();
+      if (txId === "") throw new Error("Paste the transaction id from your own wallet first; nothing was recorded.");
+      setSealedView(await recordChainAnchor(id, anchorChain, txId));
+      setSealedMessage(`This party's ${anchorChain} anchor is recorded: the platform's own read-only query showed it finalized carrying exactly the seal hash.`);
+    });
+
+  const doAskToUnseal = () =>
+    run(async () => {
+      if (id === undefined) return;
+      const answer = await askToUnseal(id);
+      setSealedView(answer.sealed);
+      if (answer.releasedProposalBytes !== undefined) setReleasedProposalBytes(answer.releasedProposalBytes);
+      setSealedMessage(
+        answer.releasedProposalBytes !== undefined
+          ? "Both parties have now asked, so the sealed record is released below. It was released only after its timestamp tokens and every recorded anchor were re-verified."
+          : "Your ask to release the sealed record is recorded. It is released only when both parties have asked, or on a tribunal's order after the merits are decided.",
+      );
     });
 
   const doSignProposal = () =>
@@ -1989,6 +2053,102 @@ export function App() {
                     <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void run(async () => { if (id !== undefined) setReleaseNotices(await loadReleaseNotices(id)); })}>
                       Show my release notice
                     </button>
+                  )}
+                  {dispute.terms.costPenalty && (
+                    <div className="flex flex-col gap-2" data-testid="sealed-record">
+                      <h3 className="font-semibold">Sealed record of the rejected proposal</h3>
+                      <p>
+                        This clause opted into the cost penalty, so the final proposal stands sealed for a later tribunal: its salted hash (SHA-256 of the proposal
+                        with a random salt kept beside the seal) is in the audit log, timestamped by two independent authorities. Only that hash ever left the
+                        platform. The sealed proposal itself is shown to nobody until it is released on both parties&apos; joint request, or on a tribunal&apos;s
+                        order after the merits are decided.
+                      </p>
+                      {sealedView === undefined ? (
+                        <button type="button" data-testid="load-sealed-record" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadSealedRecord()}>
+                          Show the sealed record
+                        </button>
+                      ) : !sealedView.exists ? (
+                        <p data-testid="sealed-record-none">No sealed record stands for this dispute.</p>
+                      ) : sealedView.released ? (
+                        <div className="flex flex-col gap-1">
+                          <p data-testid="sealed-record-released">
+                            The sealed record was released ({sealedView.releaseReason === "TribunalOrder" ? "tribunal's order after the merits" : "both parties' joint request"}).
+                          </p>
+                          {releasedProposalBytes !== undefined && (
+                            <pre style={{ whiteSpace: "pre-wrap" }} data-testid="released-proposal">{releasedProposalBytes}</pre>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          <p data-testid="sealed-record-hash">
+                            Salted seal hash: {sealedView.hashHex}. Timestamped by {sealedView.tsaAuthorities.join(" and ")}
+                            {sealedView.devFakeTsa ? " (local dev fake authorities in this build; the real public timestamping authorities are an owner setup step)" : ""}.
+                          </p>
+                          {sealedView.anchors.length > 0 ? (
+                            <ul className="list-disc pl-6" data-testid="sealed-anchors">
+                              {sealedView.anchors.map((anchor) => (
+                                <li key={`${anchor.chain}:${anchor.tx}`}>{anchor.chain} anchor by {anchor.party}: {anchor.tx} (finalized, carrying exactly the seal hash)</li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p>No on-chain anchor is recorded. Anchoring is optional and never blocks the seal or its release.</p>
+                          )}
+                          <label htmlFor="ethereum-wallet-address">
+                            Your own Ethereum wallet address (for the self-send anchor; use a fresh wallet)
+                            <input
+                              id="ethereum-wallet-address"
+                              data-testid="ethereum-wallet-address"
+                              type="text"
+                              className="ml-2 rounded border px-2 py-1"
+                              value={ethereumWalletAddress}
+                              onChange={(e) => setEthereumWalletAddress(e.target.value)}
+                            />
+                          </label>
+                          <div className="flex flex-row flex-wrap gap-2">
+                            <button type="button" data-testid="anchor-ethereum" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doBuildAnchor("Ethereum")}>
+                              Anchor on Ethereum
+                            </button>
+                            <button type="button" data-testid="anchor-solana" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doBuildAnchor("Solana")}>
+                              Anchor on Solana
+                            </button>
+                          </div>
+                          <p>
+                            The platform builds the transaction (Ethereum: a zero-value self-send whose data is the hash; Solana: a Memo instruction) and you sign
+                            and pay in your own wallet — Ethereum by an injected wallet or WalletConnect, Solana by a wallet-standard wallet or Mobile Wallet
+                            Adapter. The platform holds no wallet and pays no fees. The transaction carries the salted hash only: no platform name and no
+                            dispute id. Use a fresh wallet, because the transaction publicly ties that address to a timestamp.
+                          </p>
+                          <div className="flex flex-row flex-wrap gap-2">
+                            <button type="button" data-testid="fake-wallet-ethereum" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doFakeWalletAnchor("Ethereum")}>
+                              Dev only: fake-wallet Ethereum anchor
+                            </button>
+                            <button type="button" data-testid="fake-wallet-solana" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doFakeWalletAnchor("Solana")}>
+                              Dev only: fake-wallet Solana anchor
+                            </button>
+                          </div>
+                          {anchorBuildText !== undefined && <pre style={{ whiteSpace: "pre-wrap" }} data-testid="anchor-build">{anchorBuildText}</pre>}
+                          <label htmlFor="anchor-tx-id">
+                            Transaction id from your own wallet ({anchorChain})
+                            <input
+                              id="anchor-tx-id"
+                              data-testid="anchor-tx-id"
+                              type="text"
+                              className="ml-2 rounded border px-2 py-1"
+                              value={anchorTxId}
+                              onChange={(e) => setAnchorTxId(e.target.value)}
+                            />
+                          </label>
+                          <button type="button" data-testid="record-anchor" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRecordAnchorTx()}>
+                            Record this anchor transaction
+                          </button>
+                          <button type="button" data-testid="ask-unseal" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAskToUnseal()}>
+                            Ask to release the sealed record
+                          </button>
+                          <p>Release asks standing: {sealedView.unsealAsks.join(", ") || "none yet"}. A tribunal&apos;s order releases it instead, only after the merits are decided.</p>
+                        </div>
+                      )}
+                      {sealedMessage !== undefined && <p role="status" data-testid="sealed-result">{sealedMessage}</p>}
+                    </div>
                   )}
                 </div>
               )}
