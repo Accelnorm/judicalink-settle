@@ -30,7 +30,6 @@ import models.* from "./models"
 import fees.* from "./fees"
 import clause.* from "./clause"
 type Phase = Draft | Invited | Filed | Served | Open | Drafting | Proposed | Delivered | Settled | Released | Awarded
-type Channel = PersonSession | ApiToken
 type DisputeKind = Safe | TermSheet | Msa | Saas | Services | Consumer | Employment | OtherKind
 type Filing = {
   kind: DisputeKind, claimantInUs: bool, respondentInUs: bool, underClause: bool, terms: ClauseTerms,
@@ -988,16 +987,22 @@ pure val eval_witness_sometimesAwardWithoutRespondentBothVerified = (("file", Cl
 
 ### A binding act comes from a verified person, never from an API token
 
-Each event carries the channel it arrived by: a person's own web
-session (`PersonSession`) or an API token (`ApiToken`). Signing,
-consenting to Mode D by adopting the award, agreeing to the process
-when there is no clause, paying the fee, acknowledging the notice and
-filing itself are refused when they arrive by token; setting or
-changing private limits, which live with the submissions, is refused
-by token at that same boundary. A token acts only as the person who
-created it, in that person's party role, and every token act is
+Each binding event carries the channel it arrived by: a person's own
+web session (`PersonSession`) or an API token (`ApiToken`); the
+non-binding events carry none. The binding transitions are filing,
+agreeing to the process when there is no clause, acknowledging the
+notice, paying the fee, signing, and the assigned arbitrator's
+adopting a Mode D award: each one's `can…` guard takes a channel and
+requires `PersonSession`, so no act arriving by token can satisfy any
+of them, while the same act by the person's own session can. Adopting
+is the arbitrator's act, not a party consenting to Mode D. Setting or
+changing private limits is not a dispute transition: the submissions
+spec's `canSetPrivateLimit` guard requires `PersonSession` at that
+boundary instead. A token act the rules do allow acts only as the
+person who created the token, in that person's party role, and is
 recorded in the audit log beside the dispute with the token's id and
-the person it belongs to. For a binding act the API answers with a
+the person it belongs to; `tokenActAllowed` states those three conditions
+before the act is taken. For a binding act the API answers with a
 single-use, expiring human-step link for the person, who opens it
 signed in as themselves and acts in the web app; the link alone grants
 nothing. What a party may do next over the API is the spec's own
@@ -1006,12 +1011,34 @@ second ruleset.
 
 ```quint
 pure def bindingChannelOk(c: Channel): bool = c == PersonSession
-pure val bindingActions: Set[str] = Set("file", "agree", "acknowledge", "pay", "sign", "adopt", "setPrivateLimit", "consentModeD")
+pure val bindingActions: Set[str] = Set("file", "agree", "acknowledge", "pay", "sign", "adopt", "setPrivateLimit")
 pure def tokenMay(kind: str, c: Channel): bool = c == PersonSession or not(bindingActions.contains(kind))
-pure def lawTokenChannelNeverBinds(c: Channel): bool = c == ApiToken implies not(bindingChannelOk(c))
-pure def lawTokenMayOnlyNonBinding(kind: str, c: Channel): bool =
-  (c == ApiToken and bindingActions.contains(kind)) implies not(tokenMay(kind, c))
-pure def lawPersonChannelMayBind(c: Channel): bool = c == PersonSession implies tokenMay("sign", c)
-pure def sometimesBindingByPersonChannel(d: Dispute): bool = d.phase == Settled
+type TokenAct = { kind: str, channel: Channel, creator: Actor, actor: Actor, audited: bool }
+pure def tokenActAllowed(a: TokenAct): bool =
+  tokenMay(a.kind, a.channel) and a.actor == a.creator and (a.channel == ApiToken implies a.audited)
+pure def lawTokenChannelNeverBinds(d: Dispute, by: Actor, filing: Filing): bool =
+  not(canFile(d, by, filing, ApiToken)) and not(canAgree(d, by, ApiToken)) and not(canPay(d, by, ApiToken))
+    and not(canAcknowledge(d, by, ApiToken)) and not(canSign(d, by, true, ApiToken)) and not(canAdopt(d, by, ApiToken))
+pure def lawTokenMayOnlyNonBinding(a: TokenAct): bool =
+  (a.channel == ApiToken and bindingActions.contains(a.kind)) implies not(tokenActAllowed(a))
+pure def lawPersonChannelMayBind(d: Dispute, by: Actor, a: TokenAct): bool =
+  (a.channel == PersonSession and a.kind == "pay" and a.actor == a.creator and canPay(d, by, PersonSession))
+    implies (tokenActAllowed(a) and not(canPay(d, by, ApiToken)))
+pure def lawTokenActOnlyAsCreator(a: TokenAct): bool =
+  (tokenActAllowed(a) and a.channel == ApiToken) implies a.actor == a.creator
+pure def lawTokenActIsAudited(a: TokenAct): bool =
+  (tokenActAllowed(a) and a.channel == ApiToken) implies a.audited
+pure val aValues = Set(
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true },
+  { kind: "sign", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true },
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Respondent, audited: true },
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: false },
+  { kind: "pay", channel: PersonSession, creator: Claimant, actor: Claimant, audited: true },
+  { kind: "setPrivateLimit", channel: ApiToken, creator: Respondent, actor: Respondent, audited: true }
+)
+pure def sometimesBindingByPersonChannel(d: Dispute): bool =
+  d.phase == Settled and bothParties(d.signatures)
+    and d.log.includes(SignedEntry({ signer: Claimant, version: d.current.version, authority: true }))
+    and d.log.includes(SignedEntry({ signer: Respondent, version: d.current.version, authority: true }))
 pure val eval_witness_sometimesBindingByPersonChannel = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false), PersonSession), ("pay", Claimant, PersonSession), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent, PersonSession), ("pay", Respondent, PersonSession), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("sign", Claimant, true, PersonSession), ("sign", Respondent, true, PersonSession))
 ```

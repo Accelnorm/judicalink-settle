@@ -157,6 +157,25 @@ pure def citesOnlySharedRecord(docs: List[Doc], evidence: List[int]): bool =
 > costs me nothing, and so that both of us learn when a proposal is one we
 > had each already said we would take.
 
+### Setting a private limit needs the person's own session, never a token
+
+The channel an act arrived by is a person's own web session
+(`PersonSession`) or an API token (`ApiToken`); the type lives here so
+the dispute spec, which imports this spec, reads binding guards on the
+same channel. Setting or changing a private limit is refused by token
+at this boundary: `canSetPrivateLimit` requires `PersonSession` and a
+party.
+
+```quint
+type Channel = PersonSession | ApiToken
+pure def canSetPrivateLimit(channel: Channel, by: Actor): bool = channel == PersonSession and isParty(by)
+pure def lawTokenNeverSetsPrivateLimit(channel: Channel, by: Actor): bool =
+  canSetPrivateLimit(channel, by) implies channel == PersonSession
+pure def lawPersonMaySetPrivateLimit(by: Actor): bool =
+  isParty(by) implies canSetPrivateLimit(PersonSession, by)
+pure val channelValues = Set(PersonSession, ApiToken)
+```
+
 ### A private limit is a secret
 
 `vibestack check` refuses any spec in which a limit, or anything computed
