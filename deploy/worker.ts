@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/dispute.md, "At most 3 rounds"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Deal terms can't change the merits number"; spec/dispute.md, "Both parties receive the same proposal"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/providers.md, "Story: Switch a provider on for customer data"; spec/records.md, "A demo upload is deleted within 7 days"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A Mode D award waits for both companies' verification or the arbitrator's recorded decision"; spec/dispute.md, "Above the threshold, a Mode B signature waits for that party's company verification"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/dispute.md, "At most 3 rounds"; spec/submissions.md, "A party sees the shared record and its own confidential material, never the other side's"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
 // The Cloudflare Worker: one durable object per dispute (design doc section 14), each holding that dispute's state
 // machine in its own SQLite-backed storage through the shell of src/dispute.vibe.
 //
@@ -103,7 +103,8 @@ import {
 } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
 import { otherProvider, type Provider } from "../gen/models.ts";
-import { advocateInput, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
+import { boundSigner, canBindAnchorSigner } from "../gen/records.ts";
+import { advocateInput, canSetPrivateLimit, citesOnlySharedRecord, meritsInput } from "../gen/submissions.ts";
 import {
   ACTING_AS,
   actingAs,
@@ -128,14 +129,16 @@ import {
   consumeRateLimit,
   createApiToken,
   deletePendingFiling,
-  DEMO_TOKEN_SECRET,
+  demoTokenFor,
   fingerprintOf,
   humanStepOf,
   HUMAN_STEP_MS,
+  idemClaim,
   idemGet,
   idemPut,
   idempotencyKeyOf,
   listApiTokens,
+  markCurrentHumanStepUsed,
   markHumanStepUsed,
   mintHumanStep,
   pendingFilingOf,
@@ -143,6 +146,7 @@ import {
   revokeApiToken,
   tokenAllowsDispute,
   tokenViewOf,
+  type IdempotencyRecord,
   type TokenAuth,
 } from "../src/apitokens.ts";
 import {
@@ -160,14 +164,14 @@ import {
   type TokenAuditEntry,
 } from "../src/partyapi.ts";
 import { partyApiOpenApi } from "../src/openapi.ts";
-import { PLATFORM_RULES_VERSIONS, rulesTextHash } from "../src/clauseContent.ts";
+import { PLATFORM_RULES_VERSIONS, rulesTextHash, rulesTextToServe } from "../src/clauseContent.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
 import { EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
-import { FakePaymentProvider, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
+import { FakePaymentProvider, PAYMENT_CURRENCY, createCheckoutFor, handlePaymentWebhook, paymentIntentOf, shareFor, type Party } from "../src/payments.ts";
 import { LocalFakeCompanyRegistry, type CompanyCheckResult } from "../src/verification.ts";
 import { buildDevNotice, devNoticesFor, parseNoticeMethod, recordDevNotice, type DevNoticeEntry } from "../src/notices.ts";
 import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseReasonOf } from "../src/releases.ts";
@@ -450,6 +454,17 @@ const readJsonBody = async (request: Request, max: number): Promise<{ ok: true; 
 
 /** The registry: accounts and sessions (src/acting.auth.ts), the Platform Rules versions in force, and the index of filed disputes by party. */
 export class RegistryObject extends DurableObject {
+  private idemTail: Promise<unknown> = Promise.resolve();
+
+  private serializedIdem<T>(run: () => Promise<T>): Promise<T> {
+    const current = this.idemTail.then(run, run);
+    this.idemTail = current.then(
+      () => undefined,
+      () => undefined,
+    );
+    return current;
+  }
+
   private store(): StorageAdapter {
     return kvAdapter(this.ctx.storage.kv);
   }
@@ -469,10 +484,10 @@ export class RegistryObject extends DurableObject {
     return seeded;
   }
 
-  private async rulesText(version: number): Promise<string | undefined> {
+  private async rulesText(version: number, textHash: number): Promise<string | undefined> {
     const stored = await this.store().get(`${RULEBOOK_TEXT_PREFIX}${version}`);
-    if (stored !== undefined) return stored;
-    return PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
+    const bundled = PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
+    return rulesTextToServe(stored, bundled, textHash);
   }
 
   private async rulesAnswer(versionParam: string | null): Promise<Response> {
@@ -481,12 +496,12 @@ export class RegistryObject extends DurableObject {
       const version = Number(versionParam);
       const known = rules.versions.find((item) => item.number === version);
       if (!Number.isSafeInteger(version) || known === undefined) return json({ error: "no such Platform Rules version" }, 404);
-      const text = await this.rulesText(version);
+      const text = await this.rulesText(version, known.textHash);
       return json({ version, textHash: known.textHash, ...(text === undefined ? {} : { text }) });
     }
     const versions = [];
     for (const item of rules.versions) {
-      const text = await this.rulesText(item.number);
+      const text = await this.rulesText(item.number, item.textHash);
       versions.push({ number: item.number, textHash: item.textHash, ...(text === undefined ? {} : { text }) });
     }
     return json({ version: inForce(rules), versions });
@@ -676,23 +691,44 @@ export class RegistryObject extends DurableObject {
     if (path === "/apiidem" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
-      const input = body.value as { tokenId?: unknown; key?: unknown; record?: never } | null;
+      const input = body.value as { tokenId?: unknown; key?: unknown; record?: IdempotencyRecord } | null;
       if (typeof input?.tokenId !== "string" || typeof input?.key !== "string" || input.record === undefined) return json({ error: "an idempotency record is required" }, 400);
-      await idemPut(store, input.tokenId, input.key, input.record);
+      const tokenId = input.tokenId;
+      const idemKey = input.key;
+      const record = input.record;
+      await this.serializedIdem(() => idemPut(store, tokenId as string, idemKey as string, record as IdempotencyRecord));
       return json({ stored: true });
+    }
+    if (path === "/apiidem/claim" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = body.value as { tokenId?: unknown; key?: unknown; fingerprint?: unknown; nowMs?: unknown } | null;
+      if (typeof input?.tokenId !== "string" || typeof input?.key !== "string" || typeof input?.fingerprint !== "string") return json({ error: "an idempotency claim is required" }, 400);
+      const nowMs = typeof input.nowMs === "number" && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now();
+      const claim = await this.serializedIdem(() => idemClaim(store, input.tokenId as string, input.key as string, input.fingerprint as string, nowMs));
+      return json({ claim });
     }
     if (path === "/api-humanstep" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
-      const input = body.value as { disputeId?: unknown; kind?: unknown; party?: unknown; expiresAtMs?: unknown } | null;
+      const input = body.value as { disputeId?: unknown; kind?: unknown; party?: unknown; expiresAtMs?: unknown; nowMs?: unknown } | null;
       if (typeof input?.disputeId !== "string" || typeof input?.kind !== "string" || typeof input?.party !== "string" || typeof input?.expiresAtMs !== "number") {
         return json({ error: "a human step is required" }, 400);
       }
-      return json(await mintHumanStep(store, { disputeId: input.disputeId, kind: input.kind, party: input.party, expiresAtMs: input.expiresAtMs }));
+      const nowMs = typeof input.nowMs === "number" && Number.isSafeInteger(input.nowMs) ? input.nowMs : input.expiresAtMs - HUMAN_STEP_MS;
+      return json(await mintHumanStep(store, { disputeId: input.disputeId, kind: input.kind, party: input.party, expiresAtMs: input.expiresAtMs }, nowMs));
     }
     if (path === "/api-humanstep" && request.method === "GET") {
       const record = await humanStepOf(store, url.searchParams.get("token") ?? "", Number(url.searchParams.get("nowMs") ?? Date.now()));
       return record === undefined ? json({ error: "no such, used or expired human-step link" }, 404) : json({ record });
+    }
+    if (path === "/api-humanstep/invalidate" && request.method === "POST") {
+      const body = await readJsonBody(request, MAX_BODY_BYTES);
+      if (!body.ok) return body.response;
+      const input = body.value as { disputeId?: unknown; kind?: unknown; party?: unknown } | null;
+      if (typeof input?.disputeId !== "string" || typeof input?.kind !== "string" || typeof input?.party !== "string") return json({ error: "a human step is required" }, 400);
+      await markCurrentHumanStepUsed(store, input.disputeId, input.kind, input.party);
+      return json({ invalidated: true });
     }
     if (path === "/api-humanstep/used" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
@@ -838,6 +874,9 @@ const SUBMISSION_VIEWER = "x-submission-viewer";
 export class DisputeObject extends DurableObject<AppEnv> {
   /** Set at each fetch entry: real public timestamp/RPC services, or the localhost dev fakes. Defaults real, so a deployment that never says otherwise seals for real. */
   private sealRealMode = true;
+
+  /** The one document store of this object, built once: every route of this dispute goes through the same store instance over the same storage. */
+  private documentStoreInstance: EncryptedDocumentStore | undefined;
 
   private readonly runtime = ManagedRuntime.make(
     Layer.provide(dispute, KeyValueStore.layerStorage(() => storageOver(this.ctx.storage.kv))),
@@ -1224,7 +1263,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private documentStore(): EncryptedDocumentStore {
-    return new EncryptedDocumentStore(kvAdapter(this.ctx.storage.kv));
+    this.documentStoreInstance ??= new EncryptedDocumentStore(kvAdapter(this.ctx.storage.kv));
+    return this.documentStoreInstance;
   }
 
   private uploadsAnswer(documents: unknown, amount: number | undefined, deletionLog: unknown, status = 200): Response {
@@ -1605,10 +1645,12 @@ export class DisputeObject extends DurableObject<AppEnv> {
    */
   /**
    * Binds a wallet address to a party for one chain's anchors, called only after a build succeeded (so
-   * the address is well-formed and a seal stands): an address already bound to the other party cannot
-   * be bound again, and a party may correct their bound address only until their first anchor on that
-   * chain is recorded, after which the bound address stands for good. Returns the refusal message
-   * where binding is refused.
+   * the address is well-formed and a seal stands), through the records machine's own guard
+   * (`canBindAnchorSigner`, spec/records.md, "An on-chain anchor is recorded only for the seal's own
+   * hash, once finalized"): an address already bound to the other party cannot be bound again, and a
+   * party may correct their bound address only until their first anchor on that chain is recorded,
+   * after which the bound address stands for good. Returns the refusal message where binding is
+   * refused; callers build and send nothing where it refuses.
    */
   private async bindAnchorSigner(
     party: "Claimant" | "Respondent",
@@ -1616,21 +1658,22 @@ export class DisputeObject extends DurableObject<AppEnv> {
     address: string,
     store: EncryptedDocumentStore,
   ): Promise<string | undefined> {
-    const equals = (a: string, b: string): boolean => (chain === "Ethereum" ? a.toLowerCase() === b.toLowerCase() : a === b);
-    const otherParty = party === "Claimant" ? "Respondent" : "Claimant";
-    const otherBound = this.ctx.storage.kv.get<string>(`anchorSigner:${otherParty}:${chain}`);
-    if (otherBound !== undefined && equals(otherBound, address)) {
-      return `That ${chain} wallet address is already bound to the other party's anchor for this dispute: a wallet can anchor for one party only, so nothing was built for it here.`;
-    }
-    const mine = this.ctx.storage.kv.get<string>(`anchorSigner:${party}:${chain}`);
-    if (mine !== undefined && equals(mine, address)) return undefined;
-    if (mine !== undefined) {
-      const records = await store.recordsState();
-      if (records.anchors.some((anchor) => anchor.party === party && anchor.chain === chain)) {
+    const signer = chain === "Ethereum" ? address.toLowerCase() : address;
+    const records = await store.recordsState();
+    if (!canBindAnchorSigner(records, "Platform", party, chain, signer)) {
+      const otherParty = party === "Claimant" ? "Respondent" : "Claimant";
+      if (records.anchorSigners.some((binding) => binding.party === otherParty && binding.chain === chain && binding.signer === signer)) {
+        return `That ${chain} wallet address is already bound to the other party's anchor for this dispute: a wallet can anchor for one party only, so nothing was built for it here.`;
+      }
+      if (boundSigner(records, party, chain) !== signer && records.anchors.some((anchor) => anchor.party === party && anchor.chain === chain)) {
         return `This party already recorded a ${chain} anchor from their bound wallet address, so that address stands for this dispute and no different one can be bound.`;
       }
+      return `That ${chain} wallet address cannot be bound to this party's anchor for this dispute while the record stands as it does, so nothing was built for it here.`;
     }
-    this.ctx.storage.kv.put(`anchorSigner:${party}:${chain}`, address);
+    const next = await store.applyRecordsEvent({ type: "bindAnchorSigner", party, chain, signer }, "Platform");
+    if (boundSigner(next, party, chain) !== signer) {
+      return `That ${chain} wallet address cannot be bound to this party's anchor for this dispute while the record stands as it does, so nothing was built for it here.`;
+    }
     return undefined;
   }
 
@@ -1700,22 +1743,25 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (chain === "Ethereum") {
         const tx = buildEthereumAnchorTransaction({ hashHex: record.sealHash, fromAddress: ethereumFromAddress ?? "" });
         if (tx === undefined) return json({ ok: false, error: "the dev fake wallet needs this party's Ethereum wallet address to build the self-send; nothing was signed" }, 409);
+        const refused = await this.bindAnchorSigner(party, "Ethereum", tx.from, store);
+        if (refused !== undefined) return json({ ok: false, error: refused }, 409);
         const txId = await new FakeEthereumWallet("injected").send(tx);
         await this.rememberFakeAnchor("Ethereum", txId, tx.data, tx.from);
-        await this.bindAnchorSigner(party, "Ethereum", tx.from, store);
         return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built transaction in its own wallet." });
       }
       const ix = buildSolanaMemoInstruction(record.sealHash);
       if (ix === undefined) return json({ ok: false, error: "there is no sealed hash to anchor; nothing was signed" }, 409);
       const devFakePubkey = base58Encode(new Uint8Array(32).fill(7));
+      const refused = await this.bindAnchorSigner(party, "Solana", devFakePubkey, store);
+      if (refused !== undefined) return json({ ok: false, error: refused }, 409);
       const txId = await new FakeSolanaWallet("wallet-standard", undefined, devFakePubkey).send(ix);
       await this.rememberFakeAnchor("Solana", txId, ix.dataText, devFakePubkey);
-      await this.bindAnchorSigner(party, "Solana", devFakePubkey, store);
       return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built Memo instruction in its own wallet." });
     }
     if (action === "anchor-record") {
       const txId = typeof body.txId === "string" ? body.txId : "";
-      const storedSigner = this.ctx.storage.kv.get<string>(`anchorSigner:${party}:${chain}`);
+      const bound = boundSigner(await store.recordsState(), party, chain);
+      const storedSigner = bound !== "" ? bound : undefined;
       const clientSigner =
         chain === "Ethereum"
           ? typeof body.ethereumFromAddress === "string"
@@ -1792,6 +1838,20 @@ export class DisputeObject extends DurableObject<AppEnv> {
         return json({ error: `you can only pay your own share as the ${senderParty.toLowerCase()} of this dispute; nothing was charged` }, 403);
       }
       const state = await this.stateNow();
+      if (state.fee !== QUOTED && shareFor(state, senderParty) === 0 && canPay(state, senderParty, "PersonSession")) {
+        const applied = await this.applyPayEvent(senderParty);
+        if (!applied.ok) {
+          return json(
+            { accepted: false, error: "Your share of the fee is $0 under the clause allocation, so there is no payment to take, and recording the $0 share was refused. Nothing was charged.", state: this.partyStateView(applied.state) },
+            409,
+          );
+        }
+        return json({
+          accepted: true,
+          payment: { intentId: "zero-share", disputeId, party: senderParty, amountCents: 0, currency: PAYMENT_CURRENCY, status: "succeeded", redirectUrl: "" },
+          state: this.partyStateView(applied.state),
+        });
+      }
       const verdict = await createCheckoutFor(store, disputeId, state, senderParty);
       if (!verdict.ok) return json({ accepted: false, error: verdict.message, state: this.partyStateView(state) }, verdict.status);
       return json({ accepted: true, payment: verdict.checkout, state: this.partyStateView(state) });
@@ -3122,7 +3182,27 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return this.reviewAnswer(applied.state, run);
   }
 
+  private contractTail: Promise<unknown> = Promise.resolve();
+
   private async contractUpload(request: Request): Promise<Response> {
+    const prior = this.contractTail;
+    let releaseCurrent: () => void = () => undefined;
+    const current = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    this.contractTail = prior.then(
+      () => current,
+      () => current,
+    );
+    await prior.catch(() => undefined);
+    try {
+      return await this.contractUploadOnce(request);
+    } finally {
+      releaseCurrent();
+    }
+  }
+
+  private async contractUploadOnce(request: Request): Promise<Response> {
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
@@ -3150,6 +3230,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
             })()
           : undefined;
     if (bytes === undefined) return json({ error: "the contract needs text or base64 content" }, 400);
+    const existingDocuments = await this.documentStore().listDocuments();
+    const alreadyStored = existingDocuments.filter((doc) => doc.title === title && doc.owner === "Claimant" && doc.tier === "Shared");
+    if (alreadyStored.length > 0) return json({ documents: alreadyStored, duplicate: true });
     const extraction = await extractText(bytes, title);
     const amount = typeof body.amount === "number" && Number.isSafeInteger(body.amount) && body.amount >= 0 ? body.amount : 0;
     const documents = await this.documentStore().addContractDocuments(
@@ -3267,10 +3350,17 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     const bindingTypes = new Set(["file", "agree", "acknowledge", "pay", "sign", "adopt", "consentModeD"]);
     const recordInput = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : undefined;
+    const withoutCallerChannel: Record<string, unknown> = { ...(recordInput ?? {}) };
+    delete withoutCallerChannel.channel;
+    const headerChannel = request.headers.get(API_CHANNEL_HEADER);
+    const derivedChannel =
+      headerChannel === "ApiToken" || headerChannel === "PersonSession" ? headerChannel : internalForward ? "PersonSession" : "ApiToken";
     const withChannel =
-      recordInput !== undefined && typeof recordInput.type === "string" && bindingTypes.has(recordInput.type) && recordInput.channel !== "PersonSession" && recordInput.channel !== "ApiToken"
-        ? { ...recordInput, channel: request.headers.get(API_CHANNEL_HEADER) === "ApiToken" ? "ApiToken" : "PersonSession" }
-        : input;
+      recordInput !== undefined && typeof recordInput.type === "string" && bindingTypes.has(recordInput.type)
+        ? { ...withoutCallerChannel, type: recordInput.type === "consentModeD" ? "adopt" : recordInput.type, channel: derivedChannel }
+        : recordInput !== undefined && "channel" in recordInput
+          ? withoutCallerChannel
+          : input;
     return this.runtime.runPromise(
       received(withChannel, by).pipe(
         Effect.tap(({ state }) => Effect.promise(async () => this.afterRecorded(state))),
@@ -3389,10 +3479,11 @@ async function humanStepsWithLinks(
     const minted = await registryJson(env, "/api-humanstep", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ disputeId: id, kind: step.kind, party: step.party, expiresAtMs: nowMs + HUMAN_STEP_MS }),
+      body: JSON.stringify({ disputeId: id, kind: step.kind, party: step.party, expiresAtMs: nowMs + HUMAN_STEP_MS, nowMs }),
     });
     const token = (minted.body as { token?: string }).token ?? "";
-    out.push({ ...step, link: `/human-steps/${token}?dispute=${id}&kind=${step.kind}&party=${step.party}`, expiresAtMs: nowMs + HUMAN_STEP_MS });
+    const record = (minted.body as { record?: { expiresAtMs?: number } }).record;
+    out.push({ ...step, link: `/human-steps/${token}?dispute=${id}&kind=${step.kind}&party=${step.party}`, expiresAtMs: record?.expiresAtMs ?? nowMs + HUMAN_STEP_MS });
   }
   return out;
 }
@@ -3445,9 +3536,9 @@ const appendTokenAudit = async (
   accepted: boolean,
   beforeLogLength: number,
   afterLogLength: number,
-): Promise<void> => {
+): Promise<boolean> => {
   const stub = stubFor(env, id);
-  if (stub === undefined) return;
+  if (stub === undefined) return false;
   const entry: TokenAuditEntry = {
     tokenId: auth.tokenId,
     personId: auth.userId,
@@ -3460,13 +3551,16 @@ const appendTokenAudit = async (
     afterLogLength,
     atMs: Date.now(),
   };
-  await stub.fetch(
-    new Request(`http://dispute/api/disputes/${id}/api-audit`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ entry }),
-    }),
-  );
+  const recorded = await stub
+    .fetch(
+      new Request(`http://dispute/api/disputes/${id}/api-audit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ entry }),
+      }),
+    )
+    .catch(() => undefined);
+  return recorded !== undefined && recorded.ok;
 };
 
 const personCanFor = (action: string, state: Dispute, party: ApiParty, body: Record<string, unknown>): boolean => {
@@ -3475,7 +3569,7 @@ const personCanFor = (action: string, state: Dispute, party: ApiParty, body: Rec
   if (action === "agree") return canAgree(state, party, "PersonSession");
   if (action === "acknowledge") return canAcknowledge(state, party, "PersonSession");
   if (action === "adopt" || action === "consentModeD") return canAdopt(state, "Neutral", "PersonSession");
-  if (action === "setPrivateLimit") return state.phase !== "Draft" && !isClosed(state.phase);
+  if (action === "setPrivateLimit") return canSetPrivateLimit("PersonSession", party) && state.phase !== "Draft" && !isClosed(state.phase);
   if (action === "file" || action === "file-dispute") return state.phase === "Draft";
   return true;
 };
@@ -3483,7 +3577,37 @@ const personCanFor = (action: string, state: Dispute, party: ApiParty, body: Rec
 const canRuleFor = (action: string): string =>
   ({ pay: "canPay", sign: "canSign", agree: "canAgree", acknowledge: "canAcknowledge", adopt: "canAdopt", consentModeD: "canAdopt", setPrivateLimit: "canSetPrivateLimit" })[action] ?? "canRefuse";
 
+const idemChains = new Map<string, Promise<unknown>>();
+
 async function withIdempotency(
+  env: AppEnv,
+  request: Request,
+  auth: TokenAuth,
+  rate: Record<string, string>,
+  raw: string,
+  handler: () => Promise<Response>,
+): Promise<Response> {
+  const chainKey = `${auth.tokenId}:${idempotencyKeyOf(request.headers.get("idempotency-key")) ?? ""}`;
+  const prior = idemChains.get(chainKey) ?? Promise.resolve();
+  let releaseCurrent: () => void = () => undefined;
+  const current = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  const stored = prior.then(
+    () => current,
+    () => current,
+  );
+  idemChains.set(chainKey, stored);
+  await prior.catch(() => undefined);
+  try {
+    return await withIdempotencyOnce(env, request, auth, rate, raw, handler);
+  } finally {
+    releaseCurrent();
+    if (idemChains.get(chainKey) === stored) idemChains.delete(chainKey);
+  }
+}
+
+async function withIdempotencyOnce(
   env: AppEnv,
   request: Request,
   auth: TokenAuth,
@@ -3494,18 +3618,27 @@ async function withIdempotency(
   const key = idempotencyKeyOf(request.headers.get("idempotency-key"));
   if (key === undefined) return apiError("idempotency_key_required", "Every POST to the party API takes an Idempotency-Key header. Nothing was changed.", 400, undefined, rate);
   const fingerprint = await fingerprintOf(request.method, new URL(request.url).pathname, raw);
-  const lookup = new URL("http://registry/apiidem");
-  lookup.searchParams.set("tokenId", auth.tokenId);
-  lookup.searchParams.set("key", key);
-  const found = await registryCall(env, lookup.pathname + lookup.search);
-  if (found.ok) {
-    const record = ((await found.json()) as { record?: { fingerprint: string; status: number; body: string } }).record;
-    if (record !== undefined) {
-      if (record.fingerprint !== fingerprint) {
-        return apiError("idempotency_key_conflict", "This Idempotency-Key was already used for a different request. Nothing was changed.", 409, undefined, rate);
-      }
-      return new Response(record.body, { status: record.status, headers: { ...headers, ...rate, "idempotency-replayed": "true" } });
-    }
+  const claimOf = async (): Promise<{ state: string; record?: { fingerprint: string; status: number; body: string; claimedAtMs?: number } }> => {
+    const claimed = await registryCall(env, "/apiidem/claim", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tokenId: auth.tokenId, key, fingerprint, nowMs: Date.now() }),
+    });
+    if (!claimed.ok) return { state: "claimed" };
+    return ((await claimed.json()) as { claim?: { state: string; record?: { fingerprint: string; status: number; body: string; claimedAtMs?: number } } }).claim ?? { state: "claimed" };
+  };
+  const replayOf = (record: { status: number; body: string }): Response =>
+    new Response(record.body, { status: record.status, headers: { ...headers, ...rate, "idempotency-replayed": "true" } });
+  let claim = await claimOf();
+  for (let attempt = 0; claim.state === "in-flight" && attempt < 600; attempt++) {
+    claim = await claimOf();
+  }
+  if (claim.state === "conflict") {
+    return apiError("idempotency_key_conflict", "This Idempotency-Key was already used for a different request. Nothing was changed.", 409, undefined, rate);
+  }
+  if (claim.state === "done" && claim.record !== undefined) return replayOf(claim.record);
+  if (claim.state === "in-flight") {
+    return apiError("idempotency_in_progress", "This Idempotency-Key is already running; retry shortly with the same key to receive its first result. Nothing was changed twice.", 409, undefined, rate);
   }
   const answer = await handler();
   const text = await answer.clone().text();
@@ -3520,7 +3653,8 @@ async function withIdempotency(
 async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Response> {
   if (url.pathname === "/v1/openapi.json" && request.method === "GET") return json(partyApiOpenApi());
   if (url.pathname === "/v1/demo-token" && request.method === "GET") {
-    return json({ token: DEMO_TOKEN_SECRET, tokenId: "demo-token", note: "Demo token: no sign-up. It runs only demo disputes, and nothing in demo can bind." });
+    const named = demoTokenFor(url.searchParams.get("user") ?? url.searchParams.get("demoUser") ?? url.searchParams.get("demoId") ?? "");
+    return json({ token: named.token, tokenId: named.tokenId, user: named.user, note: "Demo token: no sign-up. It runs only demo disputes, and nothing in demo can bind. Name yourself with ?user= to get your own demo rate limit and idempotency namespace." });
   }
   const auth = await authOfRequest(request, env);
   if (auth === undefined) return apiError("unauthorized", "A valid Bearer token is required. Nothing was revealed or changed.", 401);
@@ -3532,6 +3666,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
   const rateVerdict = (await rateAnswer.json()) as { ok: boolean; limit: number; remaining: number; resetAtMs: number };
   const rate = rateHeadersOf(rateVerdict);
   if (!rateVerdict.ok) return apiError("rate_limited", "This token is rate-limited for now; the rate-limit headers say when it resets. Nothing was changed.", 429, undefined, rate);
+  const sealMode = url.hostname === "localhost" || url.hostname === "127.0.0.1" ? "fake" : "real";
 
   const readRaw = async (): Promise<{ raw: string; value: Record<string, unknown> } | { response: Response }> => {
     const raw = await request.text();
@@ -3565,7 +3700,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
     const cursorParam = url.searchParams.get("cursor") ?? url.searchParams.get("after") ?? "0";
     const cursor = Number(cursorParam);
     if (!Number.isSafeInteger(cursor) || cursor < 0) return apiError("invalid_cursor", "The cursor must be a whole number of events already seen.", 400, undefined, rate);
-    const merged = mergeEvents(state.log, audit, cursor);
+    const merged = mergeEvents(state.log, audit, cursor, ctx.party);
     return withRateHeaders(
       json({
         events: merged.events,
@@ -3598,16 +3733,6 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       const accepted = verdict.accepted;
       const idObject = env.DISPUTES.newUniqueId();
       const id = idObject.toString();
-      const stub = env.DISPUTES.get(idObject);
-      const internal = (suffix: string, bodyValue: unknown) =>
-        stub.fetch(new Request(`http://dispute/api/disputes/${id}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: "Claimant" }, body: JSON.stringify(bodyValue) }));
-      if (accepted.contract !== undefined) {
-        const stored = await internal("/contract-upload", { title: accepted.contract.title, text: accepted.contract.text, contentBase64: accepted.contract.contentBase64, amount: accepted.filing.amount });
-        if (!stored.ok) {
-          const failed = (await stored.json()) as { error?: string };
-          return apiError("contract_refused", failed.error ?? "the contract could not be stored", stored.status, undefined, rate);
-        }
-      }
       await registryCall(env, "/api-pending", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pending: { disputeId: id, userId: auth.userId, email: auth.email, raw: read.value, createdAtMs: Date.now() } }) });
       await appendTokenAudit(env, id, auth, "Claimant", "file", true, 0, 0);
       const body = await statusBodyOf(env, auth, id, "Claimant", true, Date.now());
@@ -3676,10 +3801,11 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       };
       if (action === "startLiveRun" || action === "stepLiveRun") {
         const suffix = action === "startLiveRun" ? "/live-run/start" : "/live-run/step";
-        const answer = await stub.fetch(new Request(`http://dispute/api/disputes/${id}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: "Platform" }, body: "{}" }));
+        const answer = await stub.fetch(new Request(`http://dispute/api/disputes/${id}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: "Platform", "x-seal-mode": sealMode }, body: "{}" }));
         const body = (await answer.json()) as { error?: string; state?: Dispute };
         const after = body.state ?? (await stateOfDispute(stub));
-        await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok, before.log.length, after.log.length);
+        const audited = await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok, before.log.length, after.log.length);
+        if (!audited) return apiError("audit_failed", "The act was taken but its token audit entry could not be recorded; retrying with the same Idempotency-Key returns the first result.", 502, undefined, rate);
         if (!answer.ok) return apiError("precondition_refused", body.error ?? "The rules do not allow this act now.", answer.status === 200 ? 409 : answer.status, canRuleFor(action), rate);
         if (after !== undefined && ctx.record !== undefined) await syncRegistryState(env, id, after);
         const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
@@ -3687,16 +3813,37 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       }
       const event = eventFor();
       if (event === undefined) return apiError("invalid_action", "Name a dispute action this party may send: join, respond, askExtension (with until), giveFailureNotice, flag, askReviewOff, chooseModel (with provider), askCrossCheck, withdrawCrossCheck, startLiveRun or stepLiveRun.", 400, undefined, rate);
+      if (action === "flag" || action === "askReviewOff") {
+        const suffix = action === "flag" ? "/review/flag" : "/review/ask-off";
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}${suffix}`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, "x-seal-mode": sealMode },
+            body: "{}",
+          }),
+        );
+        const body = (await answer.json()) as { accepted?: boolean; error?: string; state?: Dispute };
+        const after = await stateOfDispute(stub);
+        const audited = await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok && body.accepted !== false, before.log.length, after.log.length);
+        if (!audited) return apiError("audit_failed", "The act was taken but its token audit entry could not be recorded; retrying with the same Idempotency-Key returns the first result.", 502, undefined, rate);
+        if (!answer.ok || body.accepted === false) {
+          return apiError("precondition_refused", body.error ?? "The rules do not allow this act now. Nothing was changed.", answer.status === 200 ? 409 : answer.status, canRuleFor(action), rate);
+        }
+        await syncRegistryState(env, id, after);
+        const status = await statusBodyOf(env, auth, id, ctx.party, ctx.pending, Date.now());
+        return json({ accepted: true, action, ...status });
+      }
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/events`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
+          headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken", "x-seal-mode": sealMode },
           body: JSON.stringify(event),
         }),
       );
       const body = (await answer.json()) as { accepted?: boolean; error?: string; state?: Dispute };
       const after = body.state ?? (await stateOfDispute(stub));
-      await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok && body.accepted !== false, before.log.length, after.log.length);
+      const audited = await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok && body.accepted !== false, before.log.length, after.log.length);
+      if (!audited) return apiError("audit_failed", "The act was taken but its token audit entry could not be recorded; retrying with the same Idempotency-Key returns the first result.", 502, undefined, rate);
       if (!answer.ok || body.accepted === false) {
         return apiError("precondition_refused", body.error ?? "The rules do not allow this act now. Nothing was changed.", answer.status === 200 ? 409 : answer.status, canRuleFor(action), rate);
       }
@@ -3771,7 +3918,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
       const before = await stateOfDispute(stub);
       if (isBindingApiAction("submit", read.value)) {
-        const personCan = before.phase !== "Draft" && !isClosed(before.phase);
+        const personCan = canSetPrivateLimit("PersonSession", ctx.party) && before.phase !== "Draft" && !isClosed(before.phase);
         if (personCan) {
           const steps = await humanStepsWithLinks(env, id, [{ kind: "set-private-limit", needed: "Set or change this party's private limit (optional, tier 3).", party: ctx.party, deadline: before.deadline >= 0 ? before.deadline : null }], Date.now());
           await appendTokenAudit(env, id, auth, ctx.party, "setPrivateLimit", false, before.log.length, before.log.length);
@@ -3893,7 +4040,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/events`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken" },
+          headers: { "content-type": "application/json", [ACTING_AS]: ctx.party, [API_CHANNEL_HEADER]: "ApiToken", "x-seal-mode": sealMode },
           body: JSON.stringify({ type: "respond" }),
         }),
       );
@@ -3924,18 +4071,25 @@ async function completePendingFiling(env: AppEnv, user: SessionUser, disputeId: 
   const stub = stubFor(env, disputeId);
   if (stub === undefined) return json({ error: "no such dispute" }, 404);
   const internal = (suffix: string, bodyValue: unknown) =>
-    stub.fetch(new Request(`http://dispute/api/disputes/${disputeId}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: by as string }, body: JSON.stringify(bodyValue) }));
-  if (accepted.contract !== undefined) {
-    const stored = await internal("/contract-upload", { title: accepted.contract.title, text: accepted.contract.text, contentBase64: accepted.contract.contentBase64, amount: accepted.filing.amount });
-    if (!stored.ok) {
-      const failed = (await stored.json()) as { error?: string };
-      return json({ error: failed.error ?? "the contract could not be stored" }, stored.status);
+    stub.fetch(new Request(`http://dispute/api/disputes/${disputeId}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: by as string, [API_CHANNEL_HEADER]: "PersonSession" }, body: JSON.stringify(bodyValue) }));
+  const currentAnswer = await stub.fetch(new Request(`http://dispute/api/disputes/${disputeId}`));
+  const currentBody = (await currentAnswer.json().catch(() => ({}))) as { state?: Dispute };
+  let state: Dispute;
+  if (currentBody.state !== undefined && currentBody.state.phase !== "Draft") {
+    state = currentBody.state;
+  } else {
+    if (accepted.contract !== undefined) {
+      const stored = await internal("/contract-upload", { title: accepted.contract.title, text: accepted.contract.text, contentBase64: accepted.contract.contentBase64, amount: accepted.filing.amount });
+      if (!stored.ok) {
+        const failed = (await stored.json()) as { error?: string };
+        return json({ error: failed.error ?? "the contract could not be stored" }, stored.status);
+      }
     }
+    const filed = await internal("/events", { type: "file", channel: "PersonSession", filing: accepted.filing });
+    const filedBody = (await filed.json()) as { state?: Dispute; error?: string };
+    if (!filed.ok || filedBody.state === undefined) return json({ error: "the rules do not allow this filing now" }, filed.status === 200 ? 409 : filed.status);
+    state = filedBody.state;
   }
-  const filed = await internal("/events", { type: "file", channel: "PersonSession", filing: accepted.filing });
-  const filedBody = (await filed.json()) as { state?: Dispute; error?: string };
-  if (!filed.ok || filedBody.state === undefined) return json({ error: "the rules do not allow this filing now" }, filed.status === 200 ? 409 : filed.status);
-  const state = filedBody.state;
   const record: FiledRecord = {
     id: disputeId,
     claimantUserId: user.id,
@@ -3959,7 +4113,7 @@ async function completePendingFiling(env: AppEnv, user: SessionUser, disputeId: 
   const indexed = await registryCall(env, "/index", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(record) });
   if (!indexed.ok) return json({ error: `the dispute was filed (id ${disputeId}) but could not be added to your dashboard; keep this id`, id: disputeId, state }, 502);
   await registryCall(env, "/api-pending/delete", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: disputeId }) });
-  return json({ accepted: true, id: disputeId, state });
+  return json({ accepted: true, completed: true, message: "Notice acknowledged and the dispute filed and recorded. Open it from your dashboard to continue.", id: disputeId, state });
 }
 
 
@@ -4077,17 +4231,17 @@ export default {
       const answer = await registryCall(env, "/apitokens/revoke", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ userId: user.id, id: tokenRevokeMatch[1] ?? "" }) });
       return answer;
     }
-    const humanStepMatch = /^\/api\/human-steps\/([^/]+)\/(consume|complete)$/.exec(url.pathname);
+    const humanStepMatch = /^\/api\/human-steps\/([^/]+)(?:\/(consume|complete))?$/.exec(url.pathname);
     if (humanStepMatch) {
-      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      if (request.method !== "GET" && request.method !== "POST") return json({ error: "method not allowed" }, 405);
       const stepToken = humanStepMatch[1] ?? "";
-      const mode = humanStepMatch[2] ?? "consume";
+      const mode = humanStepMatch[2] ?? "preview";
       const lookup = new URL("http://registry/api-humanstep");
       lookup.searchParams.set("token", stepToken);
       lookup.searchParams.set("nowMs", String(Date.now()));
       const found = await registryCall(env, lookup.pathname + lookup.search);
       if (!found.ok) return json({ error: "This human-step link is not valid, has already been used, or has expired. Nothing was revealed or changed; the link alone grants nothing." }, 404);
-      const record = ((await found.json()) as { record: { disputeId: string; kind: string; party: string } }).record;
+      const record = ((await found.json()) as { record: { disputeId: string; kind: string; party: string; expiresAtMs: number } }).record;
       const user = await sessionUserFor(request, env);
       if (user === undefined) return json({ error: "sign in required" }, 401);
       if (!user.emailVerified) return json({ error: "Verify your email, then open this link signed in as yourself. Nothing was revealed or changed." }, 403);
@@ -4103,15 +4257,135 @@ export default {
             ? pending.userId === user.id
             : filed !== undefined && (record.party === "Claimant" ? filed.claimantUserId === user.id : filed.respondentEmail !== undefined && filed.respondentEmail.toLowerCase() === user.email.toLowerCase());
       if (!isStepPerson) return json({ error: "This human step belongs to another person; open it signed in as yourself. Nothing was revealed or changed." }, 403);
-      if (mode === "complete" && pending !== undefined && (record.kind === "acknowledge-notice" || record.kind === "file-dispute")) {
+      const stub = stubFor(env, record.disputeId);
+      const state = stub === undefined ? undefined : await stateOfDispute(stub).catch(() => undefined);
+      const rawFiling = pending !== undefined && typeof pending.raw === "object" && pending.raw !== null ? (pending.raw as Record<string, unknown>) : undefined;
+      const rawContract = rawFiling !== undefined && typeof rawFiling.contract === "object" && rawFiling.contract !== null ? (rawFiling.contract as Record<string, unknown>) : undefined;
+      const preview = {
+        disputeId: record.disputeId,
+        kind: record.kind,
+        party: record.party,
+        expiresAtMs: record.expiresAtMs,
+        notice: NOTICE_TEXT,
+        pending: pending !== undefined,
+        phase: state?.phase,
+        fee: state?.fee,
+        proposalVersion: state?.current.version,
+        proposalMerits: state?.current.merits,
+        filing: {
+          kind: typeof rawFiling?.kind === "string" ? rawFiling.kind : filed?.kind,
+          respondentName: typeof rawFiling?.respondentName === "string" ? rawFiling.respondentName : filed?.respondentName,
+          amount: typeof rawFiling?.amount === "number" ? rawFiling.amount : filed?.amount,
+          contractTitle: typeof rawContract?.title === "string" ? rawContract.title : filed?.contractTitle,
+          clauseReference: typeof rawFiling?.clauseReference === "string" ? rawFiling.clauseReference : filed?.clauseReference,
+          underClause: typeof rawFiling?.underClause === "boolean" ? rawFiling.underClause : filed?.underClause,
+        },
+      };
+      if (request.method === "GET" || mode === "preview" || mode === "consume") {
+        return json({ ...preview, consumed: false, message: "Link opened as you. The link alone grants nothing and has not been used: take the step named here, in the web app." });
+      }
+      const markUsed = async (): Promise<void> => {
+        await registryCall(env, "/api-humanstep/used", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: stepToken }) });
+      };
+      if (pending !== undefined && (record.kind === "acknowledge-notice" || record.kind === "file-dispute")) {
         const completed = await completePendingFiling(env, user, record.disputeId, pending.raw);
         if (completed.ok) {
-          await registryCall(env, "/api-humanstep/used", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: stepToken }) });
+          await markUsed();
+          const siblingKind = record.kind === "acknowledge-notice" ? "file-dispute" : "acknowledge-notice";
+          await registryCall(env, "/api-humanstep/invalidate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ disputeId: record.disputeId, kind: siblingKind, party: record.party }) });
         }
         return completed;
       }
-      await registryCall(env, "/api-humanstep/used", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: stepToken }) });
-      return json({ consumed: true, disputeId: record.disputeId, kind: record.kind, party: record.party });
+      const sealModeHere = localOnly ? "fake" : "real";
+      const postEvent = async (type: string, acting: string): Promise<Response> => {
+        if (stub === undefined) return json({ error: "no such dispute" }, 404);
+        return stub.fetch(
+          new Request(`http://dispute/api/disputes/${record.disputeId}/events`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: acting, [API_CHANNEL_HEADER]: "PersonSession", "x-seal-mode": sealModeHere },
+            body: JSON.stringify({ type }),
+          }),
+        );
+      };
+      const finishFrom = async (answer: Response, message: string): Promise<Response> => {
+        const body = (await answer.json().catch(() => ({}))) as { accepted?: boolean; error?: string; state?: Dispute };
+        if (!answer.ok || body.accepted === false) {
+          return json({ completed: false, message: body.error ?? "The step could not be recorded now; this link has not been used.", error: body.error ?? "the step could not be recorded" }, answer.status === 200 ? 409 : answer.status);
+        }
+        if (body.state !== undefined) await syncRegistryState(env, record.disputeId, body.state);
+        await markUsed();
+        return json({ completed: true, message, disputeId: record.disputeId, kind: record.kind, party: record.party, state: body.state });
+      };
+      if (record.kind === "acknowledge-notice" && pending === undefined) {
+        if (record.party !== "Respondent") {
+          return json({ completed: false, message: "This link does not belong to the respondent, so it cannot record the respondent's acknowledgement. Nothing was recorded and this link has not been used." }, 403);
+        }
+        return finishFrom(await postEvent("acknowledge", record.party), "Notice acknowledged and recorded. Open the dispute from your dashboard to continue.");
+      }
+      if (record.kind === "agree-process") {
+        if (record.party !== "Respondent") {
+          return json({ completed: false, message: "This link does not belong to the respondent, so it cannot record the respondent's agreement. Nothing was recorded and this link has not been used." }, 403);
+        }
+        return finishFrom(await postEvent("agree", record.party), "Agreement to the process recorded. Open the dispute from your dashboard to continue.");
+      }
+      if (record.kind === "sign") {
+        const parsed = await readJsonBody(request, MAX_BODY_BYTES);
+        const authority = parsed.ok ? (parsed.value as { authority?: unknown } | null)?.authority === true : false;
+        if (!authority) {
+          return json(
+            {
+              completed: false,
+              error: `Signing needs your statement: "${AUTHORITY_STATEMENT}" Tick the box on this page to sign. Nothing was signed and this link has not been used.`,
+              message: `Signing needs your statement: "${AUTHORITY_STATEMENT}" Tick the box on this page to sign. Nothing was signed and this link has not been used.`,
+            },
+            400,
+          );
+        }
+        if (stub === undefined) return json({ error: "no such dispute" }, 404);
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${record.disputeId}/sign`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: record.party },
+            body: JSON.stringify({ authority: true }),
+          }),
+        );
+        return finishFrom(answer, "Signed and recorded. Open the dispute from your dashboard to continue.");
+      }
+      if (record.kind === "adopt-award") {
+        if (stub === undefined) return json({ error: "no such dispute" }, 404);
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${record.disputeId}/award/adopt`, {
+            method: "POST",
+            headers: { "content-type": "application/json", [ACTING_AS]: "Neutral", [REVIEWER_EMAIL_HEADER]: user.email, "x-seal-mode": sealModeHere },
+            body: "{}",
+          }),
+        );
+        return finishFrom(answer, "Award adopted and recorded. Open the dispute from your dashboard to continue.");
+      }
+      if (record.kind === "pay-fee") {
+        return json({
+          completed: false,
+          continueInWebApp: true,
+          message: "Paying your share happens at checkout, not through this link: nothing was charged and this link has not been used. Open the dispute from your dashboard and pay there.",
+          disputeId: record.disputeId,
+          kind: record.kind,
+          party: record.party,
+        });
+      }
+      if (record.kind === "set-private-limit") {
+        return json({
+          completed: false,
+          continueInWebApp: true,
+          message: "Your private limit is set in the web app, where only you enter the amount: nothing was set through this link and this link has not been used. Open the dispute from your dashboard to set it.",
+          disputeId: record.disputeId,
+          kind: record.kind,
+          party: record.party,
+        });
+      }
+      if (record.kind === "file-dispute" && filed !== undefined) {
+        return json({ completed: false, message: "This dispute is already filed, so there is nothing left to file through this link. Nothing was changed.", disputeId: record.disputeId, kind: record.kind, party: record.party });
+      }
+      return json({ completed: false, message: "This link names no step that can be taken here. Nothing was recorded and this link has not been used; open the dispute from your dashboard.", disputeId: record.disputeId, kind: record.kind, party: record.party }, 400);
     }
     if (url.pathname === "/api/filings") {
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
@@ -4141,7 +4415,7 @@ export default {
         stub.fetch(
           new Request(`http://dispute/api/disputes/${id}${suffix}`, {
             method: "POST",
-            headers: { "content-type": "application/json", [ACTING_AS]: by as string },
+            headers: { "content-type": "application/json", [ACTING_AS]: by as string, [API_CHANNEL_HEADER]: "PersonSession" },
             body: JSON.stringify(bodyValue),
           }),
         );
@@ -4402,6 +4676,7 @@ export default {
         rulesVersion: preState.rulesVersion,
         servedDay: preState.today,
         respondentShare: preState.fee === QUOTED ? undefined : shareFor(preState, "Respondent"),
+        clauseSettings: `${preState.terms.mode === "ModeD" ? "Mode D" : "Mode B"}, ${preState.terms.costPenalty ? "cost penalty on" : "no cost penalty"}, fee allocation ${preState.terms.claimantPercent}% claimant / ${100 - preState.terms.claimantPercent}% respondent, model ${preState.terms.model.tag === "Pick" ? preState.terms.model.provider : "the default model (none named)"}, human review ${preState.terms.review === "ReviewAlways" ? "always required" : preState.terms.review === "ReviewOff" ? "off under the clause" : "as the Platform Rules require"}`,
         servedAtMs: Date.now(),
       });
       await registryRecordNotice(env, entry);
@@ -4468,7 +4743,7 @@ export default {
       } else {
         event = { type: "goAheadWithout" };
         refused =
-          "the rules do not allow going ahead without the respondent now: the joining deadline must have passed on proof of service under a clause, with the claimant's share paid. Nothing was recorded.";
+          "the rules do not allow going ahead without the respondent now: the joining deadline must have passed on proof of service under a clause, with the claimant's share paid and a positive amount actually paid by a party. Nothing was recorded.";
       }
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/events`, {
@@ -5229,12 +5504,37 @@ export default {
       } catch {
         return json({ error: "no such dispute" }, 404);
       }
+      let eventsForward: Request | undefined;
       if (suffix === "/events" && request.method === "POST") {
         let eventType: unknown;
+        let parsedBody: Record<string, unknown> | undefined;
         try {
-          eventType = (JSON.parse(await request.clone().text()) as { type?: unknown } | null)?.type;
+          const parsed = JSON.parse(await request.clone().text()) as unknown;
+          eventType = (parsed as { type?: unknown } | null)?.type;
+          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) parsedBody = parsed as Record<string, unknown>;
         } catch {
           eventType = undefined;
+        }
+        const pendingLookup = new URL("http://registry/api-pending");
+        pendingLookup.searchParams.set("id", id);
+        const pendingAnswer = await registryCall(env, pendingLookup.pathname + pendingLookup.search);
+        const pending = pendingAnswer.ok ? ((await pendingAnswer.json()) as { pending?: unknown }).pending : undefined;
+        const registered = await registryLookup(env, id);
+        const bindingEventTypes = new Set(["file", "agree", "acknowledge", "pay", "sign", "adopt", "consentModeD"]);
+        if (pending !== undefined && typeof eventType === "string" && bindingEventTypes.has(eventType)) {
+          const forged = parsedBody !== undefined && "channel" in parsedBody;
+          const current = await stub.fetch(new Request(`http://dispute/api/disputes/${id}`, { method: "GET" }));
+          const state = ((await current.json()) as { state?: Dispute }).state;
+          return json(
+            {
+              accepted: false,
+              error: forged
+                ? "the channel is set by the server from the signed-in session, never from the request body; a caller-supplied channel is refused and nothing was recorded. This pending filing is completed only by its person through the human-step link, signed in as themselves."
+                : "a pending token filing is completed only by its person through the human-step link, signed in as themselves; a direct binding event on this route records nothing",
+              state,
+            },
+            409,
+          );
         }
         const gatedMessages: Record<string, string> = {
           pay: "a filed dispute's fee is paid through the payment checkout, where the signed webhook records the payment; a direct pay event records nothing and charges nothing",
@@ -5299,13 +5599,28 @@ export default {
           decideVerification:
             "the verification decision for a filed dispute is recorded only by the assigned neutral through their verified session; a direct decideVerification event records nothing and waives no check",
         };
-        if (typeof eventType === "string" && gatedMessages[eventType] !== undefined && (await registryLookup(env, id)) !== undefined) {
+        if (typeof eventType === "string" && gatedMessages[eventType] !== undefined && registered !== undefined) {
           const current = await stub.fetch(new Request(`http://dispute/api/disputes/${id}`, { method: "GET" }));
           const state = ((await current.json()) as { state?: Dispute }).state;
           return json({ accepted: false, error: gatedMessages[eventType], state }, 409);
         }
+        if (parsedBody !== undefined) {
+          const stripped: Record<string, unknown> = { ...parsedBody };
+          delete stripped.channel;
+          const acting = request.headers.get(ACTING_AS);
+          eventsForward = new Request(`http://dispute/api/disputes/${id}/events`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(acting === null ? {} : { [ACTING_AS]: acting }),
+              [API_CHANNEL_HEADER]: registered !== undefined || pending !== undefined ? "ApiToken" : "PersonSession",
+              "x-seal-mode": localOnly ? "fake" : "real",
+            },
+            body: JSON.stringify(stripped),
+          });
+        }
       }
-      const answer = await stub.fetch(request);
+      const answer = await stub.fetch(eventsForward ?? request);
       if (suffix === undefined && request.method === "GET" && answer.ok) {
         const record = await registryLookup(env, id);
         if (record !== undefined) {

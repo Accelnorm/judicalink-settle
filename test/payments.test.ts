@@ -8,6 +8,7 @@ import { defaultTerms } from "../gen/clause.ts";
 import {
   acknowledge,
   alwaysRealRunsArePaid,
+  canGoAheadWithout,
   canPay,
   canSetQuote,
   canStartRun,
@@ -19,6 +20,7 @@ import {
   initial as disputeInitial,
   join,
   openDemo,
+  paidPositive,
   pay,
   recordService,
   setQuote,
@@ -282,6 +284,7 @@ describe("paying through the fake checkout and signed webhook", () => {
       return { rawBody, signature: await signWebhookBody(store, rawBody) };
     };
     const attempts: (typeof base)[] = [
+      { ...base, id: "evt_zero_amount", amountCents: 0 },
       { ...base, id: "evt_wrong_amount", amountCents: 1 },
       { ...base, id: "evt_wrong_currency", currency: "eur" },
       { ...base, id: "evt_wrong_dispute", disputeId: "another-dispute" },
@@ -401,5 +404,87 @@ describe("a quoted fee and an unpaid dispute", () => {
       expect(respondentCheckout.message).toContain("nothing was charged");
     }
     expect(await store.keysWithPrefix("paymentIntent:")).toEqual([]);
+  });
+
+  // spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"; spec/fees.md, "The clause allocates the fee, 50/50 by default, and the shares add up to the total"
+  it("takes no $0 checkout for a $0 claimant share, refuses to go ahead without the respondent where nobody paid positive, and lets the run start only once the respondent's positive share is paid and they join", async () => {
+    const zeroTerms = { ...defaultTerms, claimantPercent: 0 };
+    const filedZero = filedAt(60000, zeroTerms);
+    expect(shareFor(filedZero, "Claimant")).toBe(0);
+    expect(shareFor(filedZero, "Respondent")).toBe(1000);
+    const store = memoryAdapter();
+    const refused = await createCheckoutFor(store, DISPUTE_ID, filedZero, "Claimant");
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.status).toBe(409);
+      expect(refused.message).toContain("$0");
+      expect(refused.message).toContain("no checkout was started");
+      expect(refused.message).toContain("nothing was charged");
+    }
+    expect(await store.keysWithPrefix("paymentIntent:")).toEqual([]);
+
+    const zeroRecorded = pay(filedZero, "Claimant", "PersonSession");
+    expect(zeroRecorded.paid).toEqual(["Claimant"]);
+    expect(paidPositive(zeroRecorded, "Claimant")).toBe(false);
+    expect(feesPaid(zeroRecorded)).toBe(false);
+
+    const servedZero = clock(
+      recordService(zeroRecorded, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"),
+      "Platform",
+      15,
+    );
+    expect(canGoAheadWithout(servedZero, "Platform")).toBe(false);
+    const absentZero = goAheadWithout(servedZero, "Platform");
+    expect(feesPaid(absentZero)).toBe(false);
+    expect(canStartRun(absentZero, "Platform")).toBe(false);
+    expect(alwaysRealRunsArePaid({ ...absentZero, round: 1 })).toBe(false);
+
+    let flow = recordService(zeroRecorded, "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)");
+    flow = acknowledge(flow, "Respondent", "PersonSession");
+    const respondentCheckout = await createCheckoutFor(store, DISPUTE_ID, flow, "Respondent");
+    expect(respondentCheckout.ok && respondentCheckout.checkout.amountCents).toBe(100000);
+    if (!respondentCheckout.ok) return;
+    const confirmed = await new FakePaymentProvider(store).confirm(respondentCheckout.checkout.intentId);
+    expect(confirmed.ok).toBe(true);
+    if (!confirmed.ok) return;
+    const outcome = await handlePaymentWebhook(store, {
+      disputeId: DISPUTE_ID,
+      rawBody: confirmed.signed.rawBody,
+      signature: confirmed.signed.signature,
+      state: flow,
+      applyPay: async (party) => {
+        if (!canPay(flow, party, "PersonSession")) return { ok: false, state: flow };
+        flow = pay(flow, party, "PersonSession");
+        return { ok: true, state: flow };
+      },
+    });
+    expect(outcome.outcome).toBe("paid");
+    expect(paidPositive(flow, "Respondent")).toBe(true);
+    flow = join(flow, "Respondent");
+    expect(flow.phase).toBe("Open");
+    expect(feesPaid(flow)).toBe(true);
+    expect(canStartRun(flow, "Platform")).toBe(true);
+    expect(alwaysRealRunsArePaid(startRun(flow, "Platform"))).toBe(true);
+  });
+
+  // spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "Going ahead without the respondent needs a clause and proof of service on record"
+  it("still lets the claimant-pays-all allocation go ahead without the respondent on the claimant's positive payment alone", async () => {
+    const hundred = filedAt(60000, { ...defaultTerms, claimantPercent: 100 });
+    expect(shareFor(hundred, "Claimant")).toBe(1000);
+    expect(shareFor(hundred, "Respondent")).toBe(0);
+    const store = memoryAdapter();
+    const respondentRefused = await createCheckoutFor(store, DISPUTE_ID, hundred, "Respondent");
+    expect(respondentRefused.ok).toBe(false);
+    expect(await store.keysWithPrefix("paymentIntent:")).toEqual([]);
+    const served = clock(
+      recordService(pay(hundred, "Claimant", "PersonSession"), "Platform", "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"),
+      "Platform",
+      15,
+    );
+    expect(canGoAheadWithout(served, "Platform")).toBe(true);
+    const absent = goAheadWithout(served, "Platform");
+    expect(paidPositive(absent, "Claimant")).toBe(true);
+    expect(feesPaid(absent)).toBe(true);
+    expect(canStartRun(absent, "Platform")).toBe(true);
   });
 });

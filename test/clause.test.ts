@@ -15,7 +15,15 @@ import {
 } from "../gen/dispute.ts";
 import { claimantShare, lawSharesAddUp, respondentShare } from "../gen/fees.ts";
 import { inForce, initial as rulebookInitial, publish, step as rulebookStep, stepPublishedVersionsNeverChange } from "../gen/rulebook.ts";
-import { DRAFT_MARKER, PLATFORM_RULES_VERSIONS, buildModelClause, rulesTextForVersion, rulesTextHash, type ClauseVariant } from "../src/clauseContent.ts";
+import {
+  DRAFT_MARKER,
+  PLATFORM_RULES_VERSIONS,
+  buildModelClause,
+  rulesTextForVersion,
+  rulesTextHash,
+  rulesTextToServe,
+  type ClauseVariant,
+} from "../src/clauseContent.ts";
 import { parseFiling } from "../src/filing.ts";
 
 const CONTRACT = { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first." };
@@ -116,6 +124,20 @@ describe("the published Platform Rules texts", () => {
     expect(v2.versions[0]).toEqual({ number: 1, textHash: rulesTextHash(text ?? "") });
     expect(rulebookStep(v1, { type: "publish", textHash: 9 }, "Claimant")).toEqual(v1);
     expect(rulesTextForVersion(99)).toBeUndefined();
+  });
+
+  // spec/rulebook.md, "A published Rules version never changes, and earlier versions stay readable"
+  it("serves stored text as-is and bundled text only beside its own hash, never a mismatched pair", () => {
+    const bundled = rulesTextForVersion(1) ?? "";
+    expect(rulesTextHash(bundled)).not.toBe(1);
+    expect(rulesTextToServe("stored v1 words", bundled, 1)).toBe("stored v1 words");
+    expect(rulesTextToServe("stored v1 words", undefined, rulesTextHash("anything else"))).toBe("stored v1 words");
+    expect(rulesTextToServe(undefined, bundled, rulesTextHash(bundled))).toBe(bundled);
+    expect(rulesTextToServe(undefined, bundled, 1)).toBeUndefined();
+    const edited = "edited bundled words that are not the published v1 text";
+    expect(rulesTextHash(edited)).not.toBe(rulesTextHash(bundled));
+    expect(rulesTextToServe(undefined, edited, rulesTextHash(bundled))).toBeUndefined();
+    expect(rulesTextToServe(undefined, undefined, rulesTextHash(bundled))).toBeUndefined();
   });
 });
 

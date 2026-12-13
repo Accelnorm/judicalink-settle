@@ -21,7 +21,7 @@ import {
   createApiToken as createWebApiToken,
   revokeApiToken as revokeWebApiToken,
   completeHumanStep,
-  consumeHumanStep,
+  loadHumanStep,
   type ApiTokenView,
   loadDemoUpload,
   loadDevInbox,
@@ -212,6 +212,8 @@ export function App() {
   const [tokenSecretOnce, setTokenSecretOnce] = useState<string>();
   const [tokenMessage, setTokenMessage] = useState<string>();
   const [humanStepMessage, setHumanStepMessage] = useState<string>();
+  const [humanStepPreview, setHumanStepPreview] = useState<Record<string, unknown>>();
+  const [humanStepAuthority, setHumanStepAuthority] = useState(false);
   const [rulesVersion, setRulesVersion] = useState<number>();
   const [accountMessage, setAccountMessage] = useState<string>();
   const [filingKind, setFilingKind] = useState("Saas");
@@ -1088,6 +1090,14 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       const checkout = await startPaymentCheckout(id);
+      if (checkout.amountCents <= 0) {
+        if (checkout.state !== undefined) setDispute(checkout.state);
+        setPaymentCheckout(undefined);
+        setPaymentMessage(
+          "Your share is $0 under the clause allocation, so no checkout was started and nothing was charged; the $0 share is recorded as settled. No AI run starts on this dispute until a positive amount has actually been paid by a party whose share is positive.",
+        );
+        return;
+      }
       setPaymentCheckout(checkout);
       setPaymentMessage(
         `Checkout started for your share: $${checkout.amountCents / 100} (${checkout.currency}). Confirm the test payment at the local fake checkout to record it; no real charge is made anywhere.`,
@@ -1249,6 +1259,29 @@ export function App() {
   const neutralChecks = demoRun?.citationLog.filter((check) => check.source === "neutral") ?? [];
   const failures = demoRun === undefined ? [] : failedChecks(demoRun.citationLog);
   const humanStepToken = typeof window !== "undefined" ? window.location.pathname.match(/^\/human-steps\/([^/]+)/)?.[1] : undefined;
+  const humanStepParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const humanStepKind = typeof humanStepPreview?.kind === "string" ? humanStepPreview.kind : (humanStepParams.get("kind") ?? "");
+  const humanStepFiling =
+    humanStepPreview?.filing !== null && typeof humanStepPreview?.filing === "object" ? (humanStepPreview.filing as Record<string, unknown>) : undefined;
+  const humanStepText = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : typeof value === "number" ? String(value) : undefined);
+  const humanStepActionLabel =
+    humanStepKind === "acknowledge-notice"
+      ? humanStepPreview?.pending === true
+        ? "Acknowledge the notice and file this dispute"
+        : "Acknowledge the notice"
+      : humanStepKind === "file-dispute"
+        ? "Acknowledge the notice and file this dispute"
+        : humanStepKind === "pay-fee"
+          ? "Continue to payment in the web app"
+          : humanStepKind === "agree-process"
+            ? "Agree to the process"
+            : humanStepKind === "set-private-limit"
+              ? "Continue in the web app to set your private limit"
+              : humanStepKind === "sign"
+                ? "Sign the delivered proposal"
+                : humanStepKind === "adopt-award" || humanStepKind === "consent-mode-d"
+                  ? "Adopt the Mode D award"
+                  : "Continue in the web app";
   const refreshTokens = async (): Promise<void> => {
     try {
       setApiTokens(await loadApiTokens());
@@ -1259,6 +1292,12 @@ export function App() {
   useEffect(() => {
     if (signedIn?.emailVerified) void refreshTokens();
   }, [signedIn?.id, signedIn?.emailVerified]);
+  useEffect(() => {
+    if (humanStepToken === undefined || humanStepToken === "demo" || signedIn?.emailVerified !== true) return;
+    void loadHumanStep(humanStepToken)
+      .then(setHumanStepPreview)
+      .catch(() => undefined);
+  }, [humanStepToken, signedIn?.id, signedIn?.emailVerified]);
   const doCreateToken = async (): Promise<void> => {
     setBusy(true);
     try {
@@ -1289,19 +1328,15 @@ export function App() {
       setBusy(false);
     }
   };
-  const doHumanStep = async (complete: boolean): Promise<void> => {
+  const doHumanStep = async (): Promise<void> => {
     if (humanStepToken === undefined) return;
     setBusy(true);
     try {
-      if (complete) {
-        await completeHumanStep(humanStepToken);
-        setHumanStepMessage("Done: the step is recorded. Open the dispute from your dashboard to continue.");
-      } else {
-        await consumeHumanStep(humanStepToken);
-        setHumanStepMessage("Link opened as you. The link alone granted nothing: act in the web app below, then open the dispute from your dashboard.");
-      }
+      const result = await completeHumanStep(humanStepToken, humanStepKind === "sign" ? { authority: humanStepAuthority } : undefined);
+      const message = typeof result.message === "string" ? result.message : result.completed === true ? "Done: the step is recorded. Open the dispute from your dashboard to continue." : "Nothing was recorded through this link. Open the dispute from your dashboard to take this step there.";
+      setHumanStepMessage(message);
     } catch (stepError) {
-      setHumanStepMessage(stepError instanceof Error ? stepError.message : "This human step could not be completed.");
+      setHumanStepMessage(stepError instanceof Error ? stepError.message : "This human step could not be completed. Nothing was recorded through this link.");
     } finally {
       setBusy(false);
     }
@@ -1323,14 +1358,39 @@ export function App() {
             Your software asked for a person for this step. The link alone grants nothing: sign in below as yourself, then act here in the web
             app. Signing in as anyone else is refused.
           </p>
+          <p data-testid="human-step-notice" className="mt-2">
+            {NOTICE_TEXT}
+          </p>
+          {humanStepFiling !== undefined && (
+            <div data-testid="human-step-filing" className="mt-2">
+              <p>The filing your software made in your name:</p>
+              <ul className="list-inside list-disc">
+                {humanStepText(humanStepFiling.respondentName) !== undefined && <li>Respondent: {humanStepText(humanStepFiling.respondentName)}</li>}
+                {humanStepText(humanStepFiling.amount) !== undefined && <li>Amount in dispute: ${humanStepText(humanStepFiling.amount)}</li>}
+                {humanStepText(humanStepFiling.contractTitle) !== undefined && <li>Contract: {humanStepText(humanStepFiling.contractTitle)}</li>}
+                {humanStepText(humanStepFiling.clauseReference) !== undefined && <li>Clause: {humanStepText(humanStepFiling.clauseReference)}</li>}
+                {humanStepFiling.underClause === true && <li>Filed under the clause in that contract.</li>}
+              </ul>
+            </div>
+          )}
+          {humanStepKind === "sign" && (
+            <p className="mt-2" data-testid="human-step-proposal">
+              The proposal to sign is the delivered version{humanStepText(humanStepPreview?.proposalVersion) !== undefined ? ` ${humanStepText(humanStepPreview?.proposalVersion)}` : ""} of this dispute
+              {humanStepText(humanStepPreview?.proposalMerits) !== undefined ? `, for $${humanStepText(humanStepPreview?.proposalMerits)}` : ""}.
+            </p>
+          )}
+          {humanStepKind === "sign" && (
+            <label className="mt-2 flex items-center gap-2">
+              <input type="checkbox" checked={humanStepAuthority} onChange={(event) => setHumanStepAuthority(event.target.checked)} />
+              <span>{AUTHORITY_STATEMENT}</span>
+            </label>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doHumanStep(true)}>
-              Acknowledge and file this dispute
-            </button>
-            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doHumanStep(false)}>
-              Continue in the web app
+            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doHumanStep()}>
+              {humanStepActionLabel}
             </button>
           </div>
+          <p className="mt-2">Opening or reading this link records nothing and does not use it up. Only the button above can take this step, and its answer says exactly what it did.</p>
           {humanStepMessage !== undefined && (
             <p role="status" className="mt-2">
               {humanStepMessage}

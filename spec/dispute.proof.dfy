@@ -1,5 +1,5 @@
 // spec/dispute.md, "A Mode B result binds only when every party signed the same version"
-lemma sign_ensures(d: Dispute, by_: submissions_Actor, authority: bool, channel: Channel)
+lemma sign_ensures(d: Dispute, by_: submissions_Actor, authority: bool, channel: submissions_Channel)
   ensures (inv(d) ==> canSign(d, by_, authority, channel) ==> alwaysADraftIsBlank(sign(d, by_, authority, channel)))
   ensures (inv(d) ==> canSign(d, by_, authority, channel) ==> alwaysNothingRunsBeforeOpen(sign(d, by_, authority, channel)))
   ensures (inv(d) ==> canSign(d, by_, authority, channel) ==> alwaysNoProposalBeforeARun(sign(d, by_, authority, channel)))

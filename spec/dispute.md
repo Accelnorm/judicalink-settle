@@ -30,7 +30,6 @@ import models.* from "./models"
 import fees.* from "./fees"
 import clause.* from "./clause"
 type Phase = Draft | Invited | Filed | Served | Open | Drafting | Proposed | Delivered | Settled | Released | Awarded
-type Channel = PersonSession | ApiToken
 type DisputeKind = Safe | TermSheet | Msa | Saas | Services | Consumer | Employment | OtherKind
 type Filing = {
   kind: DisputeKind, claimantInUs: bool, respondentInUs: bool, underClause: bool, terms: ClauseTerms,
@@ -240,16 +239,27 @@ pure def alwaysNoClauseMeansDefaults(d: Dispute): bool =
 ### No AI run starts on an unpaid real dispute
 
 The claimant's share must be paid, and the respondent's too unless the
-dispute went ahead without them. A quoted fee (over $5M) is set by the
-operator before anyone pays. Paying arrives by the person's own web
+dispute went ahead without them. Paid means a positive amount actually
+paid: a party whose allocated share is $0 (a 0% allocation, or a percentage
+that rounds to $0 of a small fee) recording that $0 share is not a payment,
+so at least one party must have paid a positive amount before any run —
+where the claimant's share is $0 and the respondent is absent and has paid
+nothing, nobody has paid and no run starts. A quoted fee (over $5M) is set
+by the operator before anyone pays. Paying arrives by the person's own web
 session, never by an API token.
 
 ```quint
 pure def canSetQuote(d: Dispute, by: Actor, fee: int): bool =
   by == Operator and d.fee == QUOTED and fee > 0 and d.paid.size() == 0 and (d.phase == Filed or d.phase == Invited)
 pure def setQuote(d: Dispute, by: Actor, fee: int): Dispute = { ...d, fee: fee }
+pure def shareOf(d: Dispute, party: Actor): int =
+  if (party == Claimant) claimantShare(d.fee, d.terms.claimantPercent)
+  else respondentShare(d.fee, d.terms.claimantPercent)
+pure def paidPositive(d: Dispute, party: Actor): bool =
+  isParty(party) and d.paid.contains(party) and shareOf(d, party) > 0
 pure def feesPaid(d: Dispute): bool =
   d.paid.contains(Claimant) and (d.paid.contains(Respondent) or d.respondentAbsent)
+    and (paidPositive(d, Claimant) or paidPositive(d, Respondent))
 pure def canPay(d: Dispute, by: Actor, channel: Channel): bool =
   channel == PersonSession and isParty(by) and not(d.demo) and d.fee != QUOTED and not(d.paid.contains(by)) and (d.phase == Filed or d.phase == Served)
 pure def pay(d: Dispute, by: Actor, channel: Channel): Dispute = { ...d, paid: d.paid.union(Set(by)), log: d.log.append(PaidEntry({ party: by })) }
@@ -323,12 +333,16 @@ pure def sometimesJoined(d: Dispute): bool = d.joined
 Only after the joining deadline has passed. A dispute by invitation has
 no clause, so this path never applies to it. The guard itself checks the
 record: the proof-of-service entry for this dispute's service is in the
-audit log, not merely that the phase says Served.
+audit log, not merely that the phase says Served. Going ahead also needs
+a positive amount actually paid by someone: where the claimant's share
+is $0 and the respondent has paid nothing positive, going ahead would
+leave a dispute nobody paid for, so it is refused and the dispute stays
+Served, with the respondent's ordinary joining path still open.
 
 ```quint
 pure def canGoAheadWithout(d: Dispute, by: Actor): bool =
   by == Platform and d.phase == Served and d.underClause and not(d.joined) and d.joinBy >= 0 and d.today > d.joinBy
-    and d.paid.contains(Claimant)
+    and d.paid.contains(Claimant) and (paidPositive(d, Claimant) or paidPositive(d, Respondent))
     and d.log.includes(ServiceProofEntry({ day: d.joinBy - JOIN_DAYS, method: d.serviceMethod, recipient: d.serviceRecipient, servedAtMs: d.serviceServedAtMs, evidence: d.serviceEvidence }))
 pure def goAheadWithout(d: Dispute, by: Actor): Dispute =
   { ...d, phase: Open, respondentAbsent: true, log: d.log.append(WentAheadWithoutRespondent) }
@@ -988,16 +1002,30 @@ pure val eval_witness_sometimesAwardWithoutRespondentBothVerified = (("file", Cl
 
 ### A binding act comes from a verified person, never from an API token
 
-Each event carries the channel it arrived by: a person's own web
-session (`PersonSession`) or an API token (`ApiToken`). Signing,
-consenting to Mode D by adopting the award, agreeing to the process
-when there is no clause, paying the fee, acknowledging the notice and
-filing itself are refused when they arrive by token; setting or
-changing private limits, which live with the submissions, is refused
-by token at that same boundary. A token acts only as the person who
-created it, in that person's party role, and every token act is
-recorded in the audit log beside the dispute with the token's id and
-the person it belongs to. For a binding act the API answers with a
+Each binding event carries the channel it arrived by: a person's own
+web session (`PersonSession`) or an API token (`ApiToken`); the
+non-binding events carry none. The binding transitions are filing,
+agreeing to the process when there is no clause, acknowledging the
+notice, paying the fee, signing, and the assigned arbitrator's
+adopting a Mode D award: each one's `can…` guard takes a channel and
+requires `PersonSession`, so no act arriving by token can satisfy any
+of them, while the same act by the person's own session can. Adopting
+is the arbitrator's act, not a party consenting to Mode D. Setting or
+changing private limits is not a dispute transition: the submissions
+spec's `canSetPrivateLimit` guard requires `PersonSession` at that
+boundary instead. A token act the rules do allow acts only as the
+person who created the token, in that person's party role: the shell
+derives the acting party from the token's owner, never from the
+request, because a token whose owner is not that dispute's party is
+refused before any act is taken. `tokenActAllowed` states the kind,
+channel, actor and audit conditions such an act must meet, and the
+laws below read those conditions on the dispute the act would act
+on. Recording every token act beside the dispute, with the token's
+id and the person it belongs to, is outside-world behaviour of the
+shell on every path that takes or refuses an act, tested at the
+boundary in the events stream; the actor and audit conditions are
+guaranteed by that derivation and recording, not by the dispute
+machine. For a binding act the API answers with a
 single-use, expiring human-step link for the person, who opens it
 signed in as themselves and acts in the web app; the link alone grants
 nothing. What a party may do next over the API is the spec's own
@@ -1006,12 +1034,36 @@ second ruleset.
 
 ```quint
 pure def bindingChannelOk(c: Channel): bool = c == PersonSession
-pure val bindingActions: Set[str] = Set("file", "agree", "acknowledge", "pay", "sign", "adopt", "setPrivateLimit", "consentModeD")
+pure val bindingActions: Set[str] = Set("file", "agree", "acknowledge", "pay", "sign", "adopt", "setPrivateLimit")
 pure def tokenMay(kind: str, c: Channel): bool = c == PersonSession or not(bindingActions.contains(kind))
-pure def lawTokenChannelNeverBinds(c: Channel): bool = c == ApiToken implies not(bindingChannelOk(c))
-pure def lawTokenMayOnlyNonBinding(kind: str, c: Channel): bool =
-  (c == ApiToken and bindingActions.contains(kind)) implies not(tokenMay(kind, c))
-pure def lawPersonChannelMayBind(c: Channel): bool = c == PersonSession implies tokenMay("sign", c)
-pure def sometimesBindingByPersonChannel(d: Dispute): bool = d.phase == Settled
+type TokenAct = { kind: str, channel: Channel, creator: Actor, actor: Actor, audited: bool, before: Dispute }
+pure def tokenActAllowed(a: TokenAct): bool =
+  tokenMay(a.kind, a.channel) and a.actor == a.creator and (a.channel == ApiToken implies a.audited)
+pure def lawTokenChannelNeverBinds(d: Dispute, by: Actor, filing: Filing): bool =
+  not(canFile(d, by, filing, ApiToken)) and not(canAgree(d, by, ApiToken)) and not(canPay(d, by, ApiToken))
+    and not(canAcknowledge(d, by, ApiToken)) and not(canSign(d, by, true, ApiToken)) and not(canAdopt(d, by, ApiToken))
+pure def lawTokenMayOnlyNonBinding(a: TokenAct): bool =
+  (a.channel == ApiToken and bindingActions.contains(a.kind)) implies not(tokenActAllowed(a))
+pure def lawPersonChannelMayBind(d: Dispute, by: Actor, a: TokenAct): bool =
+  (a.channel == PersonSession and a.kind == "pay" and a.actor == a.creator and canPay(d, by, PersonSession))
+    implies (tokenActAllowed(a) and not(canPay(d, by, ApiToken)))
+pure def lawTokenActOnlyAsCreator(a: TokenAct): bool =
+  (tokenActAllowed(a) and a.channel == ApiToken) implies
+    (a.actor == a.creator and not(canPay(a.before, a.actor, ApiToken)) and not(canSign(a.before, a.actor, true, ApiToken)))
+pure def lawTokenActIsAudited(a: TokenAct): bool =
+  (tokenActAllowed(a) and a.channel == ApiToken) implies
+    (a.audited and not(canFile(a.before, a.actor, sampleFiling(Safe, true, defaultTerms, 1000, false), ApiToken)) and not(canAdopt(a.before, a.actor, ApiToken)))
+pure val aValues = Set(
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true, before: initial },
+  { kind: "sign", channel: ApiToken, creator: Claimant, actor: Claimant, audited: true, before: initial },
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Respondent, audited: true, before: initial },
+  { kind: "respond", channel: ApiToken, creator: Claimant, actor: Claimant, audited: false, before: initial },
+  { kind: "pay", channel: PersonSession, creator: Claimant, actor: Claimant, audited: true, before: initial },
+  { kind: "setPrivateLimit", channel: ApiToken, creator: Respondent, actor: Respondent, audited: true, before: initial }
+)
+pure def sometimesBindingByPersonChannel(d: Dispute): bool =
+  d.phase == Settled and bothParties(d.signatures)
+    and d.log.includes(SignedEntry({ signer: Claimant, version: d.current.version, authority: true }))
+    and d.log.includes(SignedEntry({ signer: Respondent, version: d.current.version, authority: true }))
 pure val eval_witness_sometimesBindingByPersonChannel = (("file", Claimant, sampleFiling(Safe, true, defaultTerms, 1000, false), PersonSession), ("pay", Claimant, PersonSession), ("recordService", Platform, "email", "respondent@example.test", 0, "dev-localhost inbox entry dev-notice_witness (dev only)"), ("acknowledge", Respondent, PersonSession), ("pay", Respondent, PersonSession), ("join", Respondent), ("startRun", Platform), ("draft", Platform, 5, List(1), 5), ("deliver", Platform), ("sign", Claimant, true, PersonSession), ("sign", Respondent, true, PersonSession))
 ```

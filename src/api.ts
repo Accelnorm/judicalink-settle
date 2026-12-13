@@ -84,14 +84,22 @@ export async function revokeApiToken(id: string): Promise<void> {
   await call(`/api/tokens/${id}/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
 }
 
-/** Opens a human-step link signed in as the person it belongs to and completes that step in the web app. */
-export async function completeHumanStep(token: string): Promise<unknown> {
-  return call(`/api/human-steps/${token}/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+/** What a human-step link asks of its person, read signed in as that person; the link alone grants nothing and is not used up by reading it. */
+export async function loadHumanStep(token: string): Promise<Record<string, unknown>> {
+  const body = await call(`/api/human-steps/${token}`);
+  return isRecord(body) ? body : {};
 }
 
-/** Opens a human-step link signed in as the person it belongs to; the link alone grants nothing. */
-export async function consumeHumanStep(token: string): Promise<unknown> {
-  return call(`/api/human-steps/${token}/consume`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+/** Completes a human step signed in as the person it belongs to; the answer says truthfully what was or was not recorded. */
+export async function completeHumanStep(token: string, input?: { readonly authority?: boolean }): Promise<Record<string, unknown>> {
+  const body = await call(`/api/human-steps/${token}/complete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input ?? {}) });
+  return isRecord(body) ? body : {};
+}
+
+/** Opens a human-step link signed in as the person it belongs to; the link alone grants nothing and is not used up by opening it. */
+export async function consumeHumanStep(token: string): Promise<Record<string, unknown>> {
+  const body = await call(`/api/human-steps/${token}/consume`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  return isRecord(body) ? body : {};
 }
 
 /** One step of a demo run, as the Worker keeps it between requests: which step runs next, what has come back so far, and the logged citation checks. */
@@ -576,6 +584,7 @@ export interface PaymentCheckout {
   readonly currency: string;
   readonly status: string;
   readonly redirectUrl: string;
+  readonly state?: Dispute;
 }
 
 const checkoutOf = (body: unknown): PaymentCheckout => {
@@ -600,6 +609,7 @@ const checkoutOf = (body: unknown): PaymentCheckout => {
     currency: payment.currency,
     status: payment.status,
     redirectUrl: payment.redirectUrl,
+    state: isRecord(body) && body.state !== undefined ? stateOf(body) : undefined,
   };
 };
 

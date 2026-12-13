@@ -250,6 +250,7 @@ describe("Mode D award adoption", () => {
     expect(award?.outsideMaterial).toEqual(["Jacob & Youngs, Inc. v. Kent"]);
     expect(award?.text).toContain("- Jacob & Youngs, Inc. v. Kent");
     expect(award?.text).toContain("disclosed to the parties the AI-generated material from outside the shared record");
+    expect(award?.text).toContain("Company verification: both parties' companies were verified.");
     expect(award?.respondentAbsent).toBe(false);
   });
 
@@ -299,5 +300,19 @@ describe("Mode D award adoption", () => {
     expect(award?.text).toContain("not a default award");
     expect(award?.text).toContain("SB 574");
     expect(award?.text).toContain("confirm");
+    expect(award?.text).toContain("Company verification: resolved by the arbitrator's recorded decision.");
+    const namedAward = await buildAwardDocument({
+      disputeId: "dispute-award-2",
+      state: awarded,
+      proposal: content,
+      documentHash: hash,
+      arbitratorName: "Mara Ellison (fictional dev neutral)",
+      signature,
+      outsideMaterial: ["Jacob & Youngs, Inc. v. Kent"],
+      companyNames: { claimant: "Acme Claimant Inc", respondent: "Example Respondent Ltd" },
+    });
+    expect(namedAward?.text).toContain(
+      "Company verification: resolved by the arbitrator's recorded decision. The companies checked were the claimant's Acme Claimant Inc and the respondent's Example Respondent Ltd.",
+    );
   });
 });

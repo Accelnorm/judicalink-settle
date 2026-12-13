@@ -25,7 +25,9 @@ import {
   authenticateApiToken,
   consumeRateLimit,
   createApiToken,
+  demoTokenFor,
   humanStepOf,
+  idemClaim,
   idemGet,
   idemPut,
   listApiTokens,
@@ -103,17 +105,35 @@ describe("tokens", () => {
     expect(await idemGet(store, "tok-a", "other")).toBeUndefined();
   });
 
-  it("human-step links are single-use, expiring, and superseded by a fresh link", async () => {
+  it("human-step links stay live across polls, are single-use, and expire", async () => {
     const store = memoryAdapter();
     const now = 1_700_000_000_000;
-    const first = await mintHumanStep(store, { disputeId: "d".repeat(64), kind: "pay-fee", party: "Claimant", expiresAtMs: now + HUMAN_STEP_MS });
+    const first = await mintHumanStep(store, { disputeId: "d".repeat(64), kind: "pay-fee", party: "Claimant", expiresAtMs: now + HUMAN_STEP_MS }, now);
     expect(await humanStepOf(store, first.token, now)).toMatchObject({ kind: "pay-fee", party: "Claimant" });
-    const second = await mintHumanStep(store, { disputeId: "d".repeat(64), kind: "pay-fee", party: "Claimant", expiresAtMs: now + HUMAN_STEP_MS });
-    expect(await humanStepOf(store, first.token, now)).toBeUndefined();
+    const second = await mintHumanStep(store, { disputeId: "d".repeat(64), kind: "pay-fee", party: "Claimant", expiresAtMs: now + HUMAN_STEP_MS }, now + 1000);
+    expect(second.token).toBe(first.token);
+    expect(await humanStepOf(store, first.token, now)).toMatchObject({ kind: "pay-fee", party: "Claimant" });
     expect(await humanStepOf(store, second.token, now + HUMAN_STEP_MS + 1)).toBeUndefined();
-    expect(await humanStepOf(store, second.token, now)).toMatchObject({ kind: "pay-fee" });
     await markHumanStepUsed(store, second.token);
     expect(await humanStepOf(store, second.token, now)).toBeUndefined();
+    const third = await mintHumanStep(store, { disputeId: "d".repeat(64), kind: "pay-fee", party: "Claimant", expiresAtMs: now + HUMAN_STEP_MS }, now + 2000);
+    expect(third.token).not.toBe(first.token);
+    expect(await humanStepOf(store, third.token, now + 2000)).toMatchObject({ kind: "pay-fee" });
+  });
+
+  it("each demo user gets their own demo token identity, rate limit and idempotency claim", async () => {
+    const store = memoryAdapter();
+    const alice = await authenticateApiToken(store, demoTokenFor("alice").token);
+    const bob = await authenticateApiToken(store, demoTokenFor("bob").token);
+    expect(alice).toMatchObject({ tokenId: "demo-alice", userId: "demo-alice", demo: true });
+    expect(bob).toMatchObject({ tokenId: "demo-bob", userId: "demo-bob", demo: true });
+    expect(alice?.tokenId).not.toBe(bob?.tokenId);
+    await idemClaim(store, "demo-alice", "key-1", "fp-a", 1000);
+    expect(await idemClaim(store, "demo-bob", "key-1", "fp-b", 1000)).toEqual({ state: "claimed" });
+    expect(await idemClaim(store, "demo-alice", "key-1", "fp-a", 2000)).toMatchObject({ state: "in-flight" });
+    expect(await idemClaim(store, "demo-alice", "key-1", "fp-other", 2000)).toEqual({ state: "conflict" });
+    await idemPut(store, "demo-alice", "key-1", { fingerprint: "fp-a", status: 201, body: "{\"ok\":true}" });
+    expect(await idemClaim(store, "demo-alice", "key-1", "fp-a", 3000)).toMatchObject({ state: "done" });
   });
 });
 
@@ -169,6 +189,27 @@ describe("spec/dispute.md, \"A binding act comes from a verified person, never f
     const rest = mergeEvents(done.log, audit, firstPage.length);
     expect(rest.events.map((event) => event.seq)[0]).toBe(3);
     expect([...firstPage, ...rest.events].map((event) => event.seq)).toEqual(all.events.map((event) => event.seq));
+  });
+
+  it("the events stream shows each party only their own token activity", () => {
+    const done = delivered();
+    const audit: TokenAuditEntry[] = [
+      { tokenId: "tok-c", personId: "u-c", personEmail: "claimant@example.test", party: "Claimant", action: "setPrivateLimit", channel: "ApiToken", accepted: false, beforeLogLength: 3, afterLogLength: 3, atMs: 6 },
+      { tokenId: "tok-c", personId: "u-c", personEmail: "claimant@example.test", party: "Claimant", action: "submit", channel: "ApiToken", accepted: true, beforeLogLength: 3, afterLogLength: 3, atMs: 7 },
+      { tokenId: "tok-r", personId: "u-r", personEmail: "respondent@example.test", party: "Respondent", action: "respond", channel: "ApiToken", accepted: true, beforeLogLength: 3, afterLogLength: 3, atMs: 8 },
+    ];
+    const respondentView = mergeEvents(done.log, audit, 0, "Respondent");
+    const respondentJson = JSON.stringify(respondentView.events);
+    expect(respondentJson).not.toContain("claimant@example.test");
+    expect(respondentJson).not.toContain("tok-c");
+    expect(respondentJson).not.toContain("setPrivateLimit");
+    expect(respondentView.events.some((event) => event.source === "token" && event.action === "respond")).toBe(true);
+    const claimantView = mergeEvents(done.log, audit, 0, "Claimant");
+    const claimantJson = JSON.stringify(claimantView.events.filter((event) => event.source === "token"));
+    expect(claimantJson).not.toContain("respondent@example.test");
+    expect(claimantJson).not.toContain("tok-r");
+    expect(claimantView.events.some((event) => event.source === "token" && event.action === "setPrivateLimit")).toBe(true);
+    expect(claimantView.events.some((event) => event.source === "token" && event.action === "submit")).toBe(true);
   });
 
   it("a token's party view never contains the other party's tier 2 or any tier 3 amount", () => {
