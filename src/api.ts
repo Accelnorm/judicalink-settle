@@ -899,6 +899,8 @@ const proposalContentOf = (value: unknown): ProposalContent | undefined => {
     respondentAbsent: value.respondentAbsent === true,
     demoStamp: value.demoStamp === true,
     reviewLabel: typeof value.reviewLabel === "string" ? value.reviewLabel : "not reviewed by a person",
+    crossCheckRan: value.crossCheckRan === true,
+    escalated: value.escalated === true,
   };
 };
 
@@ -958,6 +960,15 @@ export async function loadReviewQueue(): Promise<readonly ReviewQueueEntryView[]
   return raw as ReviewQueueEntryView[];
 }
 
+/** The reviewer-only cross-check record: the second model's number beside the first model's, never part of the parties' proposal. */
+export interface CrossCheckView {
+  readonly provider: string;
+  readonly model: string;
+  readonly merits: number;
+  readonly escalated: boolean;
+  readonly firstMerits: number;
+}
+
 /** One queued proposal in full for the reviewer: the AI original (bytes preserved), any edit, and the recorded sample outcome. */
 export interface ReviewDetailView {
   readonly entry: ReviewQueueEntryView | null;
@@ -972,7 +983,15 @@ export interface ReviewDetailView {
   readonly assignedReviewerEmail: string | null;
   readonly assignedNeutralName: string | null;
   readonly assignedVia: string | null;
+  readonly crossCheck: CrossCheckView | null;
 }
+
+const crossCheckViewOf = (value: unknown): CrossCheckView | null => {
+  if (!isRecord(value) || typeof value.provider !== "string" || typeof value.model !== "string" || typeof value.merits !== "number" || typeof value.firstMerits !== "number") {
+    return null;
+  }
+  return { provider: value.provider, model: value.model, merits: value.merits, escalated: value.escalated === true, firstMerits: value.firstMerits };
+};
 
 export interface ReviewActionResult {
   readonly state: Dispute;
@@ -1007,6 +1026,7 @@ export async function loadReviewDetail(id: string): Promise<ReviewDetailView> {
     assignedReviewerEmail: typeof body.assignedReviewerEmail === "string" ? body.assignedReviewerEmail : null,
     assignedNeutralName: typeof body.assignedNeutralName === "string" ? body.assignedNeutralName : null,
     assignedVia: typeof body.assignedVia === "string" ? body.assignedVia : null,
+    crossCheck: crossCheckViewOf(body.crossCheck),
   };
 }
 
@@ -1035,6 +1055,16 @@ export async function askReviewOff(id: string): Promise<ReviewActionResult> {
 /** Chooses a model provider for this dispute, as the signed-in party; a choice other than the default takes effect only when both parties have chosen it (or the clause named it). */
 export async function chooseModel(id: string, provider: "Claude" | "Gemini"): Promise<Dispute> {
   return stateOf(await call(`/api/disputes/${id}/model`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider }) }));
+}
+
+/** Asks for a second-model cross-check on this dispute, as the signed-in party; it runs only above $1M, before the first run. */
+export async function askCrossCheck(id: string): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/cross-check`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "ask" }) }));
+}
+
+/** Withdraws this party's cross-check ask before the first run, as the signed-in party; a clause-turned-on cross-check still runs. */
+export async function withdrawCrossCheck(id: string): Promise<Dispute> {
+  return stateOf(await call(`/api/disputes/${id}/cross-check`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "withdraw" }) }));
 }
 
 /** Responds to the delivered proposal as the signed-in party, opening the next round within the rounds limit. */

@@ -67,15 +67,37 @@ pure def lawOneModelPerRun(p: Provider): bool =
 
 ### The cross-check runs only above $1M, when a party or the clause turned it on
 
+The second model is the other provider: when the dispute's model is
+Claude the cross-check runs on Gemini, and the other way round. Its run
+is symmetric within itself exactly as a first run is: both advocates and
+the neutral step use that provider, through the one builder with the
+parties swapped. Whether either provider may run at all on a real
+dispute is [the providers switch](./providers.md); the shell refuses a
+cross-check run whose second provider is switched off for real disputes
+instead of sending it the record. The second run's inputs are built by
+the same tier-1-only builders as the first run's, so no tier 2 or tier 3
+material reaches either model.
+
 ```quint
 pure val CROSS_CHECK_FLOOR = 1000000
 pure def crossCheckApplies(amount: int, requested: bool): bool = amount > CROSS_CHECK_FLOOR and requested
+pure def otherProvider(p: Provider): Provider = if (p == Claude) Gemini else Claude
+pure def crossCheckPlan(p: Provider): RunPlan = runPlan(otherProvider(p))
+pure def lawOtherProviderDiffers(p: Provider): bool = otherProvider(p) != p
+pure def lawCrossCheckPlanIsSymmetric(p: Provider): bool =
+  val r = crossCheckPlan(p)
+  r.claimantAdvocate == otherProvider(p) and r.respondentAdvocate == otherProvider(p) and r.neutralStep == otherProvider(p)
 ```
 
 ### A gap above X% between the two merits numbers escalates to the reviewer
 
 X is 10% (design doc §15, item 1, assumed in ticket 16), held as a
-setting. The gap is measured against the larger number.
+setting. The gap is measured against the larger number. The first
+model's merits number arrives in `draft` as `merits` and the second
+model's as `second`; the shell keeps the second number beside the first
+for the human reviewer only, and the one proposal both parties receive
+states whether the cross-check ran and whether it escalated, but carries
+no second number.
 
 ```quint
 pure val CROSS_CHECK_PERCENT = 10

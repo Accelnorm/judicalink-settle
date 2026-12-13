@@ -44,6 +44,7 @@ lemma sign_ensures(d: Dispute, by_: submissions_Actor, authority: bool)
   ensures (inv(d) ==> canSign(d, by_, authority) ==> stepNoPaymentRequestToAnAbsentRespondent(d, sign(d, by_, authority), []))
   ensures (inv(d) ==> canSign(d, by_, authority) ==> stepGoingAheadCollectsNoPayment(d, sign(d, by_, authority)))
   ensures (inv(d) ==> canSign(d, by_, authority) ==> stepMeritsFixedWithinAVersion(d, sign(d, by_, authority)))
+  ensures (inv(d) ==> canSign(d, by_, authority) ==> stepDraftingRecordsTheCrossCheck(d, sign(d, by_, authority)))
   ensures (inv(d) ==> canSign(d, by_, authority) ==> stepDeliveredOnlyIfReviewedWhenRequired(d, sign(d, by_, authority)))
   ensures (inv(d) ==> canSign(d, by_, authority) ==> stepAssignmentIsLogged(d, sign(d, by_, authority)))
   ensures (inv(d) ==> canSign(d, by_, authority) ==> stepExtensionTakesBothParties(d, sign(d, by_, authority)))
@@ -55,6 +56,17 @@ lemma sign_ensures(d: Dispute, by_: submissions_Actor, authority: bool)
   var after := sign(d, by_, authority);
   forall s | s in after.signatures
     ensures s in d.signatures || s == by_
+  {
+  }
+}
+// spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"
+lemma lawWithdrawnCrossCheckAskIsGone_ensures(d: Dispute, by_: submissions_Actor)
+  ensures (lawWithdrawnCrossCheckAskIsGone(d, by_) == true)
+{
+  reveal Std.Collections.Seq.Filter();
+  var after := withdrawCrossCheck(d, by_);
+  forall s | s in after.crossCheckAsks
+    ensures s != by_
   {
   }
 }

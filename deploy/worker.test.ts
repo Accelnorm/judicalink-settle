@@ -2930,3 +2930,179 @@ test("the model choice: one party's Gemini ask changes nothing, both parties' as
   expect(started.body.config?.provider).toBe("Claude");
   expect(started.body.config?.model).toBe("claude-opus-5-5");
 }));
+
+// spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"; spec/submissions.md, "The merits run takes only tier 1 and advocate output built from tier 1"
+test("the cross-check: a party asks above $1M through their session, the gated start refuses while Gemini is off, the second model runs recorded beside the first, the reviewer sees both numbers, and the parties' one proposal states the cross-check ran without carrying the second number", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type CrossBody = {
+    id?: string;
+    error?: string;
+    accepted?: boolean;
+    state?: Dispute;
+    config?: { provider?: string; model?: string; inferenceGeo?: string; termsConfirmed?: boolean } | null;
+    run?: { stage?: string; neutral?: { merits?: number } } | null;
+    crossCheck?: { provider?: string; model?: string; merits?: number; escalated?: boolean; firstMerits?: number } | null;
+    original?: { merits?: { number?: number }; dealTerms?: string } | null;
+    originalBytes?: string | null;
+    proposal?: { version?: number; merits?: { number?: number }; crossCheckRan?: boolean; escalated?: boolean } | null;
+    proposalBytes?: string | null;
+    hash?: string | null;
+    version?: number;
+    payment?: { intentId?: string };
+    inbox?: { email?: string; token?: string }[];
+  };
+  const callX = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      const raw = await response.text();
+      return { status: response.status, raw, body: JSON.parse(raw) as CrossBody };
+    });
+  const post = (path: string, bodyValue: unknown, cookie?: string, headers: Record<string, string> = {}) =>
+    callX(`${base}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie !== undefined ? { cookie } : {}), ...headers },
+      body: JSON.stringify(bodyValue),
+    });
+  const cookieOf = (headers: Headers) =>
+    (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.()[0] ?? headers.get("set-cookie") ?? "";
+  const password = "a-long-enough-password";
+  const signInVerified = (email: string) =>
+    Effect.gen(function* () {
+      yield* post("/api/auth/signup", { email, password });
+      const inboxAnswer = yield* callX(`${base}/api/dev-inbox`);
+      const entry = inboxAnswer.body.inbox?.find((item) => item.email === email);
+      yield* post("/api/auth/verify", { token: entry?.token });
+      const response = yield* Effect.promise(async () =>
+        fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) }),
+      );
+      return cookieOf(response.headers).split(";")[0] ?? "";
+    });
+  const payShare = (id: string, cookie: string) =>
+    Effect.gen(function* () {
+      const checkout = yield* post(`/api/disputes/${id}/payments/checkout`, {}, cookie);
+      expect(checkout.status).toBe(200);
+      const confirmed = yield* post(`/api/disputes/${id}/payments/fake-confirm`, { intentId: checkout.body.payment?.intentId }, cookie);
+      expect(confirmed.status).toBe(200);
+      return confirmed;
+    });
+  const claimantCookie = yield* signInVerified("t16-claimant@example.test");
+  const respondentCookie = yield* signInVerified("t16-respondent@example.test");
+  const strangerCookie = yield* signInVerified("t16-stranger@example.test");
+  const filed = yield* post(
+    "/api/filings",
+    {
+      kind: "Saas",
+      respondentName: "Example Respondent Ltd",
+      respondentEmail: "t16-respondent@example.test",
+      claimantInUs: true,
+      respondentInUs: true,
+      amount: 2000000,
+      underClause: true,
+      clauseReference: "Section 9",
+      contract: { title: "contract.txt", text: "Section 9: disputes go to Judicalink Settle first. Notices by email." },
+      noticeAcknowledged: true,
+    },
+    claimantCookie,
+  );
+  expect(filed.status).toBe(201);
+  const id = filed.body.id ?? "";
+  yield* payShare(id, claimantCookie);
+  expect((yield* post(`/api/disputes/${id}/respondent-notice/serve`, {})).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/respondent/acknowledge`, {}, respondentCookie)).status).toBe(200);
+  yield* payShare(id, respondentCookie);
+  expect((yield* post(`/api/disputes/${id}/respondent/join`, {}, respondentCookie)).status).toBe(200);
+
+  expect((yield* post(`/api/disputes/${id}/cross-check`, { action: "ask" }, strangerCookie)).status).toBe(403);
+  expect((yield* post(`/api/disputes/${id}/cross-check`, { action: "maybe" }, claimantCookie)).status).toBe(400);
+  const directAsk = yield* send(base, id, "Claimant", { type: "askCrossCheck" });
+  expect(directAsk.status).toBe(409);
+  expect(directAsk.body.state?.crossCheckAsks).toEqual([]);
+  const asked = yield* post(`/api/disputes/${id}/cross-check`, { action: "ask" }, claimantCookie);
+  expect(asked.status).toBe(200);
+  expect(asked.body.state?.crossCheckAsks).toEqual(["Claimant"]);
+  const otherWithdraw = yield* post(`/api/disputes/${id}/cross-check`, { action: "withdraw" }, respondentCookie);
+  expect(otherWithdraw.status).toBe(409);
+  expect(otherWithdraw.body.state?.crossCheckAsks).toEqual(["Claimant"]);
+  const withdrawn = yield* post(`/api/disputes/${id}/cross-check`, { action: "withdraw" }, claimantCookie);
+  expect(withdrawn.status).toBe(200);
+  expect(withdrawn.body.state?.crossCheckAsks).toEqual([]);
+  const reAsked = yield* post(`/api/disputes/${id}/cross-check`, { action: "ask" }, respondentCookie);
+  expect(reAsked.status).toBe(200);
+  expect(reAsked.body.state?.crossCheckAsks).toEqual(["Respondent"]);
+
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "document", title: "Note", text: "Shared t16 claimant note: the invoice was due.", privilegeWarningSeen: true }, claimantCookie)).status).toBe(201);
+  expect((yield* post(`/api/disputes/${id}/submissions`, { tier: "Tier1Shared", kind: "argument", text: "Shared t16 respondent note: the work was delivered.", privilegeWarningSeen: true }, respondentCookie)).status).toBe(201);
+
+  const gated = yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie);
+  expect(gated.status).toBe(409);
+  expect(gated.body.error).toContain("cross-check needs Gemini as the second model");
+  expect(gated.body.error).toContain("withdraw the cross-check ask");
+  expect(gated.body.state?.round).toBe(0);
+  expect((yield* post("/api/uploads/switch", { event: "confirmTerms", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post("/api/uploads/switch", { event: "setUsOnly", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post("/api/uploads/switch", { event: "switchRealOn", provider: "Gemini" }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+
+  const started = yield* post(`/api/disputes/${id}/live-run/start`, {}, claimantCookie);
+  expect(started.status).toBe(200);
+  expect(started.body.run?.stage).toBe("claimant-merits");
+  expect(started.body.config?.provider).toBe("Claude");
+  const step1 = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
+  expect(step1.body.run?.stage).toBe("respondent-merits");
+  expect(step1.raw).not.toContain('"crossCheck":{"provider"');
+  const step2 = yield* post(`/api/disputes/${id}/live-run/step`, {}, respondentCookie);
+  expect(step2.body.run?.stage).toBe("neutral-merits");
+  expect(step2.raw).not.toContain('"crossCheck":{"provider"');
+  const step3 = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
+  expect(step3.status).toBe(200);
+  expect(step3.body.run?.stage).toBe("deal-terms");
+  expect(step3.raw).not.toContain('"crossCheck":{"provider"');
+  expect(step3.raw).not.toContain("gemini-2.5-pro");
+  const step4 = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
+  expect(step4.status).toBe(200);
+  expect(step4.body.run?.stage).toBe("delivery");
+  expect(step4.body.state?.phase).toBe("Proposed");
+  expect(step4.body.state?.current.crossCheckRan).toBe(true);
+  expect(step4.body.state?.current.escalated).toBe(false);
+  expect(step4.body.state?.current.merits).toBe(0);
+  expect(step4.raw).not.toContain('"crossCheck":{"provider"');
+
+  const reviewerCookie = yield* signInVerified("jonas.reid@dev-neutral.local");
+  expect((yield* post("/api/dev-reviewer", { email: "jonas.reid@dev-neutral.local" })).status).toBe(200);
+  const detail = yield* callX(`${base}/api/disputes/${id}/review`, { headers: { cookie: reviewerCookie } });
+  expect(detail.status).toBe(200);
+  expect(detail.body.crossCheck).toEqual({ provider: "Gemini", model: "gemini-2.5-pro", merits: 1070000, escalated: false, firstMerits: 1070000 });
+  expect(detail.body.original?.merits?.number).toBe(1070000);
+  expect(detail.body.originalBytes).toContain('"crossCheckRan":true');
+  expect(detail.body.originalBytes).not.toContain('"crossCheck":{');
+
+  const awaiting = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
+  expect(awaiting.body.run?.stage).toBe("awaiting-review");
+  expect(awaiting.body.state?.phase).toBe("Proposed");
+  expect((yield* callX(`${base}/api/disputes/${id}/proposal`, { headers: { cookie: claimantCookie } })).body.proposal).toBeNull();
+
+  expect((yield* post(`/api/disputes/${id}/roster/check-profile`, { neutral: 2 }, undefined, { "x-acting-as": "Operator" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/roster/conflict-check`, { neutral: 2 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 2 }, claimantCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/roster/disclose-view`, { neutral: 2 }, respondentCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/roster/assign-by-platform`, { neutral: 2 }, undefined, { "x-acting-as": "Platform" })).status).toBe(200);
+  expect((yield* post(`/api/disputes/${id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+  const delivered = yield* post(`/api/disputes/${id}/live-run/step`, {}, claimantCookie);
+  expect(delivered.status).toBe(200);
+  expect(delivered.body.run?.stage).toBe("done");
+  expect(delivered.body.state?.phase).toBe("Delivered");
+  expect(delivered.raw).not.toContain('"crossCheck":{"provider"');
+
+  const claimantProposal = yield* callX(`${base}/api/disputes/${id}/proposal`, { headers: { cookie: claimantCookie } });
+  const respondentProposal = yield* callX(`${base}/api/disputes/${id}/proposal`, { headers: { cookie: respondentCookie } });
+  expect(claimantProposal.body.proposalBytes).toBe(respondentProposal.body.proposalBytes);
+  expect(claimantProposal.body.proposal?.crossCheckRan).toBe(true);
+  expect(claimantProposal.body.proposal?.escalated).toBe(false);
+  expect(claimantProposal.body.proposalBytes).toContain('"crossCheckRan":true');
+  expect(claimantProposal.body.proposalBytes).toContain('"escalated":false');
+  expect(claimantProposal.body.proposalBytes).not.toContain('"provider":"Gemini"');
+  expect(claimantProposal.body.proposalBytes).not.toContain("gemini-2.5-pro");
+  const partyRunView = yield* callX(`${base}/api/disputes/${id}/live-run`, { headers: { cookie: respondentCookie } });
+  expect(partyRunView.raw).not.toContain('"crossCheck":{"provider"');
+  expect(partyRunView.raw).not.toContain("gemini-2.5-pro");
+}));

@@ -218,6 +218,7 @@ export async function buildSettlementAgreement(input: {
     `Evidence cited: ${proposal.evidence.join(", ")}.`,
     `Review label: ${proposal.reviewLabel}.`,
     `Limits signal: ${proposal.limitsSignal === "WithinBothLimits" ? "within both private limits" : "not within both private limits"}.`,
+    `Cross-check: ${proposal.crossCheckRan ? (proposal.escalated ? "a second model checked this proposal and the gap between the two merits numbers escalated it to a human reviewer" : "a second model checked this proposal without escalating it") : "no second-model cross-check ran on this proposal"}.`,
     "",
     "Signatures:",
     `Claimant signed at ${new Date(claimant.signedAtMs ?? 0).toISOString()} (envelope ${claimant.id}, provider ${claimant.provider}, dev only: no real signature was made in this local build), stating: "${claimant.authorityStatement}"`,
