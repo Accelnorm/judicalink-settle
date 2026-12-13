@@ -109,6 +109,7 @@ import {
   type SessionUser,
 } from "../src/acting.auth.ts";
 import { parseFiling } from "../src/filing.ts";
+import { PLATFORM_RULES_VERSIONS, rulesTextHash } from "../src/clauseContent.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
 import { EncryptedDocumentStore, base64ToBytes, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
@@ -356,6 +357,7 @@ const storageOver = (kv: SyncKvStorage): Storage => {
 };
 
 const RULEBOOK_KEY = "rulebook";
+const RULEBOOK_TEXT_PREFIX = "rulebook-text:";
 const FILED_PREFIX = "filed:";
 
 /** One filed dispute as the dashboard index keeps it: enough to list it for its parties, with the fee and Rules version filing fixed. */
@@ -406,9 +408,34 @@ export class RegistryObject extends DurableObject {
     const store = this.store();
     const raw = await store.get(RULEBOOK_KEY);
     if (raw !== undefined) return JSON.parse(raw) as Rulebook;
-    const seeded = rulebookStep(rulebookInitial, { type: "publish", textHash: 1 }, "Operator");
+    const first = PLATFORM_RULES_VERSIONS[0];
+    const seeded = rulebookStep(rulebookInitial, { type: "publish", textHash: first === undefined ? 1 : rulesTextHash(first.text) }, "Operator");
     await store.put(RULEBOOK_KEY, JSON.stringify(seeded));
+    if (first !== undefined) await store.put(`${RULEBOOK_TEXT_PREFIX}${first.version}`, first.text);
     return seeded;
+  }
+
+  private async rulesText(version: number): Promise<string | undefined> {
+    const stored = await this.store().get(`${RULEBOOK_TEXT_PREFIX}${version}`);
+    if (stored !== undefined) return stored;
+    return PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.text;
+  }
+
+  private async rulesAnswer(versionParam: string | null): Promise<Response> {
+    const rules = await this.rulebook();
+    if (versionParam !== null) {
+      const version = Number(versionParam);
+      const known = rules.versions.find((item) => item.number === version);
+      if (!Number.isSafeInteger(version) || known === undefined) return json({ error: "no such Platform Rules version" }, 404);
+      const text = await this.rulesText(version);
+      return json({ version, textHash: known.textHash, ...(text === undefined ? {} : { text }) });
+    }
+    const versions = [];
+    for (const item of rules.versions) {
+      const text = await this.rulesText(item.number);
+      versions.push({ number: item.number, textHash: item.textHash, ...(text === undefined ? {} : { text }) });
+    }
+    return json({ version: inForce(rules), versions });
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -427,8 +454,7 @@ export class RegistryObject extends DurableObject {
       return json({ inbox: await devInbox(store) });
     }
     if (path === "/rules" && request.method === "GET") {
-      const rules = await this.rulebook();
-      return json({ version: inForce(rules), versions: rules.versions });
+      return this.rulesAnswer(url.searchParams.get("version"));
     }
     if (path === "/roster-profiles" && request.method === "GET") {
       return json({ profiles: await this.rosterProfiles() });
@@ -436,11 +462,18 @@ export class RegistryObject extends DurableObject {
     if (path.endsWith("/rules/publish") && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
-      const textHash = (body.value as { textHash?: unknown } | null)?.textHash;
-      if (typeof textHash !== "number" || !Number.isSafeInteger(textHash)) return json({ error: "textHash must be a whole number" }, 400);
+      const input = body.value as { textHash?: unknown; text?: unknown } | null;
+      const text = typeof input?.text === "string" && input.text.trim() !== "" ? input.text : undefined;
+      const textHash =
+        text !== undefined ? rulesTextHash(text) : typeof input?.textHash === "number" && Number.isSafeInteger(input.textHash) ? input.textHash : undefined;
+      if (textHash === undefined) return json({ error: "publish needs the Rules text, or its textHash as a whole number" }, 400);
       const rules = rulebookStep(await this.rulebook(), { type: "publish", textHash }, "Operator");
       await store.put(RULEBOOK_KEY, JSON.stringify(rules));
-      return json({ version: inForce(rules), versions: rules.versions });
+      const published = inForce(rules);
+      if (text !== undefined && (await store.get(`${RULEBOOK_TEXT_PREFIX}${published}`)) === undefined) {
+        await store.put(`${RULEBOOK_TEXT_PREFIX}${published}`, text);
+      }
+      return this.rulesAnswer(null);
     }
     if (path === "/index" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
@@ -3061,7 +3094,10 @@ export default {
     }
     if (url.pathname === "/api/rules") {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
-      return registryOf(env).fetch(new Request("http://registry/rules"));
+      const version = url.searchParams.get("version");
+      const registryUrl = new URL("http://registry/rules");
+      if (version !== null) registryUrl.searchParams.set("version", version);
+      return registryOf(env).fetch(new Request(registryUrl.toString()));
     }
     if (url.pathname === "/api/rules/publish") {
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);

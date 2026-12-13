@@ -1,10 +1,12 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+// spec/clause.md, "Story: Tick the options of a clause"; spec/clause.md, "A clause sets the mode, the cost penalty, the fee allocation, the model and review"; spec/rulebook.md, "Story: Publish the Platform Rules"; spec/rulebook.md, "A published Rules version never changes, and earlier versions stay readable"; spec/dispute.md, "A dispute filed under a clause takes the clause's settings"; spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
 import { useEffect, useRef, useState } from "react";
 import type { Dispute, Entry } from "../gen/dispute.ts";
 import { canAskCrossCheck, canChooseModel, canSign, canWithdrawCrossCheck, enabled, isClosed } from "../gen/dispute.ts";
 import { modelVersion } from "../gen/models.ts";
+import type { ClauseTerms, ReviewSetting } from "../gen/clause.ts";
+import { buildModelClause, DRAFT_MARKER, type ClauseVariant } from "./clauseContent.ts";
 import { AUTHORITY_STATEMENT } from "./signatures.ts";
 import { BrowserInjectedWallet, WalletStandardSolanaWallet, discoverWalletStandardWallets, type EthereumAnchorTransaction, type EthereumInjectedProvider, type SolanaMemoInstruction } from "./sealed.ts";
 import { QUOTED, claimantShare, respondentShare } from "../gen/fees.ts";
@@ -19,6 +21,7 @@ import {
   loadDevInbox,
   loadMe,
   loadRespondentNotices,
+  loadRulesText,
   loadRulesVersion,
   loadUploadStatus,
   logIn,
@@ -84,6 +87,7 @@ import {
   type ReviewQueueEntryView,
   type RosterView,
   type PaymentCheckout,
+  type PublishedRulesText,
   type ReleaseNotice,
   type SealedRecordView,
   type RespondentNotice,
@@ -208,6 +212,18 @@ export function App() {
   const [filingAmount, setFilingAmount] = useState("25000");
   const [filingBasis, setFilingBasis] = useState<"clause" | "invitation">("clause");
   const [filingMode, setFilingMode] = useState<"ModeB" | "ModeD">("ModeB");
+  const [filingCostPenalty, setFilingCostPenalty] = useState(false);
+  const [filingFeeAllocation, setFilingFeeAllocation] = useState("50");
+  const [filingClauseModel, setFilingClauseModel] = useState<"DefaultModel" | "Claude" | "Gemini">("DefaultModel");
+  const [filingReview, setFilingReview] = useState<ReviewSetting>("ReviewAsRequired");
+  const [clauseVariant, setClauseVariant] = useState<ClauseVariant>("TermSheetSafe");
+  const [builderMode, setBuilderMode] = useState<"ModeB" | "ModeD">("ModeB");
+  const [builderCostPenalty, setBuilderCostPenalty] = useState(false);
+  const [builderFeeAllocation, setBuilderFeeAllocation] = useState("50");
+  const [builderModel, setBuilderModel] = useState<"DefaultModel" | "Claude" | "Gemini">("DefaultModel");
+  const [builderReview, setBuilderReview] = useState<ReviewSetting>("ReviewAsRequired");
+  const [clauseCopied, setClauseCopied] = useState<string>();
+  const [rulesText, setRulesText] = useState<PublishedRulesText>();
   const [filingSeat, setFilingSeat] = useState("New York");
   const [filingCaSafeguards, setFilingCaSafeguards] = useState(false);
   const [clauseReference, setClauseReference] = useState("");
@@ -283,6 +299,10 @@ export function App() {
     );
     loadRulesVersion().then(
       (version) => changes.current === before && setRulesVersion(version),
+      () => undefined,
+    );
+    loadRulesText().then(
+      (published) => changes.current === before && setRulesText(published),
       () => undefined,
     );
     const first = opened.current;
@@ -472,6 +492,25 @@ export function App() {
       setInbox(await loadDevInbox().catch(() => [] as readonly DevInboxEntry[]));
     });
 
+  const builderTerms: ClauseTerms = {
+    mode: builderMode,
+    costPenalty: builderCostPenalty,
+    claimantPercent: Number(builderFeeAllocation),
+    model: builderModel === "Claude" ? { tag: "Pick", provider: "Claude" } : builderModel === "Gemini" ? { tag: "Pick", provider: "Gemini" } : { tag: "DefaultModel" },
+    review: builderReview,
+    crossCheck: false,
+  };
+  const modelClause = buildModelClause(clauseVariant, builderTerms);
+
+  const copyModelClause = async () => {
+    try {
+      await navigator.clipboard.writeText(modelClause);
+      setClauseCopied("Copied: paste the clause into your contract. It is marked DRAFT until a lawyer approves the wording (ticket 26).");
+    } catch {
+      setClauseCopied("Copying was blocked in this browser: select the clause text and copy it yourself. It is marked DRAFT until a lawyer approves the wording (ticket 26).");
+    }
+  };
+
   const doFile = () =>
     run(async () => {
       setFilingMessage(undefined);
@@ -494,6 +533,10 @@ export function App() {
         amount: Number(filingAmount) || 0,
         underClause: filingBasis === "clause",
         mode: filingBasis === "clause" ? filingMode : undefined,
+        costPenalty: filingBasis === "clause" ? filingCostPenalty : undefined,
+        claimantPercent: filingBasis === "clause" ? Number(filingFeeAllocation) || 0 : undefined,
+        model: filingBasis === "clause" ? filingClauseModel : undefined,
+        review: filingBasis === "clause" ? filingReview : undefined,
         seat: filingBasis === "clause" ? filingSeat : undefined,
         californiaSafeguards: filingBasis === "clause" && filingSeat === "California" ? filingCaSafeguards : undefined,
         clauseReference: filingBasis === "clause" ? clauseReference : undefined,
@@ -505,9 +548,14 @@ export function App() {
       });
       setId(filed.id);
       setDispute(filed.state);
+      const filedTerms = filed.state.terms;
+      const clauseModelLabel =
+        filedTerms.model.tag === "DefaultModel" ? "the default model" : `${filedTerms.model.provider} (${modelVersion(filedTerms.model.provider)}) named by the clause`;
+      const clauseReviewLabel =
+        filedTerms.review === "ReviewAlways" ? "human review always" : filedTerms.review === "ReviewOff" ? "human review off under the clause" : "human review as the Rules require";
       setFilingMessage(
         filingBasis === "clause"
-          ? `Filed under the clause in ${filingMode === "ModeD" ? "Mode D (a named human arbitrator adopts and signs the award)" : "Mode B (bound when both parties sign)"}, seat ${filingSeat}${filingSeat === "California" ? " (restricted under SB 574)" : " (the default seat)"}. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`}${filingMode === "ModeD" ? ", including the fixed arbitrator fee for this tier" : ""} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
+          ? `Filed under the clause in ${filingMode === "ModeD" ? "Mode D (a named human arbitrator adopts and signs the award)" : "Mode B (bound when both parties sign)"}, seat ${filingSeat}${filingSeat === "California" ? " (restricted under SB 574)" : " (the default seat)"}, with the clause's settings applied: ${filedTerms.costPenalty ? "cost penalty on" : "no cost penalty"}, ${clauseModelLabel}, ${clauseReviewLabel}. Fee ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `shares fixed at filing — claimant $${claimantShare(filed.fee, filedTerms.claimantPercent)}, respondent $${respondentShare(filed.fee, filedTerms.claimantPercent)} (${filedTerms.claimantPercent}%/${100 - filedTerms.claimantPercent} of the total $${2 * filed.fee})`}${filingMode === "ModeD" ? ", including the fixed arbitrator fee for this tier" : ""} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
           : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
       );
       await refreshDashboard();
@@ -611,11 +659,13 @@ export function App() {
       setLiveMessage(
         answer.model === provider && answer.modelAsks.length === 2
           ? `Both parties have now chosen ${provider}, so both advocates and the neutral step will use it (${modelVersion(provider)}), recorded in the audit log with its version.`
-          : provider === "Claude"
-            ? `Your choice of Claude, the default, takes effect at once: Claude (${modelVersion("Claude")}) is now in place for both advocates and the neutral step, and either party can choose it alone.`
-            : answer.model === provider
-              ? `Gemini (${modelVersion("Gemini")}) is the model in place for both advocates and the neutral step.`
-              : `Your Gemini ask is recorded. Claude, the default, stays in place until both parties have asked for Gemini or the clause named it: neither party can choose Gemini alone.`,
+          : answer.terms.model.tag === "Pick"
+            ? `The clause named ${answer.model} (${modelVersion(answer.model)}), so that model stays in place for both advocates and the neutral step and neither party can return to Claude alone.`
+            : provider === "Claude"
+              ? `Your choice of Claude, the default, takes effect at once: Claude (${modelVersion("Claude")}) is now in place for both advocates and the neutral step, and either party can choose it alone.`
+              : answer.model === provider
+                ? `Gemini (${modelVersion("Gemini")}) is the model in place for both advocates and the neutral step.`
+                : `Your Gemini ask is recorded. Claude, the default, stays in place until both parties have asked for Gemini or the clause named it: neither party can choose Gemini alone.`,
       );
       setLiveRun(await loadLiveRun(id));
     });
@@ -1194,6 +1244,84 @@ export function App() {
         </button>
       </header>
       {error !== undefined && <p role="alert">{error}</p>}
+      <section aria-label="Model clause builder" className="flex flex-col gap-3">
+        <h2 className="text-lg font-semibold">Model clause builder</h2>
+        <p>
+          Tick the options and copy the resulting clause into your contract, so that Judicalink Settle — administered by Judicalink under the
+          Judicalink Platform Rules — is the first step in a dispute. {DRAFT_MARKER} No sign-up is needed to use this builder.
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <label htmlFor="clause-variant">
+            Clause for
+            <select id="clause-variant" className="ml-2 rounded border px-2 py-1" value={clauseVariant} onChange={(e) => setClauseVariant(e.target.value === "MsaSaasServices" ? "MsaSaasServices" : "TermSheetSafe")}>
+              <option value="TermSheetSafe">A term sheet or SAFE</option>
+              <option value="MsaSaasServices">An MSA, SaaS or services agreement</option>
+            </select>
+          </label>
+          <label htmlFor="clause-mode">
+            Mode
+            <select id="clause-mode" className="ml-2 rounded border px-2 py-1" value={builderMode} onChange={(e) => setBuilderMode(e.target.value === "ModeD" ? "ModeD" : "ModeB")}>
+              <option value="ModeB">Mode B: a proposal, binding when both parties sign</option>
+              <option value="ModeD">Mode D: an award adopted and signed by a human arbitrator</option>
+            </select>
+          </label>
+          <label className="flex items-start gap-2" htmlFor="clause-cost-penalty">
+            <input id="clause-cost-penalty" type="checkbox" data-testid="clause-cost-penalty" className="mt-1" checked={builderCostPenalty} onChange={(e) => setBuilderCostPenalty(e.target.checked)} />
+            <span>Cost penalty on</span>
+          </label>
+          <label htmlFor="clause-fee-allocation">
+            Who pays the fee
+            <select id="clause-fee-allocation" className="ml-2 rounded border px-2 py-1" value={builderFeeAllocation} onChange={(e) => setBuilderFeeAllocation(e.target.value)}>
+              <option value="50">Split 50/50</option>
+              <option value="100">The claimant pays all of it</option>
+              <option value="0">The respondent pays all of it</option>
+            </select>
+          </label>
+          <label htmlFor="clause-model">
+            Model (optional)
+            <select id="clause-model" className="ml-2 rounded border px-2 py-1" value={builderModel} onChange={(e) => setBuilderModel(e.target.value === "Claude" || e.target.value === "Gemini" ? e.target.value : "DefaultModel")}>
+              <option value="DefaultModel">No model named (the default applies)</option>
+              <option value="Claude">Claude</option>
+              <option value="Gemini">Gemini</option>
+            </select>
+          </label>
+          <label htmlFor="clause-review">
+            Human review (optional)
+            <select id="clause-review" className="ml-2 rounded border px-2 py-1" value={builderReview} onChange={(e) => setBuilderReview(e.target.value === "ReviewAlways" || e.target.value === "ReviewOff" ? e.target.value : "ReviewAsRequired")}>
+              <option value="ReviewAsRequired">As the Platform Rules require</option>
+              <option value="ReviewAlways">Always required</option>
+              <option value="ReviewOff">Off under this clause</option>
+            </select>
+          </label>
+        </div>
+        <label htmlFor="model-clause-text">
+          Your clause
+          <textarea id="model-clause-text" data-testid="model-clause-text" readOnly rows={16} className="mt-1 block w-full rounded border px-2 py-1 whitespace-pre-wrap" value={modelClause} />
+        </label>
+        <div>
+          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void copyModelClause()}>
+            Copy the clause
+          </button>
+          {clauseCopied !== undefined && (
+            <p role="status" data-testid="clause-copy-result">
+              {clauseCopied}
+            </p>
+          )}
+        </div>
+        <div>
+          <h3 className="font-semibold">The Judicalink Platform Rules</h3>
+          <p data-testid="platform-rules-version">
+            {rulesText !== undefined ? `Version ${rulesText.version} is in force. ` : rulesVersion !== undefined ? `Version ${rulesVersion} is in force. ` : ""}
+            {DRAFT_MARKER} A dispute pins the version in force at filing and it never changes for that dispute; a published version never changes, and
+            earlier versions stay readable at /api/rules?version=1, /api/rules?version=2 and so on.
+          </p>
+          {rulesText?.text !== undefined && (
+            <pre data-testid="platform-rules-text" className="mt-2 rounded border p-3 whitespace-pre-wrap">
+              {rulesText.text}
+            </pre>
+          )}
+        </div>
+      </section>
       <section aria-label="Account and filing" className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">File a real dispute</h2>
         <p>
@@ -1329,6 +1457,41 @@ export function App() {
                   <select id="filing-mode" className="ml-2 rounded border px-2 py-1" value={filingMode} onChange={(e) => setFilingMode(e.target.value === "ModeD" ? "ModeD" : "ModeB")}>
                     <option value="ModeB">Mode B: a proposal, binding when both parties sign</option>
                     <option value="ModeD">Mode D: an award adopted and signed by a human arbitrator</option>
+                  </select>
+                </label>
+                <label className="flex items-start gap-2" htmlFor="filing-cost-penalty">
+                  <input
+                    id="filing-cost-penalty"
+                    type="checkbox"
+                    data-testid="filing-cost-penalty"
+                    className="mt-1"
+                    checked={filingCostPenalty}
+                    onChange={(e) => setFilingCostPenalty(e.target.checked)}
+                  />
+                  <span>The clause opted into the cost penalty</span>
+                </label>
+                <label htmlFor="filing-fee-allocation">
+                  The clause allocates the fee
+                  <select id="filing-fee-allocation" className="ml-2 rounded border px-2 py-1" value={filingFeeAllocation} onChange={(e) => setFilingFeeAllocation(e.target.value)}>
+                    <option value="50">Split 50/50</option>
+                    <option value="100">Claimant pays all of it</option>
+                    <option value="0">Respondent pays all of it</option>
+                  </select>
+                </label>
+                <label htmlFor="filing-clause-model">
+                  The clause names the model
+                  <select id="filing-clause-model" className="ml-2 rounded border px-2 py-1" value={filingClauseModel} onChange={(e) => setFilingClauseModel(e.target.value === "Claude" || e.target.value === "Gemini" ? e.target.value : "DefaultModel")}>
+                    <option value="DefaultModel">No model named (the default applies)</option>
+                    <option value="Claude">Claude</option>
+                    <option value="Gemini">Gemini</option>
+                  </select>
+                </label>
+                <label htmlFor="filing-review">
+                  The clause&apos;s review setting
+                  <select id="filing-review" className="ml-2 rounded border px-2 py-1" value={filingReview} onChange={(e) => setFilingReview(e.target.value === "ReviewAlways" || e.target.value === "ReviewOff" ? e.target.value : "ReviewAsRequired")}>
+                    <option value="ReviewAsRequired">As the Platform Rules require</option>
+                    <option value="ReviewAlways">Always required</option>
+                    <option value="ReviewOff">Off under the clause</option>
                   </select>
                 </label>
                 <label htmlFor="filing-seat">
@@ -1862,7 +2025,18 @@ export function App() {
               )}
               <p data-testid="model-choice">
                 Model for every run of this dispute: {dispute.model} ({modelVersion(dispute.model)}). Both advocates and the neutral step use that same model and
-                settings. Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; asking for Claude, the default, before the first run takes effect at once, so either party can return to Claude alone then.{" "}
+                settings.{" "}
+                {dispute.terms.model.tag === "Pick" ? (
+                  <>
+                    The clause named {dispute.model} ({modelVersion(dispute.model)}), so that model is in place for this dispute and neither party can return to Claude alone or change the model by their own ask: a party&apos;s
+                    model choice cannot override the clause.
+                  </>
+                ) : (
+                  <>
+                    Choosing Gemini instead of the default Claude takes both parties or the clause, and is recorded in the audit log with its version; asking for Claude, the default, before the first run takes effect at once, so
+                    either party can return to Claude alone then.
+                  </>
+                )}{" "}
                 {geminiAllowed
                   ? "Gemini is switched on for real disputes by the operator."
                   : "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on, so it is not offered here yet."}
@@ -1893,7 +2067,7 @@ export function App() {
                   </div>
                 )}
               {dispute.modelAsks.length > 0 && (dispute.askedModel !== dispute.model || dispute.modelAsks.length < 2) && (
-                <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. {dispute.askedModel === "Claude" ? "Asking for Claude, the default, takes effect at once, so Claude is already the model in place and either party can choose it alone." : "Choosing Gemini takes both parties or the clause; neither party can choose Gemini alone."}</p>
+                <p data-testid="model-asks">Model asks (for {dispute.askedModel}) recorded from: {dispute.modelAsks.join(", ")}. {dispute.terms.model.tag === "Pick" ? "The clause named the model, so a party's ask cannot change it or return this dispute to Claude alone." : dispute.askedModel === "Claude" ? "Asking for Claude, the default, takes effect at once, so Claude is already the model in place and either party can choose it alone." : "Choosing Gemini takes both parties or the clause; neither party can choose Gemini alone."}</p>
               )}
               {!dispute.demo && (
                 <p data-testid="cross-check-choice">
