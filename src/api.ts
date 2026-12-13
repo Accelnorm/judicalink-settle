@@ -1557,6 +1557,7 @@ export interface SealedRecordView {
   readonly devFakeTsa: boolean;
   readonly anchors: readonly { readonly chain: string; readonly party: string; readonly tx: string; readonly hash: string }[];
   readonly unsealAsks: readonly string[];
+  readonly proposalBytes: string | undefined;
 }
 
 const sealedViewOf = (value: unknown): SealedRecordView | undefined => {
@@ -1582,6 +1583,7 @@ const sealedViewOf = (value: unknown): SealedRecordView | undefined => {
     devFakeTsa: value.devFakeTsa === true,
     anchors,
     unsealAsks: Array.isArray(value.unsealAsks) ? (value.unsealAsks.filter((item) => typeof item === "string") as string[]) : [],
+    proposalBytes: typeof value.proposalBytes === "string" ? value.proposalBytes : undefined,
   };
 };
 

@@ -2074,8 +2074,8 @@ export function App() {
                           <p data-testid="sealed-record-released">
                             The sealed record was released ({sealedView.releaseReason === "TribunalOrder" ? "tribunal's order after the merits" : "both parties' joint request"}).
                           </p>
-                          {releasedProposalBytes !== undefined && (
-                            <pre style={{ whiteSpace: "pre-wrap" }} data-testid="released-proposal">{releasedProposalBytes}</pre>
+                          {(releasedProposalBytes ?? sealedView.proposalBytes) !== undefined && (
+                            <pre style={{ whiteSpace: "pre-wrap" }} data-testid="released-proposal">{releasedProposalBytes ?? sealedView.proposalBytes}</pre>
                           )}
                         </div>
                       ) : (

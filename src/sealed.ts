@@ -528,7 +528,12 @@ export async function sealRejectedProposal(input: {
   return { ok: true, state: next, hashHex, already: false };
 }
 
-/** What a party may see of the seal while it stands: the public hash, the two authorities and their generation times, the recorded anchors, and whose release asks stand. Never the proposal, the salt, or the token bytes. */
+/**
+ * What a party may see of the seal while it stands: the public hash, the two authorities and their
+ * generation times, the recorded anchors, and whose release asks stand. Never the proposal, the salt,
+ * or the token bytes — until the seal is released, when the proposal bytes (the delivered proposal both
+ * parties already received) stand in the view for either party to read back afterwards.
+ */
 export interface SealedRecordView {
   readonly exists: boolean;
   readonly released: boolean;
@@ -540,6 +545,7 @@ export interface SealedRecordView {
   readonly anchors: Records["anchors"];
   readonly unsealAsks: Records["unsealAsks"];
   readonly log: Records["log"];
+  readonly proposalBytes: string | undefined;
 }
 
 /** The party-facing view of this dispute's seal, from the records machine and the stored tokens' public facts. */
@@ -557,6 +563,7 @@ export async function sealedRecordView(store: EncryptedDocumentStore): Promise<S
     anchors: records.anchors,
     unsealAsks: records.unsealAsks,
     log: records.log,
+    proposalBytes: records.seal.tag === "Unsealed" ? payload?.proposalBytes : undefined,
   };
 }
 
@@ -644,10 +651,22 @@ export interface SolanaWallet {
   send(ix: SolanaMemoInstruction): Promise<string | undefined>;
 }
 
-/** What the platform's own read-only chain query says about one anchor transaction: whether it is finalized, and the data it carries. */
+/** The public read-only RPC endpoints the real reader defaults to; the owner confirms or replaces them before any live anchoring check. */
+export const PUBLIC_CHAIN_RPC = {
+  ethereum: "https://ethereum-rpc.publicnode.com",
+  solana: "https://api.mainnet-beta.solana.com",
+} as const;
+
+/**
+ * What the platform's own read-only chain query says about one anchor transaction: whether it is finalized,
+ * and the data it carries. `unavailable` means the query itself could not be answered (the RPC could not be
+ * reached), as opposed to an answer that the transaction is not finalized: an unreachable anchor never
+ * blocks a release, because anchoring never blocks anything.
+ */
 export interface ChainAnchorStatus {
   readonly finalized: boolean;
   readonly data: string | undefined;
+  readonly unavailable?: boolean;
 }
 
 /** The read-only RPC boundary: finality and carried data, asked of the chain itself, never of the party. */
@@ -812,37 +831,45 @@ export class HttpChainAnchorReader implements ChainAnchorReader {
     this.fetchFn = fetchFn;
   }
 
-  private async rpc(url: string, method: string, params: unknown): Promise<unknown> {
+  private async rpc(url: string, method: string, params: unknown): Promise<{ readonly reachable: boolean; readonly result: unknown }> {
     try {
       const response = await this.fetchFn(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       });
-      if (!response.ok) return undefined;
+      if (!response.ok) return { reachable: false, result: undefined };
       const body = await response.json();
-      return isRecord(body) ? body.result : undefined;
+      return isRecord(body) ? { reachable: true, result: body.result } : { reachable: false, result: undefined };
     } catch {
-      return undefined;
+      return { reachable: false, result: undefined };
     }
   }
 
   async ethereumStatus(txId: string): Promise<ChainAnchorStatus> {
-    const tx = await this.rpc(this.ethereumUrl, "eth_getTransactionByHash", [txId]);
+    const txCall = await this.rpc(this.ethereumUrl, "eth_getTransactionByHash", [txId]);
+    if (!txCall.reachable) return { finalized: false, data: undefined, unavailable: true };
+    const tx = txCall.result;
     if (!isRecord(tx) || typeof tx.input !== "string") return { finalized: false, data: undefined };
     const data = tx.input.toLowerCase();
     if (typeof tx.blockNumber !== "string") return { finalized: false, data };
     const blockNumber = parseInt(tx.blockNumber, 16);
-    const finalizedBlock = await this.rpc(this.ethereumUrl, "eth_getBlockByNumber", ["finalized", false]);
+    const finalizedCall = await this.rpc(this.ethereumUrl, "eth_getBlockByNumber", ["finalized", false]);
+    if (!finalizedCall.reachable) return { finalized: false, data, unavailable: true };
+    const finalizedBlock = finalizedCall.result;
     if (!isRecord(finalizedBlock) || typeof finalizedBlock.number !== "string") return { finalized: false, data };
     return { finalized: Number.isSafeInteger(blockNumber) && parseInt(finalizedBlock.number, 16) >= blockNumber, data };
   }
 
   async solanaStatus(txId: string): Promise<ChainAnchorStatus> {
-    const statuses = await this.rpc(this.solanaUrl, "getSignatureStatuses", [[txId], { searchTransactionHistory: false }]);
+    const statusesCall = await this.rpc(this.solanaUrl, "getSignatureStatuses", [[txId], { searchTransactionHistory: false }]);
+    if (!statusesCall.reachable) return { finalized: false, data: undefined, unavailable: true };
+    const statuses = statusesCall.result;
     const first = isRecord(statuses) && Array.isArray(statuses.value) ? statuses.value[0] : undefined;
     if (!isRecord(first) || first.confirmationStatus !== "finalized") return { finalized: false, data: undefined };
-    const tx = await this.rpc(this.solanaUrl, "getTransaction", [txId, { commitment: "finalized", encoding: "json", maxSupportedTransactionVersion: 0 }]);
+    const txCall = await this.rpc(this.solanaUrl, "getTransaction", [txId, { commitment: "finalized", encoding: "json", maxSupportedTransactionVersion: 0 }]);
+    if (!txCall.reachable) return { finalized: false, data: undefined, unavailable: true };
+    const tx = txCall.result;
     if (!isRecord(tx) || !isRecord(tx.transaction) || !isRecord(tx.transaction.message)) return { finalized: false, data: undefined };
     const instructions = tx.transaction.message.instructions;
     if (!Array.isArray(instructions)) return { finalized: false, data: undefined };
@@ -888,6 +915,13 @@ export async function recordAnchorVerified(
     return refuse("already-recorded", "This anchor is already recorded for the seal, so it was not recorded twice.", records);
   }
   const status = await anchorStatusOf(reader, input.chain, input.txId);
+  if (status.unavailable === true) {
+    return refuse(
+      "rpc-unavailable",
+      `The platform's own read-only ${input.chain} query could not be answered just now, so nothing was recorded. Anchoring is optional and blocks nothing; it can be recorded once the query answers.`,
+      records,
+    );
+  }
   if (!status.finalized) {
     return refuse(
       "not-finalized",
@@ -933,6 +967,7 @@ export async function verifySealForRelease(store: EncryptedDocumentStore, reader
   let anchorsVerified = true;
   for (const anchor of records.anchors) {
     const status = await anchorStatusOf(reader, anchor.chain, anchor.tx);
+    if (status.unavailable === true) continue;
     if (!status.finalized || !anchorDataMatches(anchor.chain, status.data, records.sealHash)) anchorsVerified = false;
   }
   return { tokensVerified, anchorsVerified, hashHex: records.sealHash };

@@ -212,8 +212,11 @@ tribunal's order only when the order says the merits are decided. Before
 either release the shell re-verifies both stored timestamp tokens against
 the seal hash and re-checks every recorded anchor by its own read-only
 query; `tokensVerified` and `anchorsVerified` record that both checks
-passed (the second holds vacuously where no anchor was recorded, so
-anchoring never blocks a release by being absent).
+passed (the second holds vacuously where no anchor was recorded, and
+where a recorded anchor's chain could not be reached at the re-check, so
+anchoring never blocks a release by being absent or unreachable; an
+anchor that is reached and found unfinalized, or carrying other data,
+does refuse the release until it stands right).
 
 ```quint
 pure def canAskToUnseal(r: Records, by: Actor): bool = isParty(by) and r.seal == Sealed

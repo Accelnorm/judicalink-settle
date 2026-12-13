@@ -348,6 +348,7 @@ describe("the sealed record of a rejected proposal", () => {
     const view = await sealedRecordView(store);
     expect(view.released).toBe(true);
     expect(view.releaseReason).toBe("JointRequest");
+    expect(view.proposalBytes).toBe(PROPOSAL_BYTES);
   });
 
   // spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
@@ -369,6 +370,33 @@ describe("the sealed record of a rejected proposal", () => {
       expect(released.proposalBytes).toBe(PROPOSAL_BYTES);
       expect(released.state.log).toContainEqual({ tag: "SealReleased", reason: "TribunalOrder" });
     }
+    expect((await sealedRecordView(store)).proposalBytes).toBe(PROPOSAL_BYTES);
+  });
+
+  // spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("never lets anchoring block a release: an anchor whose chain cannot be reached at re-check does not refuse it, and records nothing while unreachable", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const unavailableReader: ChainAnchorReader = {
+      ethereumStatus: async () => ({ finalized: false, data: undefined, unavailable: true }),
+      solanaStatus: async () => ({ finalized: false, data: undefined, unavailable: true }),
+    };
+    const txId = `0x${"cd".repeat(32)}`;
+    const notRecorded = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId }, unavailableReader);
+    expect(notRecorded.ok).toBe(false);
+    if (!notRecorded.ok) expect(notRecorded.reason).toBe("rpc-unavailable");
+
+    const fakeReader = new LocalFakeChainAnchorReader();
+    const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const fakeTxId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId: fakeTxId }, fakeReader)).ok).toBe(true);
+    await askToUnsealRecord(store, "Claimant");
+    await askToUnsealRecord(store, "Respondent");
+    const released = await unsealJointly(store, unavailableReader);
+    expect(released.ok).toBe(true);
   });
 
   // spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"; spec/records.md, "The seal is timestamped by two independent authorities"

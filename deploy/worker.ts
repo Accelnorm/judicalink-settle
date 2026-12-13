@@ -120,7 +120,11 @@ import { buildReleaseNotices, recordReleaseNotices, releaseNoticeFor, releaseRea
 import {
   FakeEthereumWallet,
   FakeSolanaWallet,
+  HttpChainAnchorReader,
+  HttpTimestampAuthority,
   LocalFakeTimestampAuthority,
+  PUBLIC_CHAIN_RPC,
+  PUBLIC_TIMESTAMP_AUTHORITIES,
   RecordedChainAnchorReader,
   askToUnsealRecord,
   buildAnchorTransaction,
@@ -131,7 +135,9 @@ import {
   sealedRecordView,
   unsealByTribunalOrder,
   unsealJointly,
+  type ChainAnchorReader,
   type ChainAnchorStatus,
+  type TimestampAuthority,
 } from "../src/sealed.ts";
 import {
   AUTHORITY_STATEMENT,
@@ -215,6 +221,7 @@ const DISPUTE_ID = /^[0-9a-f]{64}$/;
 const RUN_KEY = "demoRun";
 const LIVE_RUN_KEY = "liveRun";
 const LIVE_PROPOSAL_KEY = "liveProposal";
+const DELIVERED_PROPOSAL_KEY = "deliveredProposal";
 const REVIEW_KEY = "reviewRecord";
 const ROSTER_KEY = "rosterSelection";
 const ROSTER_RECORD_KEY = "rosterRecord";
@@ -648,6 +655,9 @@ const SUBMISSION_VIEWER = "x-submission-viewer";
 
 /** One dispute: its state machine, kept in this object's storage, changed only by an event the rules allow. */
 export class DisputeObject extends DurableObject<AppEnv> {
+  /** Set at each fetch entry: real public timestamp/RPC services, or the localhost dev fakes. Defaults real, so a deployment that never says otherwise seals for real. */
+  private sealRealMode = true;
+
   private readonly runtime = ManagedRuntime.make(
     Layer.provide(dispute, KeyValueStore.layerStorage(() => storageOver(this.ctx.storage.kv))),
   );
@@ -673,6 +683,23 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private readLiveProposal(): StoredProposal | undefined {
     const raw = this.ctx.storage.kv.get<string>(LIVE_PROPOSAL_KEY);
     return raw === undefined ? undefined : (JSON.parse(raw) as StoredProposal);
+  }
+
+  private readDeliveredProposal(): StoredProposal | undefined {
+    const raw = this.ctx.storage.kv.get<string>(DELIVERED_PROPOSAL_KEY);
+    return raw === undefined ? undefined : (JSON.parse(raw) as StoredProposal);
+  }
+
+  /**
+   * Keeps the latest proposal version the parties actually received: whenever the stored proposal stands
+   * delivered on this state, its bytes are kept under the delivered-proposal key, so a later undelivered
+   * draft replacing it, or a send-back deleting it, never changes what a later seal covers.
+   */
+  private rememberDeliveredProposal(state: Dispute): void {
+    const live = this.readLiveProposal();
+    if (live !== undefined && this.proposalDeliveredFor(state, live.version)) {
+      this.ctx.storage.kv.put(DELIVERED_PROPOSAL_KEY, JSON.stringify(live));
+    }
   }
 
   private readReview(): StoredReview | undefined {
@@ -1151,6 +1178,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       ),
     );
     if (result.ok) {
+      this.rememberDeliveredProposal(result.state);
       await this.issueReleaseNotices(result.state).catch(() => undefined);
       return { state: result.state };
     }
@@ -1167,23 +1195,52 @@ export class DisputeObject extends DurableObject<AppEnv> {
       issuedAtMs: Date.now(),
     });
     await recordReleaseNotices(kvAdapter(this.ctx.storage.kv), entries);
+    this.rememberDeliveredProposal(state);
     if (state.terms.costPenalty) {
-      const proposal = this.readLiveProposal();
-      if (proposal !== undefined) {
+      const live = this.readLiveProposal();
+      const proposal =
+        live !== undefined && this.proposalDeliveredFor(state, live.version) ? live : this.readDeliveredProposal();
+      if (proposal !== undefined && proposal.version > 0) {
         await sealRejectedProposal({
           store: this.documentStore(),
           dispute: state,
           proposalBytes: proposal.bytes,
           proposalVersion: proposal.version,
           day: state.closedOn,
-          authorities: [new LocalFakeTimestampAuthority("LocalFakeTSA1"), new LocalFakeTimestampAuthority("LocalFakeTSA2")],
+          authorities: this.sealAuthorities(),
         }).catch(() => undefined);
       }
     }
   }
 
+  /**
+   * The timestamping authorities for sealing in this deployment: the real public RFC 3161 authorities
+   * (only the seal hash is sent to them) everywhere the worker is served for real, and the local fake
+   * authorities on a localhost dev run, where no live network call is made.
+   */
+  private sealAuthorities(): readonly [TimestampAuthority, TimestampAuthority] {
+    if (!this.sealRealMode) {
+      return [new LocalFakeTimestampAuthority("LocalFakeTSA1"), new LocalFakeTimestampAuthority("LocalFakeTSA2")];
+    }
+    const [first, second] = PUBLIC_TIMESTAMP_AUTHORITIES;
+    return [
+      new HttpTimestampAuthority(first.authority, first.url),
+      new HttpTimestampAuthority(second.authority, second.url),
+    ];
+  }
+
+  /**
+   * The chain reader for recording and re-checking anchors in this deployment: the platform's own
+   * read-only mainnet RPC everywhere the worker is served for real, and the dev fake wallets' recorded
+   * answers on a localhost dev run.
+   */
+  private chainReader(): ChainAnchorReader {
+    if (!this.sealRealMode) return this.fakeChainReaderSync();
+    return new HttpChainAnchorReader(PUBLIC_CHAIN_RPC.ethereum, PUBLIC_CHAIN_RPC.solana);
+  }
+
   /** The fake wallets' recorded anchor answers for this dispute, as a recorded-responses chain reader. */
-  private async fakeChainReader(): Promise<RecordedChainAnchorReader> {
+  private fakeChainReaderSync(): RecordedChainAnchorReader {
     const raw = this.ctx.storage.kv.get<string>("fakeChainAnchors");
     let ethereum: Record<string, ChainAnchorStatus> = {};
     let solana: Record<string, ChainAnchorStatus> = {};
@@ -1244,7 +1301,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     if (action === "unseal-by-order") {
       if (caller !== "Operator") return json({ error: "only the operator records a tribunal's order here" }, 403);
-      const outcome = await unsealByTribunalOrder(store, await this.fakeChainReader(), body.meritsDecided === true);
+      const outcome = await unsealByTribunalOrder(store, this.chainReader(), body.meritsDecided === true);
       if (!outcome.ok) return json({ ok: false, error: outcome.message, sealed: await sealedRecordView(store) }, 409);
       return json({ ok: true, sealed: await sealedRecordView(store), proposalBytes: outcome.proposalBytes, reason: outcome.reason });
     }
@@ -1253,7 +1310,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (action === "ask-unseal") {
       const asked = await askToUnsealRecord(store, party);
       if (!asked.ok) return json({ ok: false, error: asked.message, sealed: await sealedRecordView(store) }, 409);
-      const released = await unsealJointly(store, await this.fakeChainReader());
+      const released = await unsealJointly(store, this.chainReader());
       return json({
         ok: true,
         sealed: await sealedRecordView(store),
@@ -1285,7 +1342,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     if (action === "anchor-record") {
       const txId = typeof body.txId === "string" ? body.txId : "";
-      const outcome = await recordAnchorVerified(store, { party, chain, txId }, await this.fakeChainReader());
+      const outcome = await recordAnchorVerified(store, { party, chain, txId }, this.chainReader());
       if (!outcome.ok) return json({ ok: false, error: outcome.message, sealed: await sealedRecordView(store) }, 409);
       return json({ ok: true, sealed: await sealedRecordView(store) });
     }
@@ -2719,6 +2776,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   override async fetch(request: Request): Promise<Response> {
+    const sealMode = request.headers.get("x-seal-mode");
+    const host = new URL(request.url).hostname;
+    this.sealRealMode = sealMode === "fake" ? false : sealMode === "real" ? true : !(host === "localhost" || host === "127.0.0.1");
     const payment = /^\/api\/disputes\/[^/]+\/payments\/(checkout|fake-confirm|webhook)$/.exec(new URL(request.url).pathname);
     if (payment !== null) return this.payment(request, payment[1] ?? "");
     const quote = /^\/api\/disputes\/[^/]+\/quote$/.exec(new URL(request.url).pathname);
@@ -3243,7 +3303,7 @@ export default {
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/events`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: "Platform" },
+          headers: { "content-type": "application/json", [ACTING_AS]: "Platform", "x-seal-mode": localOnly ? "fake" : "real" },
           body: JSON.stringify(event),
         }),
       );
@@ -3858,7 +3918,7 @@ export default {
         return stub.fetch(
           new Request(`http://dispute/api/disputes/${id}/sealed-record/unseal-by-order`, {
             method: "POST",
-            headers: { "content-type": "application/json", [ACTING_AS]: "Operator" },
+            headers: { "content-type": "application/json", [ACTING_AS]: "Operator", "x-seal-mode": localOnly ? "fake" : "real" },
             body: text,
           }),
         );
@@ -3870,7 +3930,7 @@ export default {
       if ("response" in gate) return gate.response;
       if (action === undefined) {
         if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
-        return stub.fetch(new Request(`http://dispute/api/disputes/${id}/sealed-record`, { headers: { [ACTING_AS]: gate.party } }));
+        return stub.fetch(new Request(`http://dispute/api/disputes/${id}/sealed-record`, { headers: { [ACTING_AS]: gate.party, "x-seal-mode": localOnly ? "fake" : "real" } }));
       }
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
       const text = await request.text();
@@ -3878,7 +3938,7 @@ export default {
       return stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/sealed-record${suffix}`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party, "x-seal-mode": localOnly ? "fake" : "real" },
           body: text,
         }),
       );
@@ -3906,7 +3966,7 @@ export default {
         const answer = await stub.fetch(
           new Request(`http://dispute/api/disputes/${id}/release-notices`, {
             method: "GET",
-            headers: { [ACTING_AS]: gate.party },
+            headers: { [ACTING_AS]: gate.party, "x-seal-mode": localOnly ? "fake" : "real" },
           }),
         );
         if (!answer.ok) return answer;
@@ -3936,7 +3996,7 @@ export default {
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/events`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: gate.party },
+          headers: { "content-type": "application/json", [ACTING_AS]: gate.party, "x-seal-mode": localOnly ? "fake" : "real" },
           body: JSON.stringify(event),
         }),
       );
