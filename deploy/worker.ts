@@ -99,7 +99,6 @@ import {
   disclosuresSufficient,
   isClosed,
   signerVerified,
-  tokenActAllowed,
   type Dispute,
 } from "../gen/dispute.ts";
 import { QUOTED } from "../gen/fees.ts";
@@ -3758,9 +3757,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       const stub = stubFor(env, id);
       if (stub === undefined) return apiError("dispute_not_found", "No such dispute for this token.", 404, undefined, rate);
       const before = await stateOfDispute(stub);
-      const canonicalKind = action === "consentModeD" ? "adopt" : action;
-      const actGate = tokenActAllowed({ kind: canonicalKind, channel: "ApiToken", creator: ctx.party, actor: ctx.party, audited: true, before });
-      const binding = isBindingApiAction(action, read.value) || !actGate;
+      const binding = isBindingApiAction(action, read.value);
       if (binding) {
         const personCan = personCanFor(action, before, ctx.party, read.value);
         if (personCan) {

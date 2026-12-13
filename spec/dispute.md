@@ -1001,12 +1001,16 @@ spec's `canSetPrivateLimit` guard requires `PersonSession` at that
 boundary instead. A token act the rules do allow acts only as the
 person who created the token, in that person's party role: the shell
 derives the acting party from the token's owner, never from the
-request, and `tokenActAllowed` states the kind, channel, actor and
-audit conditions on that derived act, read on the dispute it would
-act on. Recording every token act beside the dispute, with the
-token's id and the person it belongs to, is outside-world behaviour
-of the shell on every path that takes or refuses an act, tested at
-the boundary in the events stream. For a binding act the API answers with a
+request, because a token whose owner is not that dispute's party is
+refused before any act is taken. `tokenActAllowed` states the kind,
+channel, actor and audit conditions such an act must meet, and the
+laws below read those conditions on the dispute the act would act
+on. Recording every token act beside the dispute, with the token's
+id and the person it belongs to, is outside-world behaviour of the
+shell on every path that takes or refuses an act, tested at the
+boundary in the events stream; the actor and audit conditions are
+guaranteed by that derivation and recording, not by the dispute
+machine. For a binding act the API answers with a
 single-use, expiring human-step link for the person, who opens it
 signed in as themselves and acts in the web app; the link alone grants
 nothing. What a party may do next over the API is the spec's own
