@@ -589,7 +589,7 @@ export interface SolanaMemoInstruction {
   readonly dataText: string;
 }
 
-export const SOLANA_MEMO_PROGRAM_ID = "MemoSq4gqABAXKbBQUKzeCe06bNdgFLJ31";
+export const SOLANA_MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 
 /** Builds the Ethereum anchor transaction for a party's own wallet address, or undefined where the address or hash is not the right shape. */
 export function buildEthereumAnchorTransaction(input: { readonly hashHex: string; readonly fromAddress: string }): EthereumAnchorTransaction | undefined {
@@ -667,6 +667,8 @@ export interface ChainAnchorStatus {
   readonly finalized: boolean;
   readonly data: string | undefined;
   readonly unavailable?: boolean;
+  /** The wallet address that sent the transaction (Ethereum `from`, Solana fee payer), where the query shows it. */
+  readonly signer?: string;
 }
 
 /** The read-only RPC boundary: finality and carried data, asked of the chain itself, never of the party. */
@@ -728,12 +730,12 @@ export class LocalFakeChainAnchorReader implements ChainAnchorReader {
   private readonly ethereum = new Map<string, ChainAnchorStatus>();
   private readonly solana = new Map<string, ChainAnchorStatus>();
 
-  registerEthereum(txId: string, data: string): void {
-    this.ethereum.set(txId, { finalized: true, data });
+  registerEthereum(txId: string, data: string, signer?: string): void {
+    this.ethereum.set(txId, { finalized: true, data, signer });
   }
 
-  registerSolana(txId: string, dataText: string): void {
-    this.solana.set(txId, { finalized: true, data: dataText });
+  registerSolana(txId: string, dataText: string, signer?: string): void {
+    this.solana.set(txId, { finalized: true, data: dataText, signer });
   }
 
   async ethereumStatus(txId: string): Promise<ChainAnchorStatus> {
@@ -779,7 +781,7 @@ export class FakeEthereumWallet implements EthereumWallet {
   async send(tx: EthereumAnchorTransaction): Promise<string> {
     this.sent.push(tx);
     const txId = `0x${await sha256Hex(new TextEncoder().encode(`${JSON.stringify(tx)}:${this.counter++}`))}`;
-    this.reader?.registerEthereum(txId, tx.data);
+    this.reader?.registerEthereum(txId, tx.data, tx.from);
     return txId;
   }
 }
@@ -788,20 +790,214 @@ export class FakeEthereumWallet implements EthereumWallet {
 export class FakeSolanaWallet implements SolanaWallet {
   readonly kind: "wallet-standard" | "mobile-wallet-adapter";
   readonly sent: SolanaMemoInstruction[] = [];
+  readonly fromPubkey: string | undefined;
   private readonly reader: LocalFakeChainAnchorReader | undefined;
   private counter = 0;
 
-  constructor(kind: "wallet-standard" | "mobile-wallet-adapter" = "wallet-standard", reader?: LocalFakeChainAnchorReader) {
+  constructor(kind: "wallet-standard" | "mobile-wallet-adapter" = "wallet-standard", reader?: LocalFakeChainAnchorReader, fromPubkey?: string) {
     this.kind = kind;
     this.reader = reader;
+    this.fromPubkey = fromPubkey;
   }
 
   async send(ix: SolanaMemoInstruction): Promise<string> {
     this.sent.push(ix);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${JSON.stringify(ix)}:${this.counter++}`));
     const txId = base58Encode(new Uint8Array(digest));
-    this.reader?.registerSolana(txId, ix.dataText);
+    this.reader?.registerSolana(txId, ix.dataText, this.fromPubkey);
     return txId;
+  }
+}
+
+/** An EIP-1193 injected Ethereum provider as a browser wallet exposes it (window.ethereum). */
+export interface EthereumInjectedProvider {
+  request(args: { readonly method: string; readonly params?: unknown }): Promise<unknown>;
+}
+
+/**
+ * The injected-wallet client: asks the party's own browser wallet for its account, then hands it the
+ * built zero-value self-send to sign and pay. The platform never sees a key; the wallet alone signs.
+ * A WalletConnect wallet in a dApp browser surfaces through this same injected provider.
+ */
+export class BrowserInjectedWallet implements EthereumWallet {
+  readonly kind = "injected" as const;
+  address: string | undefined;
+  private readonly provider: EthereumInjectedProvider;
+
+  constructor(provider: EthereumInjectedProvider) {
+    this.provider = provider;
+  }
+
+  async connect(): Promise<string | undefined> {
+    const accounts = await this.provider.request({ method: "eth_requestAccounts" }).catch(() => undefined);
+    const first = Array.isArray(accounts) ? accounts.find((account) => typeof account === "string") : undefined;
+    this.address = typeof first === "string" ? first : undefined;
+    return this.address;
+  }
+
+  async send(tx: EthereumAnchorTransaction): Promise<string | undefined> {
+    const from = this.address ?? (await this.connect());
+    if (from === undefined) return undefined;
+    const sent = { from, to: from, value: "0x0", data: tx.data };
+    const txId = await this.provider.request({ method: "eth_sendTransaction", params: [sent] }).catch(() => undefined);
+    return typeof txId === "string" && txId !== "" ? txId : undefined;
+  }
+}
+
+function shortvec(length: number): Uint8Array<ArrayBuffer> {
+  const bytes: number[] = [];
+  let rest = length;
+  do {
+    let byte = rest & 0x7f;
+    rest >>= 7;
+    if (rest > 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (rest > 0);
+  return Uint8Array.from(bytes) as Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * Serializes the unsigned legacy Solana transaction carrying one Memo instruction: the fee payer signs
+ * in the party's wallet, the Memo program is the only instruction, and the data is exactly the seal
+ * hash text. Returns undefined where a key or the blockhash is not 32 bytes.
+ */
+export function buildSolanaMemoTransaction(input: {
+  readonly feePayerPubkey: string;
+  readonly dataText: string;
+  readonly recentBlockhash: string;
+}): Uint8Array<ArrayBuffer> | undefined {
+  const feePayer = base58Decode(input.feePayerPubkey);
+  const memoProgram = base58Decode(SOLANA_MEMO_PROGRAM_ID);
+  const blockhash = base58Decode(input.recentBlockhash);
+  if (feePayer?.length !== 32 || memoProgram?.length !== 32 || blockhash?.length !== 32) return undefined;
+  const data = new TextEncoder().encode(input.dataText);
+  const instruction = concatBytes(Uint8Array.from([1]), shortvec(0), shortvec(data.length), data);
+  const message = concatBytes(
+    Uint8Array.from([1, 0, 0]),
+    shortvec(2),
+    feePayer,
+    memoProgram,
+    blockhash,
+    shortvec(1),
+    instruction,
+  );
+  return concatBytes(shortvec(1), new Uint8Array(64), message);
+}
+
+/** A wallet-standard wallet as the discovery protocol exposes it: named features over plain inputs and outputs. */
+export interface WalletStandardWalletLike {
+  readonly name?: string;
+  readonly features: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly accounts?: readonly { readonly address: string }[];
+}
+
+const walletStandardFeature = (
+  wallet: WalletStandardWalletLike,
+  feature: string,
+  method: string,
+): ((input: never) => Promise<unknown>) | undefined => {
+  const featureValue = wallet.features[feature];
+  if (!isRecord(featureValue)) return undefined;
+  const fn = featureValue[method];
+  return typeof fn === "function" ? (fn as (input: never) => Promise<unknown>) : undefined;
+};
+
+/**
+ * Discovers wallet-standard wallets in this browser the standard way: wallets answer the app-ready
+ * event by registering themselves. Returns only wallets offering solana:signAndSendTransaction.
+ * Mobile Wallet Adapter is the same wallet-standard signing surface inside the Expo app's native shell.
+ */
+interface WalletStandardWindowLike {
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+  removeEventListener(type: string, listener: (event: unknown) => void): void;
+  dispatchEvent(event: unknown): boolean;
+  CustomEvent: new (type: string, init?: { readonly detail?: unknown }) => unknown;
+}
+
+export function discoverWalletStandardWallets(): WalletStandardWalletLike[] {
+  const win = (globalThis as unknown as { readonly window?: WalletStandardWindowLike }).window;
+  if (win === undefined) return [];
+  const wallets: WalletStandardWalletLike[] = [];
+  const register = (wallet: unknown): void => {
+    if (isRecord(wallet) && isRecord(wallet.features) && !wallets.includes(wallet as unknown as WalletStandardWalletLike)) {
+      wallets.push(wallet as unknown as WalletStandardWalletLike);
+    }
+  };
+  const onRegister = (event: unknown): void => {
+    const detail = isRecord(event) ? event.detail : undefined;
+    register(isRecord(detail) ? detail.wallet : undefined);
+  };
+  win.addEventListener("wallet-standard:register-wallet", onRegister);
+  try {
+    win.dispatchEvent(new win.CustomEvent("wallet-standard:app-ready", { detail: { register } }));
+  } finally {
+    win.removeEventListener("wallet-standard:register-wallet", onRegister);
+  }
+  return wallets.filter((wallet) => walletStandardFeature(wallet, "solana:signAndSendTransaction", "signAndSendTransaction") !== undefined);
+}
+
+type BlockhashFetch = (url: string, body: string) => Promise<{ readonly ok: boolean; json(): Promise<unknown> }>;
+
+const defaultBlockhashFetch: BlockhashFetch = async (url, body) => {
+  const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body });
+  return { ok: response.ok, json: () => response.json() as Promise<unknown> };
+};
+
+/**
+ * The wallet-standard client: connects the party's own Solana wallet, fetches a recent blockhash by
+ * read-only RPC, serializes the Memo transaction, and hands it to the wallet to sign and send. The
+ * platform holds no keys and pays no fees; it learns only the returned signature and the wallet address.
+ */
+export class WalletStandardSolanaWallet implements SolanaWallet {
+  readonly kind = "wallet-standard" as const;
+  address: string | undefined;
+  private readonly wallet: WalletStandardWalletLike;
+  private readonly rpcUrl: string;
+  private readonly fetchFn: BlockhashFetch;
+
+  constructor(wallet: WalletStandardWalletLike, rpcUrl: string = PUBLIC_CHAIN_RPC.solana, fetchFn: BlockhashFetch = defaultBlockhashFetch) {
+    this.wallet = wallet;
+    this.rpcUrl = rpcUrl;
+    this.fetchFn = fetchFn;
+  }
+
+  async connect(): Promise<string | undefined> {
+    const connect = walletStandardFeature(this.wallet, "standard:connect", "connect");
+    if (connect !== undefined) {
+      const result = await (connect as (input: { readonly silent: boolean }) => Promise<unknown>)({ silent: false }).catch(() => undefined);
+      const accounts = isRecord(result) && Array.isArray(result.accounts) ? result.accounts : undefined;
+      const first = accounts?.find((account) => isRecord(account) && typeof account.address === "string");
+      if (isRecord(first) && typeof first.address === "string") this.address = first.address;
+    }
+    if (this.address === undefined) {
+      const first = this.wallet.accounts?.find((account) => typeof account.address === "string");
+      this.address = first?.address;
+    }
+    return this.address;
+  }
+
+  async send(ix: SolanaMemoInstruction): Promise<string | undefined> {
+    const feePayer = this.address ?? (await this.connect());
+    const signAndSend = walletStandardFeature(this.wallet, "solana:signAndSendTransaction", "signAndSendTransaction");
+    if (feePayer === undefined || signAndSend === undefined) return undefined;
+    let blockhash: string | undefined;
+    try {
+      const response = await this.fetchFn(this.rpcUrl, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [{ commitment: "finalized" }] }));
+      if (!response.ok) return undefined;
+      const body = await response.json();
+      const value = isRecord(body) && isRecord(body.result) ? body.result.value : undefined;
+      blockhash = isRecord(value) && typeof value.blockhash === "string" ? value.blockhash : undefined;
+    } catch {
+      return undefined;
+    }
+    if (blockhash === undefined) return undefined;
+    const transaction = buildSolanaMemoTransaction({ feePayerPubkey: feePayer, dataText: ix.dataText, recentBlockhash: blockhash });
+    if (transaction === undefined) return undefined;
+    const signatures = await (
+      signAndSend as (inputs: readonly { readonly transaction: Uint8Array; readonly chain: string }[]) => Promise<unknown>
+    )([{ transaction, chain: "solana:mainnet" }]).catch(() => undefined);
+    const first = Array.isArray(signatures) ? signatures.find((signature) => signature instanceof Uint8Array) : undefined;
+    return first instanceof Uint8Array && first.length > 0 ? base58Encode(first) : undefined;
   }
 }
 
@@ -852,13 +1048,14 @@ export class HttpChainAnchorReader implements ChainAnchorReader {
     const tx = txCall.result;
     if (!isRecord(tx) || typeof tx.input !== "string") return { finalized: false, data: undefined };
     const data = tx.input.toLowerCase();
-    if (typeof tx.blockNumber !== "string") return { finalized: false, data };
+    const signer = typeof tx.from === "string" ? tx.from : undefined;
+    if (typeof tx.blockNumber !== "string") return { finalized: false, data, signer };
     const blockNumber = parseInt(tx.blockNumber, 16);
     const finalizedCall = await this.rpc(this.ethereumUrl, "eth_getBlockByNumber", ["finalized", false]);
-    if (!finalizedCall.reachable) return { finalized: false, data, unavailable: true };
+    if (!finalizedCall.reachable) return { finalized: false, data, unavailable: true, signer };
     const finalizedBlock = finalizedCall.result;
-    if (!isRecord(finalizedBlock) || typeof finalizedBlock.number !== "string") return { finalized: false, data };
-    return { finalized: Number.isSafeInteger(blockNumber) && parseInt(finalizedBlock.number, 16) >= blockNumber, data };
+    if (!isRecord(finalizedBlock) || typeof finalizedBlock.number !== "string") return { finalized: false, data, signer };
+    return { finalized: Number.isSafeInteger(blockNumber) && parseInt(finalizedBlock.number, 16) >= blockNumber, data, signer };
   }
 
   async solanaStatus(txId: string): Promise<ChainAnchorStatus> {
@@ -871,15 +1068,35 @@ export class HttpChainAnchorReader implements ChainAnchorReader {
     if (!txCall.reachable) return { finalized: false, data: undefined, unavailable: true };
     const tx = txCall.result;
     if (!isRecord(tx) || !isRecord(tx.transaction) || !isRecord(tx.transaction.message)) return { finalized: false, data: undefined };
-    const instructions = tx.transaction.message.instructions;
-    if (!Array.isArray(instructions)) return { finalized: false, data: undefined };
+    const message = tx.transaction.message;
+    const accountKeys = Array.isArray(message.accountKeys) ? message.accountKeys : [];
+    const keyAt = (index: number): string | undefined => {
+      const key = accountKeys[index];
+      if (typeof key === "string") return key;
+      return isRecord(key) && typeof key.pubkey === "string" ? key.pubkey : undefined;
+    };
+    const signer = keyAt(0);
+    const instructions = message.instructions;
+    if (!Array.isArray(instructions)) return { finalized: true, data: undefined, signer };
     for (const instruction of instructions) {
-      if (isRecord(instruction) && instruction.programId === SOLANA_MEMO_PROGRAM_ID && typeof instruction.data === "string") {
+      if (!isRecord(instruction)) continue;
+      const programId =
+        typeof instruction.programId === "string"
+          ? instruction.programId
+          : typeof instruction.programIdIndex === "number"
+            ? keyAt(instruction.programIdIndex)
+            : instruction.program === "spl-memo" && typeof instruction.programId === "string"
+              ? instruction.programId
+              : undefined;
+      if (programId !== SOLANA_MEMO_PROGRAM_ID) continue;
+      if (typeof instruction.parsed === "string") return { finalized: true, data: instruction.parsed, signer };
+      if (typeof instruction.data === "string") {
         const decoded = base58Decode(instruction.data);
-        return { finalized: true, data: decoded === undefined ? undefined : new TextDecoder().decode(decoded) };
+        return { finalized: true, data: decoded === undefined ? instruction.data : new TextDecoder().decode(decoded), signer };
       }
+      return { finalized: true, data: undefined, signer };
     }
-    return { finalized: true, data: undefined };
+    return { finalized: true, data: undefined, signer };
   }
 }
 
@@ -897,12 +1114,13 @@ const anchorDataMatches = (chain: Chain, data: string | undefined, sealHash: str
 
 /**
  * Records one party's anchor in the audit log, only after the platform's own read-only query shows the
- * transaction finalized carrying exactly the seal hash. An unfinalized or wrong-data transaction records
- * nothing; anchoring stays optional and never blocks anything else.
+ * transaction finalized carrying exactly the seal hash and sent by the wallet address named for the build
+ * (`expectedSigner`, where the caller names one). An unfinalized, wrong-data, or someone else's
+ * transaction records nothing and credits nobody; anchoring stays optional and never blocks anything else.
  */
 export async function recordAnchorVerified(
   store: EncryptedDocumentStore,
-  input: { readonly party: Party; readonly chain: Chain; readonly txId: string },
+  input: { readonly party: Party; readonly chain: Chain; readonly txId: string; readonly expectedSigner?: string },
   reader: ChainAnchorReader,
 ): Promise<AnchorRecordOutcome> {
   const refuse = (reason: string, message: string, state: Records): AnchorRecordOutcome => ({ ok: false, reason, message, state });
@@ -911,9 +1129,6 @@ export async function recordAnchorVerified(
     return refuse("not-sealed", "An anchor is recorded only while the record stands sealed, so nothing was recorded.", records);
   }
   if (input.txId === "") return refuse("bad-tx", "No transaction id was given, so nothing was recorded.", records);
-  if (records.anchors.some((anchor) => anchor.chain === input.chain && anchor.tx === input.txId)) {
-    return refuse("already-recorded", "This anchor is already recorded for the seal, so it was not recorded twice.", records);
-  }
   const status = await anchorStatusOf(reader, input.chain, input.txId);
   if (status.unavailable === true) {
     return refuse(
@@ -932,8 +1147,21 @@ export async function recordAnchorVerified(
   if (!anchorDataMatches(input.chain, status.data, records.sealHash)) {
     return refuse("data-mismatch", `The ${input.chain} transaction does not carry exactly the seal hash, so nothing was recorded.`, records);
   }
+  const signerVerified =
+    input.expectedSigner === undefined ||
+    (status.signer !== undefined && status.signer.toLowerCase() === input.expectedSigner.toLowerCase());
+  if (!signerVerified) {
+    return refuse(
+      "signer-mismatch",
+      `The ${input.chain} transaction was sent by ${status.signer ?? "another wallet"}, not by the wallet address named for this party's anchor, so nothing was recorded for this party.`,
+      records,
+    );
+  }
+  if (records.anchors.some((anchor) => anchor.chain === input.chain && anchor.tx === input.txId)) {
+    return refuse("already-recorded", "This anchor is already recorded for the seal, so it was not recorded twice.", records);
+  }
   records = await store.applyRecordsEvent(
-    { type: "recordAnchor", party: input.party, chain: input.chain, tx: input.txId, txHash: records.sealHash, finalized: true },
+    { type: "recordAnchor", party: input.party, chain: input.chain, tx: input.txId, txHash: records.sealHash, finalized: true, signerVerified: true },
     "Platform",
   );
   if (!records.anchors.some((anchor) => anchor.chain === input.chain && anchor.tx === input.txId && anchor.party === input.party)) {

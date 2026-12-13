@@ -188,21 +188,25 @@ pays for it in its own wallet. The platform holds no wallet and pays no
 fees. The transaction carries the salted hash and nothing else: no
 platform name and no dispute id. The platform records the anchor only after
 its own read-only query shows the transaction finalized with exactly the
-seal's hash, and checks it again when the seal is released.
+seal's hash, and checks it again when the seal is released. The anchor is
+credited to the party only where that same query shows the transaction
+was sent by the wallet address the party named for the build
+(`signerVerified`): whoever records a transaction first does not own an
+anchor another wallet sent.
 
 ```quint
 pure val txValues = Set("txaa11", "txbb22")
 pure val txHashValues = Set("aa11", "bb22")
-pure def canRecordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool): bool =
-  by == Platform and isParty(party) and r.seal == Sealed and r.recordsHeld and finalized and tx != "" and txHash == r.sealHash
-pure def recordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool): Records =
+pure def canRecordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signerVerified: bool): bool =
+  by == Platform and isParty(party) and r.seal == Sealed and r.recordsHeld and finalized and tx != "" and txHash == r.sealHash and signerVerified
+pure def recordAnchor(r: Records, by: Actor, party: Actor, chain: Chain, tx: str, txHash: str, finalized: bool, signerVerified: bool): Records =
   { ...r, anchors: r.anchors.append({ chain: chain, party: party, tx: tx, hash: txHash }),
     log: r.log.append(ChainAnchored({ chain: chain, party: party, tx: tx })) }
 pure def alwaysAnchorsCarryTheSealHash(r: Records): bool =
   (r.seal == NoSeal implies r.anchors == List())
     and r.anchors.every(a => a.hash == r.sealHash and isParty(a.party))
 pure def sometimesAnchoredOnChain(r: Records): bool = r.anchors != List()
-pure val eval_witness_sometimesAnchoredOnChain = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true), ("recordAnchor", Platform, Claimant, Ethereum, "txaa11", "aa11", true))
+pure val eval_witness_sometimesAnchoredOnChain = (("close", Platform, 1, false, true), ("seal", Platform, "aa11", "DigiCert", "Sectigo", true), ("recordAnchor", Platform, Claimant, Ethereum, "txaa11", "aa11", true, true))
 ```
 
 ### It is released only on a joint request or a tribunal's order after the merits

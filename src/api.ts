@@ -1630,13 +1630,13 @@ export async function fakeWalletAnchor(id: string, chain: "Ethereum" | "Solana",
   return body.txId;
 }
 
-/** Records one party's anchor transaction id: the server records it only once its own read-only query shows it finalized carrying exactly the seal hash. */
-export async function recordChainAnchor(id: string, chain: "Ethereum" | "Solana", txId: string): Promise<SealedRecordView> {
+/** Records one party's anchor transaction id, naming the wallet address it was built for: the server records it only once its own read-only query shows it finalized, carrying exactly the seal hash, and sent by that wallet. */
+export async function recordChainAnchor(id: string, chain: "Ethereum" | "Solana", txId: string, signer?: string): Promise<SealedRecordView> {
   const view = sealedBodyOf(
     await call(`/api/disputes/${id}/sealed-record/anchor-record`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chain, txId }),
+      body: JSON.stringify(signer === undefined || signer === "" ? { chain, txId } : { chain, txId, signer }),
     }),
   );
   if (view === undefined) throw new Error("The server answered something that is not a sealed record");

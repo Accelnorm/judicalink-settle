@@ -6,6 +6,7 @@ import type { Dispute, Entry } from "../gen/dispute.ts";
 import { canAskCrossCheck, canChooseModel, canSign, canWithdrawCrossCheck, enabled, isClosed } from "../gen/dispute.ts";
 import { modelVersion } from "../gen/models.ts";
 import { AUTHORITY_STATEMENT } from "./signatures.ts";
+import { BrowserInjectedWallet, WalletStandardSolanaWallet, discoverWalletStandardWallets, type EthereumAnchorTransaction, type EthereumInjectedProvider, type SolanaMemoInstruction } from "./sealed.ts";
 import { QUOTED, claimantShare, respondentShare } from "../gen/fees.ts";
 import {
   confirmFakePayment,
@@ -247,6 +248,7 @@ export function App() {
   const [anchorBuildText, setAnchorBuildText] = useState<string>();
   const [anchorChain, setAnchorChain] = useState<"Ethereum" | "Solana">("Ethereum");
   const [ethereumWalletAddress, setEthereumWalletAddress] = useState("");
+  const [solanaWalletAddress, setSolanaWalletAddress] = useState("");
   const [anchorTxId, setAnchorTxId] = useState("");
   const [releasedProposalBytes, setReleasedProposalBytes] = useState<string>();
   const [authorityConfirmed, setAuthorityConfirmed] = useState(false);
@@ -695,13 +697,58 @@ export function App() {
       setSealedMessage(`The ${chain} anchor transaction is built above. Sign it in your own wallet, then record its transaction id below; nothing is recorded until the platform's own read-only query shows it finalized carrying exactly the seal hash.`);
     });
 
+  const doInjectedEthereumAnchor = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setAnchorChain("Ethereum");
+      const provider = (window as Window & { ethereum?: EthereumInjectedProvider }).ethereum;
+      if (provider === undefined) {
+        throw new Error("No injected Ethereum wallet was found in this browser. In a WalletConnect wallet's browser it appears as the injected provider; otherwise sign the built transaction in your own wallet and paste its transaction id below. Nothing was sent.");
+      }
+      const wallet = new BrowserInjectedWallet(provider);
+      const from = await wallet.connect();
+      if (from === undefined) throw new Error("The injected wallet gave no account, so no anchor was sent.");
+      setEthereumWalletAddress(from);
+      const built = await buildChainAnchor(id, "Ethereum", from);
+      const data = (built.tx as { data?: unknown } | null)?.data;
+      if (typeof data !== "string" || !data.startsWith("0x")) throw new Error("The server answered with no built Ethereum anchor data, so nothing was sent to the wallet.");
+      const txId = await wallet.send({ chain: "Ethereum", from, to: from, value: "0x0", data });
+      if (txId === undefined) throw new Error("Your wallet did not send the anchor transaction, so nothing was recorded.");
+      setAnchorTxId(txId);
+      setSealedView(await recordChainAnchor(id, "Ethereum", txId, from));
+      setSealedMessage(`Your injected wallet's Ethereum anchor ${txId} is recorded for this party: the platform's own read-only query showed it finalized, sent by ${from}, carrying exactly the seal hash. You paid its fee in your own wallet; the platform paid nothing.`);
+    });
+
+  const doWalletStandardSolanaAnchor = () =>
+    run(async () => {
+      if (id === undefined) return;
+      setAnchorChain("Solana");
+      const discovered = discoverWalletStandardWallets()[0];
+      if (discovered === undefined) {
+        throw new Error("No wallet-standard Solana wallet was discovered in this browser (in the Expo app the same signing surface is Mobile Wallet Adapter). Sign the built Memo instruction in your own wallet and paste its signature below. Nothing was sent.");
+      }
+      const built = await buildChainAnchor(id, "Solana");
+      const builtTx = built.tx as Partial<SolanaMemoInstruction> | null;
+      if (builtTx === null || typeof builtTx.dataText !== "string" || typeof builtTx.dataBase64 !== "string" || typeof builtTx.programId !== "string") {
+        throw new Error("The server answered with no built Solana anchor instruction, so nothing was sent to the wallet.");
+      }
+      const wallet = new WalletStandardSolanaWallet(discovered);
+      const txId = await wallet.send({ chain: "Solana", programId: builtTx.programId, accounts: [], dataBase64: builtTx.dataBase64, dataText: builtTx.dataText });
+      if (txId === undefined) throw new Error("Your Solana wallet did not send the anchor transaction, so nothing was recorded.");
+      const signer = wallet.address ?? "";
+      if (signer !== "") setSolanaWalletAddress(signer);
+      setAnchorTxId(txId);
+      setSealedView(await recordChainAnchor(id, "Solana", txId, signer === "" ? undefined : signer));
+      setSealedMessage(`Your wallet-standard Solana anchor ${txId} is recorded for this party: the platform's own read-only query showed it finalized, sent by ${signer}, carrying exactly the seal hash as its Memo data. You paid its fee in your own wallet; the platform paid nothing.`);
+    });
+
   const doFakeWalletAnchor = (chain: "Ethereum" | "Solana") =>
     run(async () => {
       if (id === undefined) return;
       setAnchorChain(chain);
       const txId = await fakeWalletAnchor(id, chain, chain === "Ethereum" ? ethereumWalletAddress.trim() : undefined);
       setAnchorTxId(txId);
-      setSealedView(await recordChainAnchor(id, chain, txId));
+      setSealedView(await recordChainAnchor(id, chain, txId, chain === "Ethereum" ? ethereumWalletAddress.trim() || undefined : solanaWalletAddress.trim() || undefined));
       setSealedMessage(
         `Dev fake wallet only: no real transaction was signed or sent. The fake ${chain} transaction ${txId} stands finalized in this local build and is recorded as this party's anchor. Anchoring is optional and blocks nothing.`,
       );
@@ -712,7 +759,14 @@ export function App() {
       if (id === undefined) return;
       const txId = anchorTxId.trim();
       if (txId === "") throw new Error("Paste the transaction id from your own wallet first; nothing was recorded.");
-      setSealedView(await recordChainAnchor(id, anchorChain, txId));
+      setSealedView(
+        await recordChainAnchor(
+          id,
+          anchorChain,
+          txId,
+          (anchorChain === "Ethereum" ? ethereumWalletAddress.trim() : solanaWalletAddress.trim()) || undefined,
+        ),
+      );
       setSealedMessage(`This party's ${anchorChain} anchor is recorded: the platform's own read-only query showed it finalized carrying exactly the seal hash.`);
     });
 
@@ -2104,12 +2158,29 @@ export function App() {
                               onChange={(e) => setEthereumWalletAddress(e.target.value)}
                             />
                           </label>
+                          <label htmlFor="solana-wallet-address">
+                            Your own Solana wallet address (for the Memo anchor; use a fresh wallet)
+                            <input
+                              id="solana-wallet-address"
+                              data-testid="solana-wallet-address"
+                              type="text"
+                              className="ml-2 rounded border px-2 py-1"
+                              value={solanaWalletAddress}
+                              onChange={(e) => setSolanaWalletAddress(e.target.value)}
+                            />
+                          </label>
                           <div className="flex flex-row flex-wrap gap-2">
                             <button type="button" data-testid="anchor-ethereum" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doBuildAnchor("Ethereum")}>
                               Anchor on Ethereum
                             </button>
                             <button type="button" data-testid="anchor-solana" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doBuildAnchor("Solana")}>
                               Anchor on Solana
+                            </button>
+                            <button type="button" data-testid="wallet-ethereum" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doInjectedEthereumAnchor()}>
+                              Connect injected wallet and anchor on Ethereum
+                            </button>
+                            <button type="button" data-testid="wallet-solana" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doWalletStandardSolanaAnchor()}>
+                              Connect Solana wallet and anchor on Solana
                             </button>
                           </div>
                           <p>

@@ -1257,7 +1257,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     return new RecordedChainAnchorReader({ ethereum, solana });
   }
 
-  private async rememberFakeAnchor(chain: "Ethereum" | "Solana", txId: string, data: string): Promise<void> {
+  private async rememberFakeAnchor(chain: "Ethereum" | "Solana", txId: string, data: string, signer?: string): Promise<void> {
     const raw = this.ctx.storage.kv.get<string>("fakeChainAnchors");
     let parsed: { ethereum: Record<string, ChainAnchorStatus>; solana: Record<string, ChainAnchorStatus> } = { ethereum: {}, solana: {} };
     if (raw !== undefined) {
@@ -1268,8 +1268,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
         parsed = { ethereum: {}, solana: {} };
       }
     }
-    if (chain === "Ethereum") parsed.ethereum[txId] = { finalized: true, data };
-    else parsed.solana[txId] = { finalized: true, data };
+    if (chain === "Ethereum") parsed.ethereum[txId] = { finalized: true, data, signer };
+    else parsed.solana[txId] = { finalized: true, data, signer };
     this.ctx.storage.kv.put("fakeChainAnchors", JSON.stringify(parsed));
   }
 
@@ -1331,7 +1331,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         const tx = buildEthereumAnchorTransaction({ hashHex: record.sealHash, fromAddress: ethereumFromAddress ?? "" });
         if (tx === undefined) return json({ ok: false, error: "the dev fake wallet needs this party's Ethereum wallet address to build the self-send; nothing was signed" }, 409);
         const txId = await new FakeEthereumWallet("injected").send(tx);
-        await this.rememberFakeAnchor("Ethereum", txId, tx.data);
+        await this.rememberFakeAnchor("Ethereum", txId, tx.data, tx.from);
         return json({ ok: true, txId, devOnly: true, note: "Dev fake wallet only: no real transaction was signed or sent. In production the party signs this built transaction in its own wallet." });
       }
       const ix = buildSolanaMemoInstruction(record.sealHash);
@@ -1342,7 +1342,25 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     if (action === "anchor-record") {
       const txId = typeof body.txId === "string" ? body.txId : "";
-      const outcome = await recordAnchorVerified(store, { party, chain, txId }, this.chainReader());
+      const namedSigner =
+        chain === "Ethereum"
+          ? typeof body.ethereumFromAddress === "string"
+            ? body.ethereumFromAddress
+            : typeof body.signer === "string"
+              ? body.signer
+              : undefined
+          : typeof body.solanaFromPubkey === "string"
+            ? body.solanaFromPubkey
+            : typeof body.signer === "string"
+              ? body.signer
+              : undefined;
+      if (this.sealRealMode && namedSigner === undefined) {
+        return json(
+          { ok: false, error: "Recording an anchor names the wallet address the transaction was built for, so the platform can check the signer on-chain; nothing was recorded." },
+          400,
+        );
+      }
+      const outcome = await recordAnchorVerified(store, { party, chain, txId, expectedSigner: namedSigner }, this.chainReader());
       if (!outcome.ok) return json({ ok: false, error: outcome.message, sealed: await sealedRecordView(store) }, 409);
       return json({ ok: true, sealed: await sealedRecordView(store) });
     }
@@ -2778,7 +2796,13 @@ export class DisputeObject extends DurableObject<AppEnv> {
   override async fetch(request: Request): Promise<Response> {
     const sealMode = request.headers.get("x-seal-mode");
     const host = new URL(request.url).hostname;
-    this.sealRealMode = sealMode === "fake" ? false : sealMode === "real" ? true : !(host === "localhost" || host === "127.0.0.1");
+    const internalForward = host === "dispute";
+    this.sealRealMode =
+      internalForward && sealMode === "fake"
+        ? false
+        : internalForward && sealMode === "real"
+          ? true
+          : !(host === "localhost" || host === "127.0.0.1");
     const payment = /^\/api\/disputes\/[^/]+\/payments\/(checkout|fake-confirm|webhook)$/.exec(new URL(request.url).pathname);
     if (payment !== null) return this.payment(request, payment[1] ?? "");
     const quote = /^\/api\/disputes\/[^/]+\/quote$/.exec(new URL(request.url).pathname);

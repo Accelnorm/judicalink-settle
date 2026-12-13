@@ -25,6 +25,7 @@ import {
 import { EncryptedDocumentStore, memoryAdapter, type StorageAdapter } from "../src/documents.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
 import {
+  BrowserInjectedWallet,
   FakeEthereumWallet,
   FakeSolanaWallet,
   HttpChainAnchorReader,
@@ -33,11 +34,14 @@ import {
   LocalFakeTimestampAuthority,
   RecordedChainAnchorReader,
   SOLANA_MEMO_PROGRAM_ID,
+  WalletStandardSolanaWallet,
   askToUnsealRecord,
+  base58Decode,
   base58Encode,
   buildAnchorTransaction,
   buildEthereumAnchorTransaction,
   buildSolanaMemoInstruction,
+  buildSolanaMemoTransaction,
   buildTimestampTokenBytes,
   recordAnchorVerified,
   saltedHashHex,
@@ -50,6 +54,7 @@ import {
   verifyTimestampToken,
   type ChainAnchorReader,
   type SealedRecordPayload,
+  type WalletStandardWalletLike,
 } from "../src/sealed.ts";
 
 const PROPOSAL_BYTES = `{"version":1,"merits":5000,"dealTerms":"SECRET-PROPOSAL-TEXT pay in full"}`;
@@ -289,13 +294,20 @@ describe("the sealed record of a rejected proposal", () => {
           const body = JSON.parse(init.body) as { method?: string };
           const result =
             body.method === "eth_getTransactionByHash"
-              ? { input: inputHex, blockNumber: txBlock }
+              ? { from: ETH_FROM, input: inputHex, blockNumber: txBlock }
               : body.method === "eth_getBlockByNumber"
                 ? { number: finalizedBlock }
                 : body.method === "getSignatureStatuses"
                   ? { value: [{ confirmationStatus: "finalized" }] }
                   : body.method === "getTransaction"
-                    ? { transaction: { message: { instructions: [{ programId: SOLANA_MEMO_PROGRAM_ID, data: base58Encode(new TextEncoder().encode(hashHex)) }] } } }
+                    ? {
+                        transaction: {
+                          message: {
+                            accountKeys: [base58Encode(new Uint8Array(32).fill(3)), SOLANA_MEMO_PROGRAM_ID],
+                            instructions: [{ programIdIndex: 1, accounts: [], data: base58Encode(new TextEncoder().encode(hashHex)) }],
+                          },
+                        },
+                      }
                     : null;
           void url;
           return { ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };
@@ -432,5 +444,82 @@ describe("the sealed record of a rejected proposal", () => {
     expect(tamperedRelease.ok).toBe(false);
     if (!tamperedRelease.ok) expect(tamperedRelease.reason).toBe("tokens-unverified");
     expect((await sealedRecordView(store)).released).toBe(false);
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("credits an anchor to the wallet that sent it, never to whoever records it first", async () => {
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const txId = `0x${"ef".repeat(32)}`;
+    const reader = new RecordedChainAnchorReader({ ethereum: { [txId]: { finalized: true, data: `0x${sealed.hashHex}`, signer: ETH_FROM } } });
+    const wrongClaim = await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: "0x2222222222222222222222222222222222222222" }, reader);
+    expect(wrongClaim.ok).toBe(false);
+    if (!wrongClaim.ok) expect(wrongClaim.reason).toBe("signer-mismatch");
+    expect((await sealedRecordView(store)).anchors).toEqual([]);
+    const rightClaim = await recordAnchorVerified(store, { party: "Respondent", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, reader);
+    expect(rightClaim.ok).toBe(true);
+    expect((await sealedRecordView(store)).anchors).toContainEqual({ chain: "Ethereum", party: "Respondent", tx: txId, hash: sealed.hashHex });
+  });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"
+  it("signs through the party's own wallet clients: an injected Ethereum wallet and a wallet-standard Solana wallet", async () => {
+    expect(base58Decode(SOLANA_MEMO_PROGRAM_ID)?.length).toBe(32);
+    const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
+    const ethTx = buildEthereumAnchorTransaction({ hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const sentEth: unknown[] = [];
+    const injected = new BrowserInjectedWallet({
+      request: async ({ method, params }) => {
+        if (method === "eth_requestAccounts") return [ETH_FROM];
+        if (method === "eth_sendTransaction") {
+          sentEth.push(params);
+          return `0x${"9a".repeat(32)}`;
+        }
+        return undefined;
+      },
+    });
+    expect(await injected.send(ethTx)).toBe(`0x${"9a".repeat(32)}`);
+    expect(sentEth).toEqual([[{ from: ETH_FROM, to: ETH_FROM, value: "0x0", data: `0x${hashHex}` }]]);
+
+    const solPubkey = base58Encode(new Uint8Array(32).fill(5));
+    const blockhash = base58Encode(new Uint8Array(32).fill(6));
+    const serialized = buildSolanaMemoTransaction({ feePayerPubkey: solPubkey, dataText: hashHex, recentBlockhash: blockhash });
+    expect(serialized).toBeDefined();
+    expect(new TextDecoder().decode(serialized)).toContain(hashHex);
+    const memoBytes = base58Decode(SOLANA_MEMO_PROGRAM_ID) ?? new Uint8Array(0);
+    expect(Array.from(serialized ?? []).some((_, index) => memoBytes.every((byte, offset) => serialized?.[index + offset] === byte))).toBe(true);
+
+    const signature = new Uint8Array(64).fill(11);
+    const seenTransactions: Uint8Array[] = [];
+    const wallet: WalletStandardWalletLike = {
+      name: "FakeStandardWallet",
+      features: {
+        "standard:connect": {
+          connect: async () => ({ accounts: [{ address: solPubkey }] }),
+        },
+        "solana:signAndSendTransaction": {
+          signAndSendTransaction: async (inputs: readonly { readonly transaction: Uint8Array }[]) => {
+            seenTransactions.push(inputs[0]?.transaction ?? new Uint8Array(0));
+            return [signature];
+          },
+        },
+      },
+      accounts: [{ address: solPubkey }],
+    };
+    const solanaWallet = new WalletStandardSolanaWallet(wallet, "https://sol.example.test/rpc", async (_url, body) => ({
+      ok: true,
+      json: async () => {
+        expect(JSON.parse(body).method).toBe("getLatestBlockhash");
+        return { result: { value: { blockhash } } };
+      },
+    }));
+    const ix = buildSolanaMemoInstruction(hashHex);
+    if (ix === undefined) throw new Error("memo build failed");
+    expect(await solanaWallet.send(ix)).toBe(base58Encode(signature));
+    expect(solanaWallet.address).toBe(solPubkey);
+    expect(seenTransactions).toHaveLength(1);
+    expect(new TextDecoder().decode(seenTransactions[0])).toContain(hashHex);
   });
 });
