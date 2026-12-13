@@ -217,10 +217,12 @@ either release the shell re-verifies both stored timestamp tokens against
 the seal hash and re-checks every recorded anchor by its own read-only
 query; `tokensVerified` and `anchorsVerified` record that both checks
 passed (the second holds vacuously where no anchor was recorded, and
-where a recorded anchor's chain could not be reached at the re-check, so
-anchoring never blocks a release by being absent or unreachable; an
-anchor that is reached and found unfinalized, or carrying other data,
-does refuse the release until it stands right).
+where a recorded anchor's chain could not be reached at the re-check or
+the transaction has aged out of the node's lookup window — it was
+verified finalized when recorded — so anchoring never blocks a release
+by being absent or unreachable; an anchor that is reached and found
+unfinalized, or carrying other data, does refuse the release until it
+stands right).
 
 ```quint
 pure def canAskToUnseal(r: Records, by: Actor): bool = isParty(by) and r.seal == Sealed

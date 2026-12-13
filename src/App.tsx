@@ -690,7 +690,7 @@ export function App() {
     run(async () => {
       if (id === undefined) return;
       setAnchorChain(chain);
-      const built = await buildChainAnchor(id, chain, chain === "Ethereum" ? ethereumWalletAddress.trim() : undefined);
+      const built = await buildChainAnchor(id, chain, chain === "Ethereum" ? ethereumWalletAddress.trim() : solanaWalletAddress.trim() || undefined);
       setAnchorBuildText(
         `${chain} anchor built for your own wallet (sign and pay there; the platform holds no wallet and pays no fees), via ${built.walletRoutes.join(" or ")}:\n${JSON.stringify(built.tx)}\n${built.suggestion}`,
       );
@@ -727,12 +727,14 @@ export function App() {
       if (discovered === undefined) {
         throw new Error("No wallet-standard Solana wallet was discovered in this browser (in the Expo app the same signing surface is Mobile Wallet Adapter). Sign the built Memo instruction in your own wallet and paste its signature below. Nothing was sent.");
       }
-      const built = await buildChainAnchor(id, "Solana");
+      const wallet = new WalletStandardSolanaWallet(discovered);
+      const connectedAddress = await wallet.connect();
+      if (connectedAddress !== undefined) setSolanaWalletAddress(connectedAddress);
+      const built = await buildChainAnchor(id, "Solana", connectedAddress);
       const builtTx = built.tx as Partial<SolanaMemoInstruction> | null;
       if (builtTx === null || typeof builtTx.dataText !== "string" || typeof builtTx.dataBase64 !== "string" || typeof builtTx.programId !== "string") {
         throw new Error("The server answered with no built Solana anchor instruction, so nothing was sent to the wallet.");
       }
-      const wallet = new WalletStandardSolanaWallet(discovered);
       const txId = await wallet.send({ chain: "Solana", programId: builtTx.programId, accounts: [], dataBase64: builtTx.dataBase64, dataText: builtTx.dataText });
       if (txId === undefined) throw new Error("Your Solana wallet did not send the anchor transaction, so nothing was recorded.");
       const signer = wallet.address ?? "";

@@ -522,4 +522,28 @@ describe("the sealed record of a rejected proposal", () => {
     expect(seenTransactions).toHaveLength(1);
     expect(new TextDecoder().decode(seenTransactions[0])).toContain(hashHex);
   });
+
+  // spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
+  it("treats a transaction aged out of the node's lookup window as unshowable, never as a failed anchor that locks the seal", async () => {
+    const nullReader = new HttpChainAnchorReader("https://eth.example.test/rpc", "https://sol.example.test/rpc", async () => ({
+      ok: true,
+      json: async () => ({ jsonrpc: "2.0", id: 1, result: null }),
+    }));
+    expect(await nullReader.ethereumStatus(`0x${"ab".repeat(32)}`)).toMatchObject({ finalized: false, unavailable: true });
+    expect(await nullReader.solanaStatus(base58Encode(new Uint8Array(32).fill(4)))).toMatchObject({ finalized: false, unavailable: true });
+
+    const { store } = newStore();
+    const sealed = await sealRejectedProposal({ store, dispute: releasedByNotice(true), proposalBytes: PROPOSAL_BYTES, day: 31, authorities: fakeAuthorities(), saltHex: SALT });
+    expect(sealed.ok).toBe(true);
+    if (!sealed.ok) return;
+    const fakeReader = new LocalFakeChainAnchorReader();
+    const ethTx = buildEthereumAnchorTransaction({ hashHex: sealed.hashHex, fromAddress: ETH_FROM });
+    if (ethTx === undefined) throw new Error("anchor build failed");
+    const txId = await new FakeEthereumWallet("injected", fakeReader).send(ethTx);
+    expect((await recordAnchorVerified(store, { party: "Claimant", chain: "Ethereum", txId, expectedSigner: ETH_FROM }, fakeReader)).ok).toBe(true);
+    await askToUnsealRecord(store, "Claimant");
+    await askToUnsealRecord(store, "Respondent");
+    const released = await unsealJointly(store, nullReader);
+    expect(released.ok).toBe(true);
+  });
 });

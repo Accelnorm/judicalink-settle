@@ -1604,12 +1604,18 @@ export interface AnchorBuildView {
   readonly suggestion: string;
 }
 
-/** Builds this party's anchor transaction on one chain: the platform builds it, the party signs and pays in its own wallet, and the platform pays nothing. */
-export async function buildChainAnchor(id: string, chain: "Ethereum" | "Solana", ethereumFromAddress?: string): Promise<AnchorBuildView> {
+/** Builds this party's anchor transaction on one chain, naming the wallet address it will be sent from (stored server-side for the signer check at record time): the platform builds it, the party signs and pays in its own wallet, and the platform pays nothing. */
+export async function buildChainAnchor(id: string, chain: "Ethereum" | "Solana", fromAddress?: string): Promise<AnchorBuildView> {
   const body = await call(`/api/disputes/${id}/sealed-record/anchor-build`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(ethereumFromAddress === undefined ? { chain } : { chain, ethereumFromAddress }),
+    body: JSON.stringify(
+      fromAddress === undefined || fromAddress === ""
+        ? { chain }
+        : chain === "Ethereum"
+          ? { chain, ethereumFromAddress: fromAddress }
+          : { chain, solanaFromPubkey: fromAddress },
+    ),
   });
   if (!isRecord(body) || body.tx === undefined) throw new Error("The server answered something that is not a built anchor transaction");
   return {

@@ -659,9 +659,11 @@ export const PUBLIC_CHAIN_RPC = {
 
 /**
  * What the platform's own read-only chain query says about one anchor transaction: whether it is finalized,
- * and the data it carries. `unavailable` means the query itself could not be answered (the RPC could not be
- * reached), as opposed to an answer that the transaction is not finalized: an unreachable anchor never
- * blocks a release, because anchoring never blocks anything.
+ * and the data it carries. `unavailable` means the query cannot presently show the transaction — the RPC
+ * could not be reached, or the transaction has aged out of the node's lookup window (a Solana signature
+ * outside the recent-status cache, an Ethereum hash a pruned node no longer indexes) — as opposed to an
+ * answer that the transaction stands there unfinalized. An anchor was verified finalized when it was
+ * recorded; one that can no longer be shown either way never blocks a release afterwards.
  */
 export interface ChainAnchorStatus {
   readonly finalized: boolean;
@@ -1046,7 +1048,7 @@ export class HttpChainAnchorReader implements ChainAnchorReader {
     const txCall = await this.rpc(this.ethereumUrl, "eth_getTransactionByHash", [txId]);
     if (!txCall.reachable) return { finalized: false, data: undefined, unavailable: true };
     const tx = txCall.result;
-    if (!isRecord(tx) || typeof tx.input !== "string") return { finalized: false, data: undefined };
+    if (!isRecord(tx) || typeof tx.input !== "string") return { finalized: false, data: undefined, unavailable: true };
     const data = tx.input.toLowerCase();
     const signer = typeof tx.from === "string" ? tx.from : undefined;
     if (typeof tx.blockNumber !== "string") return { finalized: false, data, signer };
@@ -1059,15 +1061,16 @@ export class HttpChainAnchorReader implements ChainAnchorReader {
   }
 
   async solanaStatus(txId: string): Promise<ChainAnchorStatus> {
-    const statusesCall = await this.rpc(this.solanaUrl, "getSignatureStatuses", [[txId], { searchTransactionHistory: false }]);
+    const statusesCall = await this.rpc(this.solanaUrl, "getSignatureStatuses", [[txId], { searchTransactionHistory: true }]);
     if (!statusesCall.reachable) return { finalized: false, data: undefined, unavailable: true };
     const statuses = statusesCall.result;
     const first = isRecord(statuses) && Array.isArray(statuses.value) ? statuses.value[0] : undefined;
+    if (first === undefined || first === null) return { finalized: false, data: undefined, unavailable: true };
     if (!isRecord(first) || first.confirmationStatus !== "finalized") return { finalized: false, data: undefined };
     const txCall = await this.rpc(this.solanaUrl, "getTransaction", [txId, { commitment: "finalized", encoding: "json", maxSupportedTransactionVersion: 0 }]);
     if (!txCall.reachable) return { finalized: false, data: undefined, unavailable: true };
     const tx = txCall.result;
-    if (!isRecord(tx) || !isRecord(tx.transaction) || !isRecord(tx.transaction.message)) return { finalized: false, data: undefined };
+    if (!isRecord(tx) || !isRecord(tx.transaction) || !isRecord(tx.transaction.message)) return { finalized: false, data: undefined, unavailable: true };
     const message = tx.transaction.message;
     const accountKeys = Array.isArray(message.accountKeys) ? message.accountKeys : [];
     const keyAt = (index: number): string | undefined => {
