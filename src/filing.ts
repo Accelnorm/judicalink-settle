@@ -1,11 +1,13 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/fees.md, "Mode D adds a fixed arbitrator fee for each tier"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/fees.md, "Mode D adds a fixed arbitrator fee for each tier"; spec/clause.md, "A clause sets the mode, the cost penalty, the fee allocation, the model and review"; spec/dispute.md, "A dispute filed under a clause takes the clause's settings"
 // What a filing form sends, read at the boundary and checked against the spec's own filing guard before any dispute
 // exists: the kind, both parties' places, the amount, the basis (the clause in an uploaded contract, identified, or no
 // clause, so the filing is an invitation), the claimant's acknowledgement of the notice, and for a clause filing the
-// clause's mode (Mode B by default, or Mode D) and whether the seat or governing law is California, whose Mode D
-// filing is refused here unless the California safeguards are declared (the arbitrator confirms they decide
-// personally and AI use is disclosed to the parties, recorded later by the arbitrator's own steps).
-import { defaultTerms, type Mode } from "../gen/clause.ts";
+// clause's settings (mode, cost penalty, who pays the fee, the model it names and its review setting), which the
+// dispute then takes, and whether the seat or governing law is California, whose Mode D filing is refused here
+// unless the California safeguards are declared (the arbitrator confirms they decide personally and AI use is
+// disclosed to the parties, recorded later by the arbitrator's own steps).
+import { type ClauseTerms, type Mode, type ReviewSetting } from "../gen/clause.ts";
+import type { ModelPick } from "../gen/models.ts";
 import { canFile, initial as disputeInitial, isV1Kind, type DisputeKind, type Filing } from "../gen/dispute.ts";
 import { feeTier, perPartyFee, type FeeTier } from "../gen/fees.ts";
 import { NOTICE_TEXT } from "./uploads.ts";
@@ -189,6 +191,60 @@ export function parseFiling(
   if (!underClause && mode === "ModeD") {
     return { ok: false, message: "Mode D is an option of the clause in the contract; a filing with no clause is an invitation and stays in Mode B. Nothing was filed." };
   }
+  const costPenaltyRaw = body.costPenalty;
+  if (costPenaltyRaw !== undefined && typeof costPenaltyRaw !== "boolean") {
+    return { ok: false, message: "The clause's cost-penalty option must be on or off. Nothing was filed." };
+  }
+  const crossCheckRaw = body.crossCheck;
+  if (crossCheckRaw !== undefined && typeof crossCheckRaw !== "boolean") {
+    return { ok: false, message: "The clause's cross-check option must be on or off. Nothing was filed." };
+  }
+  const claimantPercentRaw = body.claimantPercent;
+  const claimantPercent =
+    claimantPercentRaw === undefined ? 50 : typeof claimantPercentRaw === "number" && Number.isSafeInteger(claimantPercentRaw) ? claimantPercentRaw : undefined;
+  if (claimantPercent === undefined || claimantPercent < 0 || claimantPercent > 100) {
+    return { ok: false, message: "Who pays the fee must be a whole percentage: how much of it the claimant pays, from 0 to 100. Nothing was filed." };
+  }
+  const modelRaw = body.model;
+  const modelPick: ModelPick | undefined =
+    modelRaw === undefined || modelRaw === "DefaultModel"
+      ? { tag: "DefaultModel" }
+      : modelRaw === "Claude"
+        ? { tag: "Pick", provider: "Claude" }
+        : modelRaw === "Gemini"
+          ? { tag: "Pick", provider: "Gemini" }
+          : undefined;
+  if (modelPick === undefined) {
+    return { ok: false, message: "The model the clause names must be the default model, Claude or Gemini. Nothing was filed." };
+  }
+  const reviewRaw = body.review;
+  const review: ReviewSetting =
+    reviewRaw === undefined || reviewRaw === "ReviewAsRequired"
+      ? "ReviewAsRequired"
+      : reviewRaw === "ReviewAlways" || reviewRaw === "ReviewOff"
+        ? reviewRaw
+        : "ReviewAsRequired";
+  if (reviewRaw !== undefined && reviewRaw !== "ReviewAsRequired" && reviewRaw !== "ReviewAlways" && reviewRaw !== "ReviewOff") {
+    return { ok: false, message: "The clause's review setting must be review as the Rules require, always, or off. Nothing was filed." };
+  }
+  const terms: ClauseTerms = {
+    mode,
+    costPenalty: costPenaltyRaw === true,
+    claimantPercent,
+    model: modelPick,
+    review,
+    crossCheck: crossCheckRaw === true,
+  };
+  if (
+    !underClause &&
+    (terms.costPenalty || terms.claimantPercent !== 50 || terms.model.tag !== "DefaultModel" || terms.review !== "ReviewAsRequired" || terms.crossCheck)
+  ) {
+    return {
+      ok: false,
+      message:
+        "A filing with no clause is an invitation under the defaults (Mode B, no cost penalty, a 50/50 fee, the default model, review as the Rules require): omit the clause options, or file under a clause. Nothing was filed.",
+    };
+  }
   const seatOf = (field: string, label: string): string | { message: string } | undefined => {
     const value = body[field];
     if (value === undefined) return undefined;
@@ -215,7 +271,7 @@ export function parseFiling(
     claimantInUs,
     respondentInUs,
     underClause,
-    terms: { ...defaultTerms, mode },
+    terms,
     amount,
     emailVerified: context.emailVerified,
     noticeAcknowledged: true,

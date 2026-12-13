@@ -1,4 +1,4 @@
-// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/fees.md, "Mode D adds a fixed arbitrator fee for each tier"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"
+// spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Filing needs a verified email and an acknowledged notice"; spec/dispute.md, "Only eligible v1 dispute types between US parties can be filed"; spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/dispute.md, "A filing without a clause waits for the respondent's agreement"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/fees.md, "Mode D adds a fixed arbitrator fee for each tier"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/dispute.md, "A dispute filed under a clause takes the clause's settings"; spec/clause.md, "A clause sets the mode, the cost penalty, the fee allocation, the model and review"
 // Signing up in the local-first emulator, verifying through the dev inbox, and filing a real Mode B dispute through the
 // boundary parser and the spec's own guards: fee tier from the amount, the Rules version in force pinned, non-v1 kinds
 // and non-US parties refused, and a no-clause filing waiting as an invitation. Test emails are invented .test addresses.
@@ -359,5 +359,26 @@ describe("filing a real Mode B dispute", () => {
     expect(stepInvitationWaitsForAgreement(invited, agreed)).toBe(true);
     expect(agreed.log.map((entry) => entry.tag)).toEqual(["FiledEntry", "AgreedEntry"]);
     expect(agreed.rulesVersion).toBe(invited.rulesVersion);
+  });
+
+  // spec/dispute.md, "A dispute filed under a clause takes the clause's settings"; spec/clause.md, "A clause sets the mode, the cost penalty, the fee allocation, the model and review"
+  it("files the clause's cost penalty, fee allocation, named model and review into the dispute", () => {
+    const verdict = parseFiling(
+      { ...base, mode: "ModeD", costPenalty: true, claimantPercent: 0, model: "Gemini", review: "ReviewOff" },
+      { emailVerified: true, rulesVersion: 1 },
+    );
+    expect(verdict.ok).toBe(true);
+    if (!verdict.ok) return;
+    const filed = file(disputeInitial, "Claimant", verdict.accepted.filing);
+    expect(filed.terms).toEqual({
+      mode: "ModeD",
+      costPenalty: true,
+      claimantPercent: 0,
+      model: { tag: "Pick", provider: "Gemini" },
+      review: "ReviewOff",
+      crossCheck: false,
+    });
+    expect(filed.model).toBe("Gemini");
+    expect(filed.fee).toBe(1500);
   });
 });

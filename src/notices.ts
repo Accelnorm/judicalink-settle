@@ -79,7 +79,7 @@ export function buildDevNotice(input: NoticeBuildInput): DevNoticeEntry {
     `Deadline to join: day ${joinDeadlineDay} (${JOIN_DAYS} days from service on day ${input.servedDay}). Proof of service is recorded in the dispute's audit log before this deadline starts.`,
     "If the contract contains the Judicalink Settle clause and you do not join by this deadline, the dispute may go ahead without you and a proposal will still be built for your side from the contract and the record. If there is no clause, nothing proceeds until you agree to the process.",
     "",
-    `The Platform Rules version pinned when this dispute was filed is v${input.rulesVersion}: /api/rules (version ${input.rulesVersion}). That version never changes for this dispute.`,
+    `The Platform Rules version pinned when this dispute was filed is v${input.rulesVersion}: /api/rules?version=${input.rulesVersion}. That version never changes for this dispute, and that version stays readable there.`,
     "",
     manualCompletion
       ? `Served by ${input.method} at the contract notice address: in this local dev build the delivery is completed manually, and this dev inbox entry is its record.`

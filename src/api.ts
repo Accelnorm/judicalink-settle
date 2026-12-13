@@ -398,6 +398,33 @@ export async function loadRulesVersion(): Promise<number> {
   return isRecord(body) && typeof body.version === "number" ? body.version : 0;
 }
 
+/** One published Platform Rules version as published: its number, the hash it is known by, and its readable text where the server holds it. */
+export interface PublishedRulesText {
+  readonly version: number;
+  readonly textHash?: number;
+  readonly text?: string;
+}
+
+/** Reads one published Platform Rules version (the in-force one by default), so earlier versions stay readable after a later one is published. */
+export async function loadRulesText(version?: number): Promise<PublishedRulesText | undefined> {
+  const body = await call(version === undefined ? "/api/rules" : `/api/rules?version=${version}`);
+  if (!isRecord(body) || typeof body.version !== "number") return undefined;
+  if (version !== undefined) {
+    return {
+      version: body.version,
+      textHash: typeof body.textHash === "number" ? body.textHash : undefined,
+      text: typeof body.text === "string" ? body.text : undefined,
+    };
+  }
+  const versions = Array.isArray(body.versions) ? body.versions.filter(isRecord) : [];
+  const current = versions.find((item) => item.number === body.version);
+  return {
+    version: body.version,
+    textHash: current !== undefined && typeof current.textHash === "number" ? current.textHash : undefined,
+    text: current !== undefined && typeof current.text === "string" ? current.text : undefined,
+  };
+}
+
 /** One dispute on the signed-in user's dashboard, as the registry index keeps it: filed by them, or served on them. */
 export interface DashboardEntry {
   readonly id: string;
@@ -459,6 +486,11 @@ export interface FilingForm {
   readonly noticeAcknowledged: boolean;
   readonly contract?: { readonly title: string; readonly contentBase64: string };
   readonly mode?: "ModeB" | "ModeD";
+  readonly costPenalty?: boolean;
+  readonly claimantPercent?: number;
+  readonly model?: "DefaultModel" | "Claude" | "Gemini";
+  readonly review?: "ReviewAsRequired" | "ReviewAlways" | "ReviewOff";
+  readonly crossCheck?: boolean;
   readonly seat?: string;
   readonly governingLaw?: string;
   readonly california?: boolean;

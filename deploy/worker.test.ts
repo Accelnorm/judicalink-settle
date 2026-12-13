@@ -507,6 +507,48 @@ test("a verified claimant files a real dispute that appears only on their dashbo
   expect((yield* callFiling(`${base}/api/dashboard`, { headers: { cookie: bobCookie } })).status).toBe(401);
 }));
 
+// spec/rulebook.md, "Story: Publish the Platform Rules"; spec/rulebook.md, "A published Rules version never changes, and earlier versions stay readable"; spec/dispute.md, "The Platform Rules version pinned at filing never changes"; spec/clause.md, "Story: Tick the options of a clause"
+test("published Platform Rules versions stay readable and unchanged after a later version is published with its text", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type RulesBody = {
+    error?: string;
+    version?: number;
+    textHash?: number;
+    text?: string;
+    versions?: { number: number; textHash: number; text?: string }[];
+  };
+  const callRules = (url: string, init?: RequestInit) =>
+    Effect.promise(async () => {
+      const response = await fetch(url, init);
+      return { status: response.status, body: (await response.json()) as RulesBody };
+    });
+  const v1Before = yield* callRules(`${base}/api/rules?version=1`);
+  expect(v1Before.status).toBe(200);
+  expect(v1Before.body.version).toBe(1);
+  expect(v1Before.body.text).toContain("The Judicalink Platform Rules — version 1");
+  expect(v1Before.body.text).toContain("DRAFT");
+  expect(v1Before.body.textHash).toBeGreaterThan(0);
+
+  const published = yield* callRules(`${base}/api/rules/publish`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "The Judicalink Platform Rules — version 2. DRAFT: a later version's words." }),
+  });
+  expect(published.status).toBe(200);
+  expect(published.body.version).toBe(2);
+  expect(published.body.versions?.map((item) => item.number)).toEqual([1, 2]);
+
+  const v1After = yield* callRules(`${base}/api/rules?version=1`);
+  expect(v1After.status).toBe(200);
+  expect(v1After.body.text).toBe(v1Before.body.text);
+  expect(v1After.body.textHash).toBe(v1Before.body.textHash);
+  const v2 = yield* callRules(`${base}/api/rules?version=2`);
+  expect(v2.body.text).toContain("version 2");
+  expect(v2.body.textHash).not.toBe(v1Before.body.textHash);
+  expect((yield* callRules(`${base}/api/rules?version=99`)).status).toBe(404);
+}));
+
 // spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/dispute.md, "The fee is fixed at filing, so it can't depend on the outcome"; spec/fees.md, "The fee tier is set by the amount in dispute"
 test("the signed-in claimant pays their fixed share through the local fake checkout and signed webhook, once, and no run starts before payment", Effect.gen(function* () {
   const outputs = yield* stack;
