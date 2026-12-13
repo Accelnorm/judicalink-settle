@@ -64,13 +64,14 @@ const PROPOSAL_BYTES = `{"version":1,"merits":5000,"dealTerms":"SECRET-PROPOSAL-
 const SALT = "00112233445566778899aabbccddeeff";
 const ETH_FROM = "0x1111111111111111111111111111111111111111";
 const GEN_TIME_MS = 1_700_000_000_000;
-// Recorded-format authority fixtures: TimeStampResp bytes minted in the shapes the configured
-// authorities use (Sectigo: sha384WithRSAEncryption + SHA-384 messageDigest; DigiCert: ECDSA
-// P-384 ecdsa-with-SHA384), each carrying the extra signed attributes a real authority adds
-// (signingTime, ESSCertIDv2) and a two-certificate chain. Provenance: minted offline with
-// synthetic test keys for the fixed hash and nonces below; no live authority was called and no
-// captured production response is claimed. Regenerate with mintSignedTimestampToken
-// (realFormatExtras) if the shapes ever change.
+// Recorded-format authority fixtures: TimeStampResp bytes minted in RFC 5652/5754 shapes a
+// timestamping authority may use (sha384WithRSAEncryption + SHA-384 messageDigest; ECDSA P-384
+// ecdsa-with-SHA384), their synthetic certificates naming Sectigo and DigiCert (no claim that
+// either authority signs in exactly these shapes in production), each carrying the extra signed
+// attributes a real authority adds (signingTime, ESSCertIDv2) and a two-certificate chain.
+// Provenance: minted offline with synthetic test keys for the fixed hash and nonces below; no
+// live authority was called and no captured production response is claimed. Regenerate with
+// mintSignedTimestampToken (realFormatExtras) if the shapes ever change.
 const FIXTURE_HASH_HEX = "6a6051b35a7d26c4c1d576fe3ceadf5ac7a13fe425f1a68da7ce05411fc76d25";
 const FIXTURE_SECTIGO_NONCE = "0a1b2c3d4e5f6071";
 const FIXTURE_DIGICERT_NONCE = "1122334455667788";
@@ -719,7 +720,7 @@ describe("the sealed record of a rejected proposal", () => {
   });
 
   // spec/records.md, "The seal is timestamped by two independent authorities"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
-  it("seals and releases through recorded-format DigiCert/Sectigo-shape authorities", async () => {
+  it("seals and releases through recorded-format authorities named DigiCert and Sectigo signing in RFC 5652/5754 shapes", async () => {
     const hashHex = await saltedHashHex(PROPOSAL_BYTES, SALT);
     const hashBytes = Uint8Array.from(Buffer.from(hashHex, "hex"));
     const recorded = async (name: string, keyPair: CryptoKeyPair, shape: { readonly digestHash: "SHA-384"; readonly signatureAlgorithmOid: string }) => {
