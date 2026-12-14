@@ -1073,6 +1073,11 @@ export function App() {
       }
     });
 
+  const doLoadReviewQueue = () =>
+    run(async () => {
+      setReviewQueue(await loadReviewQueue());
+    });
+
   const doApproveReview = () =>
     run(async () => {
       if (id === undefined) return;
@@ -1863,6 +1868,7 @@ export function App() {
     doLoadAgreement,
     downloadAgreement,
     doLoadReview,
+    doLoadReviewQueue,
     doApproveReview,
     doSendBackReview,
     doAwardStep,
@@ -1981,7 +1987,7 @@ export function App() {
         <>
           <h1 className={pageHeadingClass}>Neutral review</h1>
           {signedIn?.role === "reviewer" ? (
-            <ReviewQueueScreen context={screenContext} />
+            <ReviewQueueScreen context={screenContext} queueOnly />
           ) : (
             <Section label="Neutral review" className={panel}>
               <p>The review queue is for a signed-in reviewer.</p>

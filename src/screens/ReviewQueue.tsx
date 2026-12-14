@@ -4,8 +4,8 @@ import { ModeDStepScreen as ModeDStep } from "./ModeDStep.tsx";
 import { Badge, Card, Button, Section, Field } from "../components.tsx";
 import { DealTerms, DocHeader, DocSection, ProposalDoc, StatusBadge, type DocStatus } from "../proposalDocument.tsx";
 
-export function ReviewQueueScreen({ context }: { readonly context: ScreenContext }) {
-  const { id, dispute, busy, signedIn, reviewQueue, reviewDetail, reviewEditDealTerms, setReviewEditDealTerms, reviewEditReasoning, setReviewEditReasoning, reviewMessage, openDispute, doLoadReview, doApproveReview, doSendBackReview } = context;
+export function ReviewQueueScreen({ context, queueOnly = false }: { readonly context: ScreenContext; readonly queueOnly?: boolean }) {
+  const { id, dispute, busy, signedIn, reviewQueue, reviewDetail, reviewEditDealTerms, setReviewEditDealTerms, reviewEditReasoning, setReviewEditReasoning, reviewMessage, openDispute, doLoadReview, doLoadReviewQueue, doApproveReview, doSendBackReview } = context;
   const originalStatus: DocStatus =
     dispute?.phase === "Delivered" || dispute?.phase === "Settled" || dispute?.phase === "Released"
       ? "released"
@@ -36,8 +36,8 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" disabled={busy} onClick={() => void doLoadReview()}>
-                  Load the review queue and this dispute&apos;s detail
+                <Button type="button" disabled={busy} onClick={() => void (queueOnly ? doLoadReviewQueue() : doLoadReview())}>
+                  {queueOnly ? "Load the review queue" : "Load the review queue and this dispute's detail"}
                 </Button>
               </div>
               {reviewQueue.length === 0 ? (
@@ -56,7 +56,7 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                     </thead>
                     <tbody>
                       {reviewQueue.map((entry) => {
-                        const selected = entry.disputeId === id;
+                        const selected = !queueOnly && entry.disputeId === id;
                         const cell = `border-b border-line px-[18px] py-3.5 align-middle ${selected ? "bg-claimant-bg" : ""}`;
                         return (
                           <tr key={entry.disputeId} aria-current={selected ? "true" : undefined} className="[&:last-child>*]:border-b-0">
@@ -98,7 +98,7 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                   </table>
                 </div>
               )}
-              {reviewDetail !== undefined && (
+              {!queueOnly && reviewDetail !== undefined && (
                 <Card as="article" data-testid="review-detail" className="flex flex-col gap-4 p-6 sm:p-[30px]">
                   <h3 className="font-display text-[28px] leading-tight font-normal">This dispute&apos;s queued proposal</h3>
                   {reviewDetail.entry === null ? (
@@ -160,7 +160,7 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                   )}
                 </Card>
               )}
-              {reviewMessage !== undefined && <p role="status" data-testid="review-result">{reviewMessage}</p>}
+              {!queueOnly && reviewMessage !== undefined && <p role="status" data-testid="review-result">{reviewMessage}</p>}
             </Section>
           )}
     </>

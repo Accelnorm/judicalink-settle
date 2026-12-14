@@ -291,6 +291,7 @@ export interface ScreenContext {
   readonly doLoadAgreement: () => Promise<void>;
   readonly downloadAgreement: () => void;
   readonly doLoadReview: () => Promise<void>;
+  readonly doLoadReviewQueue: () => Promise<void>;
   readonly doApproveReview: () => Promise<void>;
   readonly doSendBackReview: () => Promise<void>;
   readonly doAwardStep: (step: (id: string) => Promise<{ state: Dispute; award: AwardView | null }>, message: string) => Promise<void>;
