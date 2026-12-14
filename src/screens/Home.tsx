@@ -54,6 +54,14 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
             <dd className="mt-1 text-ink-2">Legally committed to the outcome.</dd>
           </div>
           <div>
+            <dt className="font-semibold">Mode B</dt>
+            <dd className="mt-1 text-ink-2">The proposal route: the platform proposes a settlement, and it binds only when every party signs the same version.</dd>
+          </div>
+          <div>
+            <dt className="font-semibold">Mode D</dt>
+            <dd className="mt-1 text-ink-2">The award route: a named arbitrator adopts an award. An award is the arbitrator&apos;s decision.</dd>
+          </div>
+          <div>
             <dt className="font-semibold">Arbitrator</dt>
             <dd className="mt-1 text-ink-2">In Mode D, the named human who adopts and signs the award.</dd>
           </div>
