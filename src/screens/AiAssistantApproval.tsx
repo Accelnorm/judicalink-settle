@@ -7,7 +7,7 @@ export function AiAssistantApprovalScreen({ context }: { readonly context: Scree
   return (
     <>
       {mcpAuthorizeParams !== undefined && (
-        <Section label="Approve an AI assistant" className={panel} data-testid="mcp-approve" title="Approve an AI assistant">
+        <Section label="Approve an AI assistant" className={panel} data-testid="mcp-approve" title="Approve an AI assistant" titleLevel={1}>
           <p className="mt-2">
             An assistant sign-in asked to act for you. Client:{" "}
             <code className="break-all">{mcpClientInfo?.clientName ?? mcpAuthorizeParams.get("client_id") ?? ""}</code>

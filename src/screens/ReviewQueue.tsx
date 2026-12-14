@@ -5,12 +5,11 @@ import { Badge, Card, Button, Section, Field } from "../components.tsx";
 import { DealTerms, DocHeader, DocSection, ProposalDoc, StatusBadge, type DocStatus } from "../proposalDocument.tsx";
 
 export function ReviewQueueScreen({ context }: { readonly context: ScreenContext }) {
-  const { id, dispute, busy, signedIn, reviewQueue, reviewDetail, reviewEditDealTerms, setReviewEditDealTerms, reviewEditReasoning, setReviewEditReasoning, reviewMessage, doLoadReview, doApproveReview, doSendBackReview } = context;
-  if (dispute === undefined) return null;
+  const { id, dispute, busy, signedIn, reviewQueue, reviewDetail, reviewEditDealTerms, setReviewEditDealTerms, reviewEditReasoning, setReviewEditReasoning, reviewMessage, openDispute, doLoadReview, doApproveReview, doSendBackReview } = context;
   const originalStatus: DocStatus =
-    dispute.phase === "Delivered" || dispute.phase === "Settled" || dispute.phase === "Released"
+    dispute?.phase === "Delivered" || dispute?.phase === "Settled" || dispute?.phase === "Released"
       ? "released"
-      : dispute.phase === "Awarded" || dispute.approved
+      : dispute?.phase === "Awarded" || dispute?.approved === true
         ? "reviewed"
         : reviewDetail !== undefined && reviewDetail.entry !== null
           ? "awaiting human review"
@@ -69,6 +68,17 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                                 Proposal version {entry.version}
                                 {selected ? " · this dispute, shown below" : ""}
                               </span>
+                              <a
+                                href={`/disputes/${entry.disputeId}`}
+                                className="mt-1 block text-xs font-semibold"
+                                onClick={(event) => {
+                                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                                  event.preventDefault();
+                                  openDispute(entry.disputeId);
+                                }}
+                              >
+                                Open this dispute
+                              </a>
                             </th>
                             <td className={cell}>${entry.amount.toLocaleString("en-US")}</td>
                             <td className={cell}>

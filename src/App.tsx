@@ -1,7 +1,7 @@
 // spec/clause.md, "Story: Tick the options of a clause"; spec/clause.md, "A clause sets the mode, the cost penalty, the fee allocation, the model and review"; spec/rulebook.md, "Story: Publish the Platform Rules"; spec/rulebook.md, "A published Rules version never changes, and earlier versions stay readable"; spec/dispute.md, "A dispute filed under a clause takes the clause's settings"; spec/dispute.md, "Story: File a dispute"; spec/dispute.md, "Story: Cross-check a large dispute with a second model"; spec/dispute.md, "The cross-check runs only above $1M, when a party or the clause turned it on"; spec/dispute.md, "A gap above X% reaches the reviewer before approval"; spec/models.md, "Story: A second model checks large disputes"; spec/dispute.md, "Story: Serve the respondent and let them join"; spec/dispute.md, "Proof of service is in the audit log before the joining deadline starts"; spec/dispute.md, "The respondent joins only after acknowledging the notice and paying their share"; spec/dispute.md, "Story: Go ahead without the respondent"; spec/dispute.md, "The respondent's unpaid share is never a debt"; spec/dispute.md, "The audit log is append-only"; spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "Story: Pay the fee up front"; spec/dispute.md, "No AI run starts on an unpaid real dispute"; spec/fees.md, "The fee tier is set by the amount in dispute"; spec/citations.md, "Story: Check every citation before a proposal is shown"; spec/submissions.md, "Story: Submit material in three tiers"; spec/submissions.md, "Story: Private limits"; spec/dispute.md, "Story: Rounds, deadlines and release"; spec/dispute.md, "At most 3 rounds"; spec/dispute.md, "At the deadline the dispute is released unless every party signed the same version"; spec/dispute.md, "Written notice of failure releases the dispute"; spec/dispute.md, "An extension takes both parties"; spec/dispute.md, "A release is recorded in the log with its close date"; spec/dispute.md, "Story: Accept and sign the same version"; spec/dispute.md, "A Mode B result binds only when every party signed the same version"; spec/dispute.md, "A new version cancels partial signatures"; spec/dispute.md, "A fully signed version never changes"; spec/dispute.md, "Story: Mode D award"; spec/dispute.md, "No Mode D award without a named arbitrator's adoption"; spec/dispute.md, "Non-participation leads to an award on the evidence, never a default award"; spec/dispute.md, "AI-generated material from outside the record is disclosed before the arbitrator relies on it"; spec/dispute.md, "A California seat or governing law needs the arbitrator's confirmation that they decide personally, or filing is refused"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/records.md, "An on-chain anchor is recorded only for the seal's own hash, once finalized"; spec/records.md, "It is released only on a joint request or a tribunal's order after the merits"
 // Citations are shown per the spec's rules: a citation is presented as established law only when the checker
 // verified it, and a checker failure is unverified and logged, never a pass.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Dispute } from "../gen/dispute.ts";
 import { enabled } from "../gen/dispute.ts";
 import { modelVersion } from "../gen/models.ts";
@@ -136,10 +136,105 @@ import { ReviewQueueScreen } from "./screens/ReviewQueue.tsx";
 import { DemoRunScreen } from "./screens/DemoRun.tsx";
 import { AuditLogScreen } from "./screens/AuditLog.tsx";
 export { describe } from "./helpers.tsx";
-const idFromHash = () => (/^#([0-9a-f]{64})$/.exec(location.hash)?.[1]);
-const sectionClick = (sectionId: string) => (event: { preventDefault: () => void }) => {
-  event.preventDefault();
-  document.getElementById(sectionId)?.scrollIntoView();
+
+type Route =
+  | { readonly kind: "home" }
+  | { readonly kind: "demo" }
+  | { readonly kind: "clause" }
+  | { readonly kind: "file" }
+  | { readonly kind: "review" }
+  | { readonly kind: "dispute"; readonly id: string }
+  | { readonly kind: "human-step"; readonly token: string }
+  | { readonly kind: "not-found"; readonly path: string };
+
+const titleFor = (route: Route): string =>
+  route.kind === "demo"
+    ? "Demo — Judicalink Settle"
+    : route.kind === "clause"
+      ? "Clause builder — Judicalink Settle"
+      : route.kind === "file"
+        ? "File a dispute — Judicalink Settle"
+        : route.kind === "review"
+          ? "Neutral review — Judicalink Settle"
+          : route.kind === "dispute"
+            ? "Dispute — Judicalink Settle"
+            : route.kind === "human-step"
+              ? "Human step — Judicalink Settle"
+              : route.kind === "not-found"
+                ? "Page not found — Judicalink Settle"
+                : "Judicalink Settle";
+
+const decodeSegment = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+const parseRoute = (pathname: string, hash: string): Route => {
+  const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  if (path === "/") {
+    const legacy = /^#([0-9a-f]{64})$/.exec(hash)?.[1];
+    return legacy === undefined ? { kind: "home" } : { kind: "dispute", id: legacy };
+  }
+  if (path === "/demo") return { kind: "demo" };
+  if (path === "/clause") return { kind: "clause" };
+  if (path === "/file") return { kind: "file" };
+  if (path === "/review") return { kind: "review" };
+  const humanStep = /^\/human-steps\/([^/]+)$/.exec(path);
+  if (humanStep !== null) {
+    const token = decodeSegment(humanStep[1] ?? "");
+    return token === "demo" ? { kind: "demo" } : { kind: "human-step", token };
+  }
+  const dispute = /^\/disputes\/([^/]+)$/.exec(path);
+  if (dispute !== null) return { kind: "dispute", id: decodeSegment(dispute[1] ?? "") };
+  return { kind: "not-found", path };
+};
+
+let cachedRouteKey = "";
+let cachedRoute: Route = { kind: "home" };
+const currentRoute = (): Route => {
+  if (typeof window === "undefined") return cachedRoute;
+  const key = `${location.pathname}${location.search}${location.hash}`;
+  if (key !== cachedRouteKey) {
+    cachedRouteKey = key;
+    cachedRoute = parseRoute(location.pathname, location.hash);
+  }
+  return cachedRoute;
+};
+
+const routeSubscribers = new Set<() => void>();
+let routeEffect: ((route: Route) => void) | undefined;
+const subscribeToRoute = (onChange: () => void) => {
+  const handler = () => {
+    const parsed = currentRoute();
+    if (parsed.kind === "dispute" && location.pathname === "/") history.replaceState(null, "", `/disputes/${parsed.id}`);
+    routeEffect?.(currentRoute());
+    onChange();
+  };
+  window.addEventListener("popstate", handler);
+  window.addEventListener("hashchange", handler);
+  routeSubscribers.add(handler);
+  return () => {
+    window.removeEventListener("popstate", handler);
+    window.removeEventListener("hashchange", handler);
+    routeSubscribers.delete(handler);
+  };
+};
+const notifyRouteSubscribers = () => {
+  routeSubscribers.forEach((handler) => handler());
+};
+const navigateTo = (path: string) => {
+  if (typeof window === "undefined") return;
+  if (`${location.pathname}${location.search}${location.hash}` === path) {
+    window.scrollTo(0, 0);
+    return;
+  }
+  history.pushState(null, "", path);
+  document.title = titleFor(currentRoute());
+  window.scrollTo(0, 0);
+  notifyRouteSubscribers();
 };
 
 
@@ -149,7 +244,11 @@ const sectionClick = (sectionId: string) => (event: { preventDefault: () => void
  * @model spec/dispute.md
  */
 export function App() {
-  const [id, setId] = useState(idFromHash);
+  const route = useSyncExternalStore(subscribeToRoute, currentRoute);
+  const [id, setId] = useState<string | undefined>(() => {
+    const initial = currentRoute();
+    return initial.kind === "dispute" ? initial.id : undefined;
+  });
   const [dispute, setDispute] = useState<Dispute>();
   const [demoRun, setDemoRun] = useState<DemoRun>();
   const [busy, setBusy] = useState(false);
@@ -266,7 +365,128 @@ export function App() {
   // late, so that a slow read never shows an older state than the one the page already has.
   const changes = useRef(0);
   const opened = useRef(id);
+  const loadDisputeData = (forId: string) => {
+    const before = changes.current;
+    load(forId).then(
+      (d) => changes.current === before && setDispute(d),
+      (e: unknown) => changes.current === before && setError(String(e)),
+    );
+    loadDemoRun(forId).then(
+      (r) => changes.current === before && setDemoRun(r),
+      (e: unknown) => changes.current === before && setError(String(e)),
+    );
+    loadDemoUpload(forId).then(
+      (u) => {
+        if (changes.current !== before) return;
+        setUploaded(u.documents);
+        setDeletionLog(u.deletionLog);
+        setUploadStatus({ uploads: u.uploads, notice: u.notice, privilegeWarning: u.privilegeWarning });
+      },
+      () => undefined,
+    );
+    loadSubmissions(forId).then(
+      (view) => changes.current === before && setScoped(view),
+      () => undefined,
+    );
+    loadLiveRun(forId).then(
+      (stored) => changes.current === before && setLiveRun(stored),
+      () => undefined,
+    );
+    loadGeminiRealAllowed(forId).then(
+      (allowed) => changes.current === before && setGeminiAllowed(allowed),
+      () => undefined,
+    );
+    loadProposal(forId).then(
+      (stored) => changes.current === before && setLiveProposal(stored),
+      () => undefined,
+    );
+    loadReleaseNotices(forId).then(
+      (notices) => changes.current === before && setReleaseNotices(notices),
+      () => undefined,
+    );
+  };
+  const clearDisputeState = () => {
+    setDispute(undefined);
+    setDemoRun(undefined);
+    setUploaded([]);
+    setDeletionLog([]);
+    setScoped(undefined);
+    setLiveRun(undefined);
+    setGeminiAllowed(false);
+    setLiveProposal(undefined);
+    setRespondentNotices([]);
+    setRoster(undefined);
+    setReviewDetail(undefined);
+    setReleaseNotices([]);
+    setPaymentCheckout(undefined);
+    setPaymentMessage(undefined);
+    setServeMessage(undefined);
+    setRespondentMessage(undefined);
+    setSubMessage(undefined);
+    setSubTitle("");
+    setSubText("");
+    setSubLimit("");
+    setSubPrivilegeSeen(false);
+    setLiveMessage(undefined);
+    setReviewMessage(undefined);
+    setReviewEditDealTerms("");
+    setReviewEditReasoning("");
+    setRosterMessage(undefined);
+    setConfirmingFailure(false);
+    setExtensionUntil("");
+    setRoundsMessage(undefined);
+    setSealedView(undefined);
+    setSealedMessage(undefined);
+    setAnchorBuildText(undefined);
+    setAnchorTxId("");
+    setReleasedProposalBytes(undefined);
+    setAuthorityConfirmed(false);
+    setCompanyLegalName("");
+    setSignMessage(undefined);
+    setSettlementAgreement(undefined);
+    setAwardView(undefined);
+    setAwardDisclosure(undefined);
+    setAwardMessage(undefined);
+  };
+  const handleRouteChange = (nextRoute: Route) => {
+    document.title = titleFor(nextRoute);
+    window.scrollTo(0, 0);
+    if (nextRoute.kind !== "dispute") return;
+    setId(nextRoute.id);
+    if (nextRoute.id === opened.current) return;
+    opened.current = nextRoute.id;
+    changes.current += 1;
+    setError(undefined);
+    clearDisputeState();
+    loadDisputeData(nextRoute.id);
+  };
+  const navigate = (path: string) => navigateTo(path);
+  const openDispute = (disputeId: string) => {
+    if (disputeId === opened.current) {
+      setId(disputeId);
+      navigateTo(`/disputes/${disputeId}`);
+      return;
+    }
+    opened.current = disputeId;
+    changes.current += 1;
+    setId(disputeId);
+    setError(undefined);
+    clearDisputeState();
+    loadDisputeData(disputeId);
+    navigateTo(`/disputes/${disputeId}`);
+  };
   useEffect(() => {
+    history.scrollRestoration = "manual";
+    routeEffect = handleRouteChange;
+    const initial = currentRoute();
+    document.title =
+      initial.kind === "home" && typeof window !== "undefined" && location.hash.startsWith("#mcp-authorize?")
+        ? "Approve an AI assistant — Judicalink Settle"
+        : titleFor(initial);
+    if (initial.kind === "dispute" && location.pathname === "/") {
+      history.replaceState(null, "", `/disputes/${initial.id}`);
+      notifyRouteSubscribers();
+    }
     const before = changes.current;
     loadUploadStatus().then(
       (s) => changes.current === before && setUploadStatus(s),
@@ -281,6 +501,12 @@ export function App() {
           (entries) => changes.current === before && setDashboard(entries),
           () => undefined,
         );
+        if (me.role === "reviewer") {
+          loadReviewQueue().then(
+            (queue) => changes.current === before && setReviewQueue(queue),
+            () => undefined,
+          );
+        }
       },
       () => undefined,
     );
@@ -293,50 +519,11 @@ export function App() {
       () => undefined,
     );
     const first = opened.current;
-    if (first === undefined) return;
-    load(first).then(
-      (d) => changes.current === before && setDispute(d),
-      (e: unknown) => changes.current === before && setError(String(e)),
-    );
-    loadDemoRun(first).then(
-      (r) => changes.current === before && setDemoRun(r),
-      (e: unknown) => changes.current === before && setError(String(e)),
-    );
-    loadDemoUpload(first).then(
-      (u) => {
-        if (changes.current !== before) return;
-        setUploaded(u.documents);
-        setDeletionLog(u.deletionLog);
-        setUploadStatus({ uploads: u.uploads, notice: u.notice, privilegeWarning: u.privilegeWarning });
-      },
-      () => undefined,
-    );
-    loadSubmissions(first).then(
-      (view) => changes.current === before && setScoped(view),
-      () => undefined,
-    );
-    loadLiveRun(first).then(
-      (stored) => changes.current === before && setLiveRun(stored),
-      () => undefined,
-    );
-    loadGeminiRealAllowed(first).then(
-      (allowed) => changes.current === before && setGeminiAllowed(allowed),
-      () => undefined,
-    );
-    loadProposal(first).then(
-      (stored) => changes.current === before && setLiveProposal(stored),
-      () => undefined,
-    );
-    loadReleaseNotices(first).then(
-      (notices) => changes.current === before && setReleaseNotices(notices),
-      () => undefined,
-    );
+    if (first !== undefined) loadDisputeData(first);
+    return () => {
+      if (routeEffect === handleRouteChange) routeEffect = undefined;
+    };
   }, []);
-
-  // The address names the dispute shown, so that a reload shows it again.
-  useEffect(() => {
-    if (id !== undefined && location.hash !== `#${id}`) history.replaceState(null, "", `#${id}`);
-  }, [id]);
 
   // While an event is on its way, the events are not offered and another click does nothing; New dispute stays offered.
   const pending = useRef(false);
@@ -360,15 +547,10 @@ export function App() {
     run(async () => {
       const made = await create();
       setId(made.id);
+      opened.current = made.id;
+      clearDisputeState();
       setDispute(made.state);
-      setDemoRun(undefined);
-      setUploaded([]);
-      setDeletionLog([]);
-      setScoped(undefined);
-      setLiveRun(undefined);
-      setGeminiAllowed(false);
-      setLiveProposal(undefined);
-      setLiveMessage(undefined);
+      navigateTo(`/disputes/${made.id}`);
     });
 
   const take = (step: Step) =>
@@ -534,6 +716,7 @@ export function App() {
             : undefined,
       });
       setId(filed.id);
+      opened.current = filed.id;
       setDispute(filed.state);
       const filedTerms = filed.state.terms;
       const clauseModelLabel =
@@ -545,6 +728,7 @@ export function App() {
           ? `Filed under the clause in ${filingMode === "ModeD" ? "Mode D (a named human arbitrator adopts and signs the award)" : "Mode B (bound when both parties sign)"}, seat ${filingSeat}${filingSeat === "California" ? " (restricted under SB 574)" : " (the default seat)"}, with the clause's settings applied: ${filedTerms.costPenalty ? "cost penalty on" : "no cost penalty"}, ${clauseModelLabel}, ${clauseReviewLabel}. Fee ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `shares fixed at filing — claimant $${claimantShare(filed.fee, filedTerms.claimantPercent)}, respondent $${respondentShare(filed.fee, filedTerms.claimantPercent)} (${filedTerms.claimantPercent}%/${100 - filedTerms.claimantPercent} of the total $${2 * filed.fee})`}${filingMode === "ModeD" ? ", including the fixed arbitrator fee for this tier" : ""} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
           : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
       );
+      navigateTo(`/disputes/${filed.id}`);
       await refreshDashboard();
       try {
         setScoped(await loadSubmissions(filed.id));
@@ -1153,6 +1337,8 @@ export function App() {
       const started = await startDemo(targetId, demo.id);
       changes.current += 1;
       setDispute(started.state);
+      opened.current = targetId;
+      navigateTo(`/disputes/${targetId}`);
       await continueDemo(targetId, started.run);
     });
 
@@ -1189,6 +1375,8 @@ export function App() {
       const started = await startUploadDemo(targetId);
       changes.current += 1;
       setDispute(started.state);
+      opened.current = targetId;
+      navigateTo(`/disputes/${targetId}`);
       await continueDemo(targetId, started.run);
     });
 
@@ -1607,6 +1795,8 @@ export function App() {
     humanStepText,
     humanStepActionLabel,
     run,
+    navigate,
+    openDispute,
     open,
     take,
     refreshDashboard,
@@ -1676,22 +1866,33 @@ export function App() {
     doDenyMcp,
     doHumanStep,
   };
+  const go = (path: string) => (event: { preventDefault: () => void; readonly button?: number; readonly metaKey?: boolean; readonly ctrlKey?: boolean; readonly shiftKey?: boolean; readonly altKey?: boolean }) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (event.metaKey === true || event.ctrlKey === true || event.shiftKey === true || event.altKey === true) return;
+    event.preventDefault();
+    navigateTo(path);
+  };
+  const navLinkClass = (current: boolean) =>
+    `rounded-sm no-underline hover:text-white ${current ? "font-semibold text-white underline underline-offset-4" : "text-soft"}`;
+  const pageHeadingClass = "font-display text-[32px] leading-[1.15] font-normal tracking-[-0.01em] sm:text-[40px]";
   return (
     <>
       <header className="site-header bg-ink text-white">
         <div className="mx-auto flex w-full max-w-wrap flex-wrap items-center gap-7 px-page-x py-4 max-md:px-4">
-          <h1 className="flex items-center gap-2.5 text-[17px] font-semibold tracking-[-0.01em]">
+          <a href="/" onClick={go("/")} className="flex items-center gap-2.5 text-[17px] font-semibold tracking-[-0.01em] text-white no-underline">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z" />
             </svg>
             Judicalink Settle
-          </h1>
+          </a>
           <nav aria-label="Main" className="flex flex-grow flex-wrap gap-[22px] text-sm">
-            <a className="text-soft no-underline hover:text-white" href="#demo-cases" onClick={sectionClick("demo-cases")}>Demo</a>
-            <a className="text-soft no-underline hover:text-white" href="#dispute-state" onClick={sectionClick("dispute-state")}>Dispute</a>
-            <a className="text-soft no-underline hover:text-white" href="#submissions" onClick={sectionClick("submissions")}>Submission</a>
-            <a className="text-soft no-underline hover:text-white" href="#review-queue" onClick={sectionClick("review-queue")}>Neutral review</a>
-            <a className="text-soft no-underline hover:text-white" href="#clause-builder" onClick={sectionClick("clause-builder")}>Clause builder</a>
+            <a className={navLinkClass(route.kind === "home")} href="/" aria-current={route.kind === "home" ? "page" : undefined} onClick={go("/")}>Home</a>
+            <a className={navLinkClass(route.kind === "demo")} href="/demo" aria-current={route.kind === "demo" ? "page" : undefined} onClick={go("/demo")}>Demo</a>
+            <a className={navLinkClass(route.kind === "clause")} href="/clause" aria-current={route.kind === "clause" ? "page" : undefined} onClick={go("/clause")}>Clause builder</a>
+            <a className={navLinkClass(route.kind === "file")} href="/file" aria-current={route.kind === "file" ? "page" : undefined} onClick={go("/file")}>File a dispute</a>
+            {signedIn?.role === "reviewer" && (
+              <a className={navLinkClass(route.kind === "review")} href="/review" aria-current={route.kind === "review" ? "page" : undefined} onClick={go("/review")}>Neutral review</a>
+            )}
           </nav>
           {signedIn?.role === "reviewer" ? (
             <p className="flex items-center gap-2 text-[13px] text-soft">
@@ -1720,16 +1921,90 @@ export function App() {
           {error}
         </p>
       )}
-      <HumanStepScreen context={screenContext} />
-      <AiAssistantApprovalScreen context={screenContext} />
-      <ClauseBuilderScreen context={screenContext} />
-      <FilingScreen context={screenContext} />
-      <DemoCasesScreen context={screenContext} />
-      <UploadDemoScreen context={screenContext} />
-      {dispute === undefined ? (
-        <p className="text-muted">Create a dispute to see its state and audit log, or run a demo dispute above.</p>
-      ) : (
+      {route.kind === "human-step" ? (
         <>
+          <HumanStepScreen context={screenContext} />
+          <FilingScreen context={screenContext} />
+        </>
+      ) : mcpAuthorizeParams !== undefined ? (
+        <>
+          <AiAssistantApprovalScreen context={screenContext} />
+          <FilingScreen context={screenContext} />
+        </>
+      ) : route.kind === "home" ? (
+        <Section label="Home" className={panel} titleLevel={1} title="Judicalink Settle">
+          <p className="max-w-[720px] text-[17px] leading-relaxed text-ink-2">
+            Judicalink Settle helps parties settle contract disputes. Each side's case is built from the shared record, a neutral step drafts a
+            proposal, and nothing binds anyone until the rules on signing, review or an arbitrator's award are met.
+          </p>
+          <ul className="flex flex-col gap-3 text-[15px]">
+            <li>
+              <a href="/demo" onClick={go("/demo")} className="font-semibold underline underline-offset-4">Demo</a>{" "}
+              <span className="text-ink-2">— try a demo dispute, no sign-up needed.</span>
+            </li>
+            <li>
+              <a href="/clause" onClick={go("/clause")} className="font-semibold underline underline-offset-4">Clause builder</a>{" "}
+              <span className="text-ink-2">— put AI settlement in your contract.</span>
+            </li>
+            <li>
+              <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">File a dispute</a>{" "}
+              <span className="text-ink-2">— sign in and file a real dispute.</span>
+            </li>
+            {signedIn?.role === "reviewer" && (
+              <li>
+                <a href="/review" onClick={go("/review")} className="font-semibold underline underline-offset-4">Neutral review</a>{" "}
+                <span className="text-ink-2">— the proposals waiting for a reviewer.</span>
+              </li>
+            )}
+          </ul>
+        </Section>
+      ) : route.kind === "demo" ? (
+        <>
+          <h1 className={pageHeadingClass}>Demo</h1>
+          <DemoCasesScreen context={screenContext} />
+          <UploadDemoScreen context={screenContext} />
+          <DemoRunScreen context={screenContext} />
+        </>
+      ) : route.kind === "clause" ? (
+        <ClauseBuilderScreen context={screenContext} />
+      ) : route.kind === "file" ? (
+        <FilingScreen context={screenContext} titleLevel={1} />
+      ) : route.kind === "review" ? (
+        <>
+          <h1 className={pageHeadingClass}>Neutral review</h1>
+          {signedIn?.role === "reviewer" ? (
+            <ReviewQueueScreen context={screenContext} />
+          ) : (
+            <Section label="Neutral review" className={panel}>
+              <p>The review queue is for a signed-in reviewer.</p>
+              <p>
+                <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">Sign in on the File a dispute page</a>{" "}
+                <span className="text-ink-2">if you have a reviewer account, or</span>{" "}
+                <a href="/" onClick={go("/")} className="font-semibold underline underline-offset-4">go to the home page</a>.
+              </p>
+            </Section>
+          )}
+        </>
+      ) : route.kind === "dispute" ? (
+        <>
+          <h1 className={pageHeadingClass}>Dispute</h1>
+          {dispute === undefined ? (
+            <Section label="Dispute unavailable" className={panel}>
+              {error === undefined ? (
+                <p>Opening this dispute…</p>
+              ) : (
+                <>
+                  <p>We could not open a dispute with this id. It may not exist, or you may not be signed in as a party to it.</p>
+                  <p>
+                    <a href="/" onClick={go("/")} className="font-semibold underline underline-offset-4">Go to the home page</a>{" "}
+                    <span className="text-ink-2">or</span>{" "}
+                    <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">sign in on the File a dispute page</a>.
+                  </p>
+                </>
+              )}
+            </Section>
+          ) : (
+            <>
           <Section label="State" id="dispute-state" className={panel}>
             <p className="flex flex-wrap items-baseline gap-2">
               <Eyebrow>Dispute</Eyebrow> <code className="text-[13px] break-all text-ink-2" data-testid="dispute-id">{id}</code>
@@ -1776,7 +2051,19 @@ export function App() {
             ))}
           </Section>
           <AuditLogScreen context={screenContext} />
+            </>
+          )}
         </>
+      ) : (
+        <Section label="Page not found" className={panel}>
+          <h1 className={pageHeadingClass}>Page not found</h1>
+          <p>
+            There is no page at <code className="break-all">{route.path}</code>.
+          </p>
+          <p>
+            <a href="/" onClick={go("/")} className="font-semibold underline underline-offset-4">Go to the home page</a>.
+          </p>
+        </Section>
       )}
       </main>
     </>

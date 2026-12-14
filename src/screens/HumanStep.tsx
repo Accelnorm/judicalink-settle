@@ -9,7 +9,7 @@ export function HumanStepScreen({ context }: { readonly context: ScreenContext }
   return (
     <>
       {humanStepToken !== undefined && humanStepToken !== "demo" && (
-        <Section label="Human step" className={panel} data-testid="human-step" title="A step only you can take">
+        <Section label="Human step" className={panel} data-testid="human-step" title="A step only you can take" titleLevel={1}>
           <p>
             Your software asked for a person for this step. The link alone grants nothing: sign in below as yourself, then act here in the web
             app. Signing in as anyone else is refused.

@@ -47,7 +47,7 @@ export function ClauseBuilderScreen({ context }: { readonly context: ScreenConte
   const [heading, ...paragraphs] = modelClause.split("\n").filter((line) => line.trim() !== "");
   return (
     <>
-      <Section label="Model clause builder" id="clause-builder" className="flex flex-col gap-7" title="Model clause builder">
+      <Section label="Model clause builder" id="clause-builder" className="flex flex-col gap-7" title="Model clause builder" titleLevel={1}>
         <div className="flex max-w-[800px] flex-col gap-3">
           <Eyebrow>Model clause{version !== undefined ? ` · Platform Rules version ${version}` : ""}</Eyebrow>
           <p className="font-display text-[40px] leading-[1.02] tracking-[-0.01em] sm:text-[60px]">Put AI settlement in your contract</p>

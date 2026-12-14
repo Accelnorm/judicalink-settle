@@ -58,6 +58,7 @@ export function Card({
 export function Section({
   label,
   title,
+  titleLevel = 2,
   id,
   className = "",
   children,
@@ -65,13 +66,20 @@ export function Section({
 }: {
   readonly label: string;
   readonly title?: ReactNode;
+  readonly titleLevel?: 1 | 2;
   readonly id?: string;
   readonly className?: string;
   readonly children?: ReactNode;
 } & HTMLAttributes<HTMLElement>) {
+  const headingClass = "font-display text-[28px] leading-[1.15] font-normal tracking-[-0.01em] sm:text-[32px]";
   return (
     <section aria-label={label} id={id} className={className} {...rest}>
-      {title !== undefined && <h2 className="font-display text-[28px] leading-[1.15] font-normal tracking-[-0.01em] sm:text-[32px]">{title}</h2>}
+      {title !== undefined &&
+        (titleLevel === 1 ? (
+          <h1 className={headingClass}>{title}</h1>
+        ) : (
+          <h2 className={headingClass}>{title}</h2>
+        ))}
       {children}
     </section>
   );
