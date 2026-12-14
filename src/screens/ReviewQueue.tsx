@@ -2,10 +2,19 @@ import type { ScreenContext } from "../appContext.ts";
 import { money } from "../helpers.tsx";
 import { ModeDStepScreen as ModeDStep } from "./ModeDStep.tsx";
 import { Card, Button, Section, Field } from "../components.tsx";
+import { DealTerms, DocHeader, DocSection, ProposalDoc, StatusBadge, type DocStatus } from "../proposalDocument.tsx";
 
 export function ReviewQueueScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, reviewQueue, reviewDetail, reviewEditDealTerms, setReviewEditDealTerms, reviewEditReasoning, setReviewEditReasoning, reviewMessage, doLoadReview, doApproveReview, doSendBackReview } = context;
   if (dispute === undefined) return null;
+  const originalStatus: DocStatus =
+    dispute.phase === "Delivered" || dispute.phase === "Settled" || dispute.phase === "Released"
+      ? "released"
+      : dispute.phase === "Awarded" || dispute.approved
+        ? "reviewed"
+        : reviewDetail !== undefined && reviewDetail.entry !== null
+          ? "awaiting human review"
+          : "draft";
   return (
     <>
           {signedIn?.role === "reviewer" && (
@@ -53,13 +62,15 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                   )}
                   {reviewDetail.original !== null && (
                     <>
-                      <div>
-                        <h4 className="font-semibold">The AI original (preserved in the audit record)</h4>
-                        <p className="whitespace-pre-wrap" data-testid="review-original-deal-terms">
-                          {reviewDetail.original.dealTerms}
-                        </p>
-                        <p>Original bytes hash: <code>{reviewDetail.originalHash}</code></p>
-                      </div>
+                      <ProposalDoc>
+                        <DocHeader eyebrow={`Proposed settlement · version ${reviewDetail.original.version}`} title="The AI original (preserved in the audit record)">
+                          <StatusBadge status={originalStatus} version={reviewDetail.original.version} />
+                        </DocHeader>
+                        <DocSection title="Deal terms">
+                          <DealTerms text={reviewDetail.original.dealTerms} testId="review-original-deal-terms" />
+                        </DocSection>
+                        <p className="border-t border-line pt-4 text-[13px] text-muted">Original bytes hash: <code className="break-all">{reviewDetail.originalHash}</code></p>
+                      </ProposalDoc>
                       <Field htmlFor="review-edit-deal-terms" label="Edited deal terms (optional; blank keeps the original)"><textarea id="review-edit-deal-terms" rows={3} className="block w-full rounded border px-2 py-1" value={reviewEditDealTerms} onChange={(e) => setReviewEditDealTerms(e.target.value)} />
                       </Field>
                       <Field htmlFor="review-edit-reasoning" label="Edited reasoning (optional; blank keeps the original)"><textarea id="review-edit-reasoning" rows={3} className="block w-full rounded border px-2 py-1" value={reviewEditReasoning} onChange={(e) => setReviewEditReasoning(e.target.value)} />

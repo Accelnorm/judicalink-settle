@@ -82,3 +82,46 @@
     outline-color: #ffffff;
   }
 }
+
+@media print {
+  @page {
+    margin: 16mm;
+  }
+  body {
+    background: #ffffff;
+  }
+  body:has(.proposal-doc) #root > *:not(:has(.proposal-doc)) {
+    display: none;
+  }
+  body:has(.proposal-doc) main {
+    max-width: none;
+    padding: 0;
+  }
+  body:has(.proposal-doc) main > *:not(:has(.proposal-doc)):not(.proposal-doc) {
+    display: none;
+  }
+  body:has(.proposal-doc) section:has(.proposal-doc) > *:not(:has(.proposal-doc)):not(.proposal-doc):not(.proposal-both-sides) {
+    display: none;
+  }
+  body:has(.proposal-doc) [data-testid="review-detail"] > *:not(:has(.proposal-doc)):not(.proposal-doc) {
+    display: none;
+  }
+  .proposal-doc {
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    font-size: 11pt;
+  }
+  .proposal-doc article,
+  .proposal-doc li,
+  .proposal-doc dl {
+    break-inside: avoid;
+  }
+  .proposal-doc h3,
+  .proposal-doc h4 {
+    break-after: avoid;
+  }
+  .proposal-doc code {
+    word-break: break-all;
+  }
+}

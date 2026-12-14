@@ -1,8 +1,8 @@
 import { Fragment } from "react";
 import type { ScreenContext } from "../appContext.ts";
-import { presentsAsEstablished } from "../citations.ts";
-import { money, runLabel, citationList } from "../helpers.tsx";
-import { Badge, Button, Card, Section, PartyDot } from "../components.tsx";
+import { runLabel, citationList } from "../helpers.tsx";
+import { Badge, Button, Section } from "../components.tsx";
+import { Authorities, BigNumber, BothSides, DocHeader, DocSection, ProposalDoc, Reasoning } from "../proposalDocument.tsx";
 
 const demoSteps = ["Claimant's case", "Respondent's case", "Neutral step", "Demo complete"];
 
@@ -79,51 +79,38 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
                   )}
                 </div>
               )}
-              {(demoRun.claimantCase !== undefined || demoRun.respondentCase !== undefined) && (
-                <div className="grid items-start gap-6 md:grid-cols-2">
-                  {demoRun.claimantCase !== undefined && (
-                    <article className="flex flex-col gap-3 rounded-card border border-claimant-hi bg-claimant-bg p-5 shadow-card">
-                      <h3 className="font-semibold text-claimant"><PartyDot party="claimant" /> The claimant's case ({shownClaimant})</h3>
-                      <p>{demoRun.claimantCase.text}</p>
-                      <p>Cites evidence: {demoRun.claimantCase.evidence.join(", ")}</p>
-                      {claimantChecks.length > 0 && (
-                        <>
-                          <p>Legal citations, checked before this case was shown:</p>
-                          {citationList(claimantChecks)}
-                        </>
-                      )}
-                    </article>
-                  )}
-                  {demoRun.respondentCase !== undefined && (
-                    <article className="flex flex-col gap-3 rounded-card border border-respondent-line bg-respondent-bg p-5 shadow-card">
-                      <h3 className="font-semibold text-[#9c430a]"><PartyDot party="respondent" /> The respondent's case ({shownRespondent})</h3>
-                      <p>{demoRun.respondentCase.text}</p>
-                      <p>Cites evidence: {demoRun.respondentCase.evidence.join(", ")}</p>
-                      {respondentChecks.length > 0 && (
-                        <>
-                          <p>Legal citations, checked before this case was shown:</p>
-                          {citationList(respondentChecks)}
-                        </>
-                      )}
-                    </article>
-                  )}
-                </div>
-              )}
+              <BothSides
+                claimant={demoRun.claimantCase}
+                respondent={demoRun.respondentCase}
+                claimantHeading={`The claimant's case (${shownClaimant})`}
+                respondentHeading={`The respondent's case (${shownRespondent})`}
+                claimantExtra={
+                  claimantChecks.length > 0 && (
+                    <>
+                      <p className="text-[13px] text-ink-2">Legal citations, checked before this case was shown:</p>
+                      {citationList(claimantChecks)}
+                    </>
+                  )
+                }
+                respondentExtra={
+                  respondentChecks.length > 0 && (
+                    <>
+                      <p className="text-[13px] text-ink-2">Legal citations, checked before this case was shown:</p>
+                      {citationList(respondentChecks)}
+                    </>
+                  )
+                }
+              />
               {demoRun.neutral !== undefined && (
-                <Card as="article" className="flex flex-col gap-3 p-6">
-                  <h3 className="font-semibold">Neutral step — demo, not a proposal</h3>
-                  <p>
-                    <Badge variant="warn" data-testid="demo-result-stamp">Demo, not a proposal</Badge>
-                  </p>
-                  <p>
-                    Merits number: <strong data-testid="demo-merits">{money(demoRun.neutral.merits)}</strong>
-                  </p>
-                  <div data-testid="demo-reasoning">
-                    {demoRun.neutral.reasoning.split("\n").map((line, index) => (
-                      <p key={index}>{line}</p>
-                    ))}
-                  </div>
-                  <p data-testid="demo-citations">
+                <ProposalDoc>
+                  <DocHeader eyebrow="Neutral step · demo" title="Neutral step — demo, not a proposal">
+                    <Badge variant="warn" data-testid="demo-result-stamp" className="px-3 py-1.5 text-[13px] tracking-[0.06em] uppercase">
+                      Demo, not a proposal
+                    </Badge>
+                  </DocHeader>
+                  <BigNumber label="Merits number" value={demoRun.neutral.merits} testId="demo-merits" />
+                  <Reasoning text={demoRun.neutral.reasoning} testId="demo-reasoning" />
+                  <p data-testid="demo-citations" className="text-[13px] text-ink-2">
                     Evidence citations recorded in the audit log:{" "}
                     {demoRun.neutral.evidence
                       .map((evidenceId) => {
@@ -132,24 +119,10 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
                       })
                       .join(", ")}
                   </p>
-                  <div data-testid="legal-citations">
-                    <p className="font-semibold">Legal citations in this proposal, checked before it was shown:</p>
-                    {neutralChecks.length === 0 ? (
-                      <p>No legal citations were cited.</p>
-                    ) : (
-                      citationList(neutralChecks)
-                    )}
-                    {neutralChecks.length > 0 &&
-                      (presentsAsEstablished(neutralChecks) ? (
-                        <p>Every legal citation above was verified, so this proposal presents them as established law.</p>
-                      ) : (
-                        <p>
-                          Not every legal citation was verified. Unverified citations are flagged above and are not presented as
-                          established law.
-                        </p>
-                      ))}
-                  </div>
-                </Card>
+                  <DocSection title="Authorities cited" aside="Legal citations in this proposal, checked before it was shown">
+                    <Authorities checks={neutralChecks} testId="legal-citations" />
+                  </DocSection>
+                </ProposalDoc>
               )}
               {failures.length > 0 && (
                 <p data-testid="citation-failures" className="rounded-btn bg-warn-bg p-4 text-warn-ink">
