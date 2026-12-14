@@ -60,7 +60,7 @@ export default Alchemy.Stack(
       DOCUMENT_KEK_V2_SECRET: process.env.DOCUMENT_KEK_V2_SECRET?.trim() ?? "",
       DOCUMENT_KEK_V3_SECRET: process.env.DOCUMENT_KEK_V3_SECRET?.trim() ?? "",
     };
-    if (documentKekStageRequiresSecret(stageTarget.stage) && documentKeks.DOCUMENT_KEK_V1_SECRET === "" && documentKeks.DOCUMENT_KEK_V2_SECRET === "" && documentKeks.DOCUMENT_KEK_V3_SECRET === "") {
+    if ((!ctx.dev || documentKekStageRequiresSecret(stageTarget.stage)) && documentKeks.DOCUMENT_KEK_V1_SECRET === "" && documentKeks.DOCUMENT_KEK_V2_SECRET === "" && documentKeks.DOCUMENT_KEK_V3_SECRET === "") {
       throw new Error("refusing to deploy: set DOCUMENT_KEK_V1_SECRET (the current DOCUMENT_KEK_V<n>_SECRET, 32 random bytes in base64) in the deploy environment; a production stage never falls back to a dev KEK");
     }
     const app = yield* makeApp(stageTarget.stage, documentKeks).pipe(Alchemy.AdoptPolicy.adopt(true));

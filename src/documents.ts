@@ -259,35 +259,38 @@ export function kvAdapter(kv: SyncKv): StorageAdapter {
 }
 
 const recordsQueues = new WeakMap<object, Promise<void>>();
-const queueDepths = new WeakMap<object, number>();
+const keyQueues = new WeakMap<object, Promise<void>>();
 
-/** Runs `task` behind every other queued records task for the same storage, so concurrent read-modify-writes of the records state cannot interleave: each task reads the state the previous one saved. Keyed on the storage adapter, so separate store instances over one storage still queue behind each other. */
-function queuedByAdapter<T>(adapter: object, task: () => Promise<T>): Promise<T> {
-  const prior = recordsQueues.get(adapter) ?? Promise.resolve();
+/** Runs `task` behind every other task queued on the same storage in `queues`, so concurrent read-modify-writes there cannot interleave. Keyed on the storage adapter, so separate store instances over one storage still queue behind each other. */
+function queuedOn<T>(queues: WeakMap<object, Promise<void>>, adapter: object, task: () => Promise<T>): Promise<T> {
+  const prior = queues.get(adapter) ?? Promise.resolve();
   let release: () => void = () => undefined;
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
-  recordsQueues.set(adapter, prior.then(() => current, () => current));
-  const queued = async (): Promise<T> => {
-    queueDepths.set(adapter, (queueDepths.get(adapter) ?? 0) + 1);
-    try {
-      return await task();
-    } finally {
-      queueDepths.set(adapter, (queueDepths.get(adapter) ?? 1) - 1);
-    }
-  };
+  queues.set(adapter, prior.then(() => current, () => current));
   return prior
     .catch(() => undefined)
-    .then(queued)
+    .then(task)
     .finally(() => {
       release();
     });
 }
 
-/** Whether a queued task for this storage is running now, so a write-back from inside one must not queue behind itself. */
-function inAdapterQueue(adapter: object): boolean {
-  return (queueDepths.get(adapter) ?? 0) > 0;
+/** Runs `task` behind every other queued records task for the same storage, so concurrent read-modify-writes of the records state cannot interleave: each task reads the state the previous one saved. */
+function queuedByAdapter<T>(adapter: object, task: () => Promise<T>): Promise<T> {
+  return queuedOn(recordsQueues, adapter, task);
+}
+
+/**
+ * Runs `task` behind every other key load for the same storage, on a queue separate from the records queue, so a
+ * key load's write-backs (rotation rewrap, legacy migration, generation) and the retention sweep's deletion of
+ * the wrapped document key serialize against each other and a read cannot resurrect a just-deleted key. Loaders
+ * never wait on the records queue, so a queued records task awaiting a load a reader started cannot deadlock
+ * against it; the one lock order is records queue, then key queue.
+ */
+function queuedKeyLoad<T>(adapter: object, task: () => Promise<T>): Promise<T> {
+  return queuedOn(keyQueues, adapter, task);
 }
 
 /** One document to store: its bytes and the text already extracted and translated for it at the boundary. */
@@ -375,9 +378,9 @@ const devDocumentKekConfig: DocumentKekConfig = { currentVersion: "dev", secrets
 
 const DOCUMENT_KEK_ENV_NAME = /^DOCUMENT_KEK_V(\d+)_SECRET$/;
 
-/** Whether a stage must carry a real document KEK secret and never falls back to the dev KEK: production and staging, any deployed preview stage (`pr-<n>`), and any stage the deployment did not name. Only a local dev or test stage takes the dev KEK. */
+/** Whether a stage must carry a real document KEK secret and never falls back to the dev KEK. The dev KEK is an allowlist, not a deny list: only an explicit local dev or test stage (`dev_<user>_<worktree>` / `test_<user>_<worktree>`, the names resolveStage gives them) may take it, so production, staging, a deployed preview, and any other or unnamed stage fail closed. */
 export function documentKekStageRequiresSecret(stage: string | undefined): boolean {
-  return stage === undefined || stage === "" || stage === "production" || stage === "staging" || /^pr-\d+$/.test(stage);
+  return !(stage !== undefined && (stage.startsWith("dev_") || stage.startsWith("test_")));
 }
 
 /**
@@ -499,16 +502,18 @@ export class EncryptedDocumentStore {
     return crypto.subtle.unwrapKey("raw", base64ToBytes(record.wrapped), kek, "AES-KW", { name: "AES-GCM", length: 256 }, extractable, ["encrypt", "decrypt"]) as Promise<CryptoKey>;
   }
 
-  private async storeRewrappedKey(storageKey: string, expectedRaw: string, record: WrappedKeyRecord): Promise<void> {
-    const write = async (): Promise<void> => {
-      if ((await this.adapter.get(storageKey)) !== expectedRaw) return;
-      await this.adapter.put(storageKey, JSON.stringify(record));
-    };
-    if (inAdapterQueue(this.adapter)) await write();
-    else await queuedByAdapter(this.adapter, write);
+  private async loadKey(storageKey: string, create: boolean): Promise<CryptoKey | undefined> {
+    return queuedKeyLoad(this.adapter, () => this.loadKeyLocked(storageKey, create));
   }
 
-  private async loadKey(storageKey: string, create: boolean): Promise<CryptoKey | undefined> {
+  private async deleteWrappedKey(): Promise<void> {
+    await queuedKeyLoad(this.adapter, async () => {
+      await this.adapter.delete(KEY_STORAGE_KEY);
+      this.keyPromise = undefined;
+    });
+  }
+
+  private async loadKeyLocked(storageKey: string, create: boolean): Promise<CryptoKey | undefined> {
     const stored = await this.adapter.get(storageKey);
     if (stored === undefined) {
       if (!create) return undefined;
@@ -523,14 +528,14 @@ export class EncryptedDocumentStore {
       if (record.kek !== this.kekConfig.currentVersion) {
         const extractableCopy = await this.unwrapDocumentKey(record, true);
         const rewrapped = await this.wrapDocumentKey(extractableCopy);
-        await this.storeRewrappedKey(storageKey, stored, rewrapped);
+        await this.adapter.put(storageKey, JSON.stringify(rewrapped));
       }
       return loaded;
     }
     if (!isLegacyExportedJwk(stored)) throw new Error("the stored key is neither a wrapped key nor a legacy exported key; refusing to read it");
     const imported = (await crypto.subtle.importKey("jwk", JSON.parse(stored) as JsonWebKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
     const wrappedRecord = await this.wrapDocumentKey(imported);
-    await this.storeRewrappedKey(storageKey, stored, wrappedRecord);
+    await this.adapter.put(storageKey, JSON.stringify(wrappedRecord));
     return this.unwrapDocumentKey(wrappedRecord, false);
   }
 
@@ -883,14 +888,12 @@ export class EncryptedDocumentStore {
       }
       if (recordsDeleted || records.demo) {
         await this.adapter.delete(SEALED_RECORD_KEY);
-        await this.adapter.delete(KEY_STORAGE_KEY);
-        this.keyPromise = undefined;
+        await this.deleteWrappedKey();
       }
     }
     if (recordsDeleted) {
       await this.adapter.delete(SEALED_RECORD_KEY);
-      await this.adapter.delete(KEY_STORAGE_KEY);
-      this.keyPromise = undefined;
+      await this.deleteWrappedKey();
       for (const key of extra?.recordKeys ?? []) await this.adapter.delete(key);
       for (const prefix of extra?.recordPrefixes ?? []) {
         for (const key of await this.adapter.keysWithPrefix(prefix)) await this.adapter.delete(key);

@@ -535,10 +535,29 @@ describe("retention after close", () => {
   });
 
   // spec/records.md, "Records are kept for 7 years"
+  it("never resurrects the wrapped document key when a rotating read races the 7-year sweep", async () => {
+    const adapter = memoryAdapter();
+    const v1 = randomKekMaterial();
+    const v2 = randomKekMaterial();
+    const store = new EncryptedDocumentStore(adapter, { currentVersion: "v1", secrets: { v1 } });
+    await store.addContractDocuments([contractItem], 60000);
+    await store.recordClose(10, true, false);
+    const rotating = new EncryptedDocumentStore(adapter, { currentVersion: "v2", secrets: { v1, v2 } });
+    const settled = await Promise.allSettled([rotating.listDocuments(), rotating.sweep(0, 2565, EXTRA)]);
+    expect(settled[1].status).toBe("fulfilled");
+    if (settled[1].status === "fulfilled") expect(settled[1].value.recordsDeleted).toBe(true);
+    expect(await adapter.get("encryptionKey")).toBeUndefined();
+    expect(await adapter.get("auditLogKey")).toBeDefined();
+  });
+
+  // spec/records.md, "Records are kept for 7 years"
   it("fails closed without a KEK secret in a production stage, and takes the labelled dev KEK only in dev and test stages", async () => {
     expect(() => documentKekConfigFromEnv("production", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
     expect(() => documentKekConfigFromEnv("staging", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
     expect(() => documentKekConfigFromEnv("pr-42", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("main", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("prod", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(documentKekConfigFromEnv("dev_user_worktree", {}).currentVersion).toBe("dev");
     expect(documentKekConfigFromEnv("production", { DOCUMENT_KEK_V01_SECRET: "kept", DOCUMENT_KEK_V2_SECRET: "current" })).toEqual({ currentVersion: "v2", secrets: { v2: "current" } });
     expect(() => documentKekConfigFromEnv(undefined, {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
     expect(() => documentKekConfigFromEnv("production", { DOCUMENT_KEK_V1_SECRET: "   " })).toThrow(/DOCUMENT_KEK_V1_SECRET/);
