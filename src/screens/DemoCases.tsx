@@ -10,10 +10,10 @@ const demoKind: Record<string, string> = {
 };
 
 export function DemoCasesScreen({ context }: { readonly context: ScreenContext }) {
-  const { dispute, demoRun, busy, openDemoCase } = context;
+  const { demoRun, busy, openDemoCase } = context;
   return (
     <>
-      {(dispute === undefined || dispute.phase === "Draft") && demoRun === undefined && (
+      {demoRun === undefined && (
         <Section label="Demo disputes" id="demo-cases" title="Try a demo dispute — no sign-up">
           <p className="font-display text-[30px] leading-[1.1]">
             Both sides argued in full. <span className="italic text-muted">Then a fair settlement.</span>
