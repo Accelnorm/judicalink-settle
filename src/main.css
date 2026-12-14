@@ -78,7 +78,8 @@
     outline: 3px solid var(--color-claimant);
     outline-offset: 2px;
   }
-  .site-header :focus-visible {
+  .site-header :focus-visible,
+  .on-dark :focus-visible {
     outline-color: #ffffff;
   }
 }
