@@ -25,6 +25,6 @@ export default defineConfig({
   preview: { headers: frameHeaders },
   plugins: [vibelang(), react(), tailwindcss(), ...vibestackVite()],
   ssr: { optimizeDeps: { include: workerDeps } },
-  // The page is index.html at the root; web/ holds static prototypes that are not part of the build.
+  // The page is index.html at the root; web/ holds static prototypes that are not part of the build. The app screens in src/screens/ are restyled one by one by tickets 36-41.
   build: { outDir: "dist", emptyOutDir: true },
 });

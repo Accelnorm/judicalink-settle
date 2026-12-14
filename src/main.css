@@ -1,1 +1,128 @@
+@import "@fontsource/geist-sans/400.css";
+@import "@fontsource/geist-sans/500.css";
+@import "@fontsource/geist-sans/600.css";
+@import "@fontsource/geist-sans/700.css";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/inter/700.css";
+@import "@fontsource/instrument-serif/400.css";
+@import "@fontsource/instrument-serif/400-italic.css";
+@import "@fontsource/source-serif-4/400.css";
+@import "@fontsource/source-serif-4/600.css";
 @import "tailwindcss";
+
+@theme {
+  --color-ink: #0f1222;
+  --color-ink-2: #3a3f4e;
+  --color-muted: #555b6b;
+  --color-faint: #a9aec0;
+  --color-soft: #c7cad6;
+  --color-paper: #f4f5f7;
+  --color-card: #ffffff;
+  --color-line: #e3e5ea;
+  --color-line-2: #c9ccd6;
+  --color-track: #d9dcea;
+  --color-claimant: #3346d3;
+  --color-claimant-bg: #eef0fd;
+  --color-claimant-hi: #8c98f2;
+  --color-respondent: #b4530f;
+  --color-respondent-bg: #fbf0e8;
+  --color-respondent-line: #e8c2a6;
+  --color-ok: #17663f;
+  --color-ok-bg: #e7f4ec;
+  --color-warn: #7a4e00;
+  --color-warn-bg: #fff4db;
+  --color-warn-ink: #5c3b00;
+  --color-night-2: #1b1f33;
+  --color-night-line: #3a3f57;
+  --font-sans: "Geist Sans", Geist, Inter, system-ui, sans-serif;
+  --font-display: "Instrument Serif", Georgia, serif;
+  --font-doc: "Source Serif 4", Georgia, serif;
+  --radius-card: 16px;
+  --radius-btn: 10px;
+  --container-wrap: 75rem;
+  --spacing-page-x: 2rem;
+  --spacing-page-y: 2.25rem;
+  --shadow-card: 0 1px 2px rgba(15, 18, 34, 0.04);
+  --text-hero: 4.5rem;
+  --text-hero--line-height: 1;
+  --text-hero--letter-spacing: -0.015em;
+  --text-xl: 3.75rem;
+  --text-xl--line-height: 1.02;
+  --text-l: 3.25rem;
+  --text-l--line-height: 1.05;
+  --text-m: 3rem;
+  --text-m--line-height: 1.05;
+  --text-s: 2rem;
+  --text-s--line-height: 1.15;
+  --text-card: 1.875rem;
+  --text-card--line-height: 1.1;
+  --text-eyebrow: 0.75rem;
+  --text-eyebrow--line-height: 1.4;
+  --text-lede: 1.1875rem;
+  --text-lede--line-height: 1.55;
+}
+
+@layer base {
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+  }
+  a {
+    color: var(--color-claimant);
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-claimant);
+    outline-offset: 2px;
+  }
+  .site-header :focus-visible,
+  .on-dark :focus-visible {
+    outline-color: #ffffff;
+  }
+}
+
+@media print {
+  @page {
+    margin: 16mm;
+  }
+  body {
+    background: #ffffff;
+  }
+  body:has(.proposal-doc) #root > *:not(:has(.proposal-doc)) {
+    display: none;
+  }
+  body:has(.proposal-doc) main {
+    max-width: none;
+    padding: 0;
+  }
+  body:has(.proposal-doc) main > *:not(:has(.proposal-doc)):not(.proposal-doc) {
+    display: none;
+  }
+  body:has(.proposal-doc) section:has(.proposal-doc) > *:not(:has(.proposal-doc)):not(.proposal-doc):not(.proposal-both-sides) {
+    display: none;
+  }
+  body:has(.proposal-doc) [data-testid="review-detail"] > *:not(:has(.proposal-doc)):not(.proposal-doc) {
+    display: none;
+  }
+  .proposal-doc {
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    font-size: 11pt;
+  }
+  .proposal-doc article,
+  .proposal-doc li,
+  .proposal-doc dl {
+    break-inside: avoid;
+  }
+  .proposal-doc h3,
+  .proposal-doc h4 {
+    break-after: avoid;
+  }
+  .proposal-doc code {
+    word-break: break-all;
+  }
+}
