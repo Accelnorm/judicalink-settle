@@ -1,5 +1,5 @@
 // spec/records.md, "Story: Delete documents after a dispute closes"; spec/records.md, "Documents are deleted 90 days after close unless both parties asked to keep them"; spec/records.md, "Records are kept for 7 years"; spec/records.md, "A demo upload is deleted within 7 days"; spec/records.md, "Real material ends a demo upload"; spec/records.md, "A deletion entry in the audit log holds none of the deleted content"; spec/records.md, "Story: Seal the rejected proposal for a later tribunal"; spec/providers.md, "Story: Switch a provider on for customer data"
-// Document storage and text extraction at the outside-world boundary: each dispute's documents and the records it keeps for 7 years sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key kept under a separate storage key, and the records machine's clock deletes a demo upload within 7 days (or at once when real material arrives in its store, which ends the demo clock before any real material is stored) and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its named records after 7 years, logging only what was deleted and the day. The dispute's audit logs (the records machine's state here, the dispute machine's state through the encrypted store below, and the submission and API-token audit logs through `auditLogText`/`saveAuditLogText`) are kept encrypted under a separate audit-log key that the 7-year deletion does not remove, so they remain readable after the named records go.
+// Document storage and text extraction at the outside-world boundary: each dispute's documents and the records it keeps for 7 years sit in that dispute's own durable-object storage, encrypted at rest with a per-dispute AES-GCM key that is itself kept only wrapped (AES-KW) under the platform document KEK in that storage under its own key, and the records machine's clock deletes a demo upload within 7 days (or at once when real material arrives in its store, which ends the demo clock before any real material is stored) and a closed dispute's documents 90 days after close (unless both parties asked to keep them), its named records after 7 years, logging only what was deleted and the day. The dispute's audit logs (the records machine's state here, the dispute machine's state through the encrypted store below, and the submission and API-token audit logs through `auditLogText`/`saveAuditLogText`) are kept encrypted under a separate audit-log key, likewise only wrapped under the platform KEK, that the 7-year deletion does not remove, so they remain readable after the named records go.
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import {
@@ -259,21 +259,38 @@ export function kvAdapter(kv: SyncKv): StorageAdapter {
 }
 
 const recordsQueues = new WeakMap<object, Promise<void>>();
+const keyQueues = new WeakMap<object, Promise<void>>();
 
-/** Runs `task` behind every other queued records task for the same storage, so concurrent read-modify-writes of the records state cannot interleave: each task reads the state the previous one saved. Keyed on the storage adapter, so separate store instances over one storage still queue behind each other. */
-function queuedByAdapter<T>(adapter: object, task: () => Promise<T>): Promise<T> {
-  const prior = recordsQueues.get(adapter) ?? Promise.resolve();
+/** Runs `task` behind every other task queued on the same storage in `queues`, so concurrent read-modify-writes there cannot interleave. Keyed on the storage adapter, so separate store instances over one storage still queue behind each other. */
+function queuedOn<T>(queues: WeakMap<object, Promise<void>>, adapter: object, task: () => Promise<T>): Promise<T> {
+  const prior = queues.get(adapter) ?? Promise.resolve();
   let release: () => void = () => undefined;
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
-  recordsQueues.set(adapter, prior.then(() => current, () => current));
+  queues.set(adapter, prior.then(() => current, () => current));
   return prior
     .catch(() => undefined)
     .then(task)
     .finally(() => {
       release();
     });
+}
+
+/** Runs `task` behind every other queued records task for the same storage, so concurrent read-modify-writes of the records state cannot interleave: each task reads the state the previous one saved. */
+function queuedByAdapter<T>(adapter: object, task: () => Promise<T>): Promise<T> {
+  return queuedOn(recordsQueues, adapter, task);
+}
+
+/**
+ * Runs `task` behind every other key load for the same storage, on a queue separate from the records queue, so a
+ * key load's write-backs (rotation rewrap, legacy migration, generation) and the retention sweep's deletion of
+ * the wrapped document key serialize against each other and a read cannot resurrect a just-deleted key. Loaders
+ * never wait on the records queue, so a queued records task awaiting a load a reader started cannot deadlock
+ * against it; the one lock order is records queue, then key queue.
+ */
+function queuedKeyLoad<T>(adapter: object, task: () => Promise<T>): Promise<T> {
+  return queuedOn(keyQueues, adapter, task);
 }
 
 /** One document to store: its bytes and the text already extracted and translated for it at the boundary. */
@@ -339,52 +356,211 @@ const documentKey = (id: number) => `document:${id}`;
 const privateLimitKey = (owner: Actor) => `privateLimit:${owner}`;
 
 /**
- * One dispute's encrypted document store. Every document and the index are AES-GCM ciphertext under a per-dispute
- * key generated here and kept in this dispute's storage under its own key, apart from the ciphertext; nothing is
- * readable at rest, and another dispute's key cannot read it. The records machine's clock state is kept beside it
- * encrypted under the separate audit-log key (see `auditLogText`), and its DeleteDocuments effect removes the
- * documents, the index and the document key.
+ * The platform key-encryption keys (KEKs) that wrap every per-dispute document key and audit-log key: the
+ * current version wraps new keys and rewraps older ones on access, and each earlier version stays accepted for
+ * unwrapping until its wrapped keys have been rewrapped under the current version. A version is `v<n>`, from the
+ * worker secret `DOCUMENT_KEK_V<n>_SECRET` holding 32 random bytes, base64 (as `openssl rand -base64 32` prints).
+ */
+export interface DocumentKekConfig {
+  readonly currentVersion: string;
+  readonly secrets: Readonly<Record<string, string>>;
+}
+
+/**
+ * DEV-ONLY document KEK (base64 of the SHA-256 of the labelled string
+ * "ai-settlement DEV-ONLY document KEK v1 - local development and tests only, never production"): the known
+ * wrapping key of local dev and test stages and of direct in-process use, never of a production stage, whose
+ * config must carry a real `DOCUMENT_KEK_V<n>_SECRET` (see `documentKekConfigFromEnv`).
+ */
+const DEV_DOCUMENT_KEK_BASE64 = "gdiyN4RKXnBf67f56073NuouYOMYVLRiFb9aB0BQIv4=";
+
+const devDocumentKekConfig: DocumentKekConfig = { currentVersion: "dev", secrets: { dev: DEV_DOCUMENT_KEK_BASE64 } };
+
+const DOCUMENT_KEK_ENV_NAME = /^DOCUMENT_KEK_V(\d+)_SECRET$/;
+
+/** Whether a stage must carry a real document KEK secret and never falls back to the dev KEK. The dev KEK is an allowlist, not a deny list: only an explicit local dev or test stage (`dev_<user>_<worktree>` / `test_<user>_<worktree>`, the names resolveStage gives them) may take it, so production, staging, a deployed preview, and any other or unnamed stage fail closed. */
+export function documentKekStageRequiresSecret(stage: string | undefined): boolean {
+  return !(stage !== undefined && (stage.startsWith("dev_") || stage.startsWith("test_")));
+}
+
+/**
+ * The document KEK config of a worker `env` at `stage`, from its `DOCUMENT_KEK_V<n>_SECRET` secrets: the highest
+ * version present is current and wraps new keys, the rest stay accepted for unwrapping. With no such secret a
+ * dev or test stage takes the labelled dev KEK above, and a production-like stage refuses (throws) rather than
+ * ever falling back to it, so a deployment without its KEK secret starts no document operation.
+ */
+export function documentKekConfigFromEnv(stage: string | undefined, env: Readonly<Record<string, unknown>>): DocumentKekConfig {
+  const secrets: Record<string, string> = {};
+  let current = -1;
+  let currentVersion = "";
+  for (const [name, value] of Object.entries(env)) {
+    const match = DOCUMENT_KEK_ENV_NAME.exec(name);
+    if (match === null || match[1] !== String(Number(match[1])) || typeof value !== "string" || value.trim() === "") continue;
+    const number = Number(match[1]);
+    const version = `v${number}`;
+    secrets[version] = value.trim();
+    if (number > current) {
+      current = number;
+      currentVersion = version;
+    }
+  }
+  if (currentVersion !== "") return { currentVersion, secrets };
+  if (documentKekStageRequiresSecret(stage)) {
+    throw new Error(`the document KEK secret is missing for stage ${stage ?? "(unnamed)"}: set DOCUMENT_KEK_V1_SECRET (the current DOCUMENT_KEK_V<n>_SECRET, 32 random bytes in base64) as a worker secret; refusing to store or read any document`);
+  }
+  return devDocumentKekConfig;
+}
+
+/** The 32 raw bytes of one base64 KEK secret, accepting the standard and the URL-safe alphabets and surrounding whitespace a pasted secret may carry. */
+function documentKekBytes(material: string): Uint8Array<ArrayBuffer> {
+  const cleaned = material.trim().replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+  const padded = cleaned + "=".repeat((4 - (cleaned.length % 4)) % 4);
+  try {
+    return base64ToBytes(padded);
+  } catch {
+    throw new Error("the document KEK secret is not valid base64 key material");
+  }
+}
+
+/** A per-dispute key at rest: the AES-GCM key itself, wrapped (AES-KW) under one version of the platform KEK, which the record names. */
+interface WrappedKeyRecord {
+  readonly v: 1;
+  readonly kek: string;
+  readonly wrapped: string;
+}
+
+function parseWrappedKeyRecord(raw: string): WrappedKeyRecord | undefined {
+  try {
+    const parsed = JSON.parse(raw) as { v?: unknown; kek?: unknown; wrapped?: unknown } | null;
+    if (parsed !== null && typeof parsed === "object" && parsed.v === 1 && typeof parsed.kek === "string" && typeof parsed.wrapped === "string") {
+      return { v: 1, kek: parsed.kek, wrapped: parsed.wrapped };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function isLegacyExportedJwk(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as { kty?: unknown; k?: unknown } | null;
+    return parsed !== null && typeof parsed === "object" && parsed.kty === "oct" && typeof parsed.k === "string";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One dispute's encrypted document store (spec/records.md, "Records are kept for 7 years"). Every document and the
+ * index are AES-GCM ciphertext under a per-dispute key generated here; that key, and the separate audit-log key
+ * below, stand in this dispute's storage only wrapped (AES-KW) under the platform KEK (`DocumentKekConfig`), never
+ * as plain exported key material, apart from the ciphertext; nothing is readable at rest, and another dispute's
+ * key cannot read it. A key is loaded non-extractable once unwrapped. A wrapped key made by an earlier KEK version
+ * is unwrapped with that version and rewrapped under the current one on access; a legacy plain JWK written before
+ * wrapping existed is imported, wrapped and overwritten on first access, so no unwrapped copy stands persisted.
+ * The records machine's clock state is kept beside it encrypted under the separate audit-log key (see
+ * `auditLogText`), and its DeleteDocuments effect removes the documents, the index and the (wrapped) document key.
  */
 export class EncryptedDocumentStore {
   private keyPromise: Promise<CryptoKey | undefined> | undefined;
   private auditKeyPromise: Promise<CryptoKey | undefined> | undefined;
+  private readonly kekPromises = new Map<string, Promise<CryptoKey>>();
   /** The one storage this store reads and writes; two stores over one adapter are one dispute's store, and queue behind each other on it. */
   readonly adapter: StorageAdapter;
+  private readonly kekConfig: DocumentKekConfig;
 
-  constructor(adapter: StorageAdapter) {
+  constructor(adapter: StorageAdapter, kekConfig?: DocumentKekConfig) {
     this.adapter = adapter;
+    this.kekConfig = kekConfig ?? devDocumentKekConfig;
+  }
+
+  private async kekKey(version: string): Promise<CryptoKey> {
+    const cached = this.kekPromises.get(version);
+    if (cached !== undefined) return cached;
+    const promise = (async (): Promise<CryptoKey> => {
+      const material = this.kekConfig.secrets[version];
+      if (material === undefined) throw new Error(`no document KEK is configured for version ${version}; the wrapped key cannot be read`);
+      const bytes = documentKekBytes(material);
+      if (bytes.byteLength !== 32) throw new Error("the document KEK secret must be 32 bytes (256 bits), as generated by openssl rand -base64 32");
+      return crypto.subtle.importKey("raw", bytes, { name: "AES-KW" }, false, ["wrapKey", "unwrapKey"]) as Promise<CryptoKey>;
+    })();
+    this.kekPromises.set(version, promise);
+    promise.catch(() => {
+      if (this.kekPromises.get(version) === promise) this.kekPromises.delete(version);
+    });
+    return promise;
+  }
+
+  private async wrapDocumentKey(extractableKey: CryptoKey): Promise<WrappedKeyRecord> {
+    const kek = await this.kekKey(this.kekConfig.currentVersion);
+    const wrapped = await crypto.subtle.wrapKey("raw", extractableKey, kek, "AES-KW");
+    return { v: 1, kek: this.kekConfig.currentVersion, wrapped: bytesToBase64(new Uint8Array(wrapped)) };
+  }
+
+  private async unwrapDocumentKey(record: WrappedKeyRecord, extractable: boolean): Promise<CryptoKey> {
+    const kek = await this.kekKey(record.kek);
+    return crypto.subtle.unwrapKey("raw", base64ToBytes(record.wrapped), kek, "AES-KW", { name: "AES-GCM", length: 256 }, extractable, ["encrypt", "decrypt"]) as Promise<CryptoKey>;
+  }
+
+  private async loadKey(storageKey: string, create: boolean): Promise<CryptoKey | undefined> {
+    return queuedKeyLoad(this.adapter, () => this.loadKeyLocked(storageKey, create));
+  }
+
+  private async deleteWrappedKey(): Promise<void> {
+    await queuedKeyLoad(this.adapter, async () => {
+      await this.adapter.delete(KEY_STORAGE_KEY);
+      this.keyPromise = undefined;
+    });
+  }
+
+  private async loadKeyLocked(storageKey: string, create: boolean): Promise<CryptoKey | undefined> {
+    const stored = await this.adapter.get(storageKey);
+    if (stored === undefined) {
+      if (!create) return undefined;
+      const made = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
+      const record = await this.wrapDocumentKey(made);
+      await this.adapter.put(storageKey, JSON.stringify(record));
+      return this.unwrapDocumentKey(record, false);
+    }
+    const record = parseWrappedKeyRecord(stored);
+    if (record !== undefined) {
+      const loaded = await this.unwrapDocumentKey(record, false);
+      if (record.kek !== this.kekConfig.currentVersion) {
+        const extractableCopy = await this.unwrapDocumentKey(record, true);
+        const rewrapped = await this.wrapDocumentKey(extractableCopy);
+        await this.adapter.put(storageKey, JSON.stringify(rewrapped));
+      }
+      return loaded;
+    }
+    if (!isLegacyExportedJwk(stored)) throw new Error("the stored key is neither a wrapped key nor a legacy exported key; refusing to read it");
+    const imported = (await crypto.subtle.importKey("jwk", JSON.parse(stored) as JsonWebKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
+    const wrappedRecord = await this.wrapDocumentKey(imported);
+    await this.adapter.put(storageKey, JSON.stringify(wrappedRecord));
+    return this.unwrapDocumentKey(wrappedRecord, false);
   }
 
   private async key(create: boolean): Promise<CryptoKey | undefined> {
-    this.keyPromise ??= (async () => {
-      const stored = await this.adapter.get(KEY_STORAGE_KEY);
-      if (stored !== undefined) {
-        return crypto.subtle.importKey("jwk", JSON.parse(stored) as JsonWebKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]) as Promise<CryptoKey>;
-      }
-      if (!create) return undefined;
-      const made = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
-      await this.adapter.put(KEY_STORAGE_KEY, JSON.stringify(await crypto.subtle.exportKey("jwk", made)));
+    this.keyPromise ??= this.loadKey(KEY_STORAGE_KEY, create);
+    try {
+      const made = await this.keyPromise;
+      if (made === undefined) this.keyPromise = undefined;
       return made;
-    })();
-    const made = await this.keyPromise;
-    if (made === undefined) this.keyPromise = undefined;
-    return made;
+    } catch (cause) {
+      this.keyPromise = undefined;
+      throw cause;
+    }
   }
 
   private async auditKey(create: boolean): Promise<CryptoKey | undefined> {
-    this.auditKeyPromise ??= (async () => {
-      const stored = await this.adapter.get(AUDIT_KEY_STORAGE_KEY);
-      if (stored !== undefined) {
-        return crypto.subtle.importKey("jwk", JSON.parse(stored) as JsonWebKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]) as Promise<CryptoKey>;
-      }
-      if (!create) return undefined;
-      const made = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
-      await this.adapter.put(AUDIT_KEY_STORAGE_KEY, JSON.stringify(await crypto.subtle.exportKey("jwk", made)));
+    this.auditKeyPromise ??= this.loadKey(AUDIT_KEY_STORAGE_KEY, create);
+    try {
+      const made = await this.auditKeyPromise;
+      if (made === undefined) this.auditKeyPromise = undefined;
       return made;
-    })();
-    const made = await this.auditKeyPromise;
-    if (made === undefined) this.auditKeyPromise = undefined;
-    return made;
+    } catch (cause) {
+      this.auditKeyPromise = undefined;
+      throw cause;
+    }
   }
 
   private async encryptAuditBytes(bytes: Uint8Array): Promise<string> {
@@ -712,14 +888,12 @@ export class EncryptedDocumentStore {
       }
       if (recordsDeleted || records.demo) {
         await this.adapter.delete(SEALED_RECORD_KEY);
-        await this.adapter.delete(KEY_STORAGE_KEY);
-        this.keyPromise = undefined;
+        await this.deleteWrappedKey();
       }
     }
     if (recordsDeleted) {
       await this.adapter.delete(SEALED_RECORD_KEY);
-      await this.adapter.delete(KEY_STORAGE_KEY);
-      this.keyPromise = undefined;
+      await this.deleteWrappedKey();
       for (const key of extra?.recordKeys ?? []) await this.adapter.delete(key);
       for (const prefix of extra?.recordPrefixes ?? []) {
         for (const key of await this.adapter.keysWithPrefix(prefix)) await this.adapter.delete(key);

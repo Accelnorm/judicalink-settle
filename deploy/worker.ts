@@ -189,7 +189,7 @@ import { PLATFORM_RULES_VERSIONS, rulesTextHash, rulesTextToServe } from "../src
 import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
-import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, encryptedDisputeStateStore, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
+import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, documentKekConfigFromEnv, encryptedDisputeStateStore, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { KEY, current, dispute, received } from "../src/dispute.vibe";
 import { NOTICE_TEXT, PRIVILEGE_WARNING_TEXT, submitDemoUpload, uploadGate } from "../src/uploads.ts";
@@ -1332,7 +1332,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   }
 
   private documentStore(): EncryptedDocumentStore {
-    this.documentStoreInstance ??= new EncryptedDocumentStore(kvAdapter(this.ctx.storage.kv));
+    this.documentStoreInstance ??= new EncryptedDocumentStore(kvAdapter(this.ctx.storage.kv), documentKekConfigFromEnv(this.env.APP_STAGE, this.env));
     return this.documentStoreInstance;
   }
 

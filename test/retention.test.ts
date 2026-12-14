@@ -18,7 +18,7 @@ import {
   alwaysRecordsKeptSevenYears,
   stepEndingTheDemoClockEndsNoStart,
 } from "../gen/records.ts";
-import { DAY_MS, EncryptedDocumentStore, encryptedDisputeStateStore, memoryAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
+import { DAY_MS, EncryptedDocumentStore, bytesToBase64, documentKekConfigFromEnv, encryptedDisputeStateStore, memoryAdapter, textBytes, type DocumentKekConfig, type StorageAdapter } from "../src/documents.ts";
 import { LocalFakeESignProvider, awardSignatureFor, signAwardEnvelope } from "../src/signatures.ts";
 
 const CANARY = "retention canary 4821: the delivered price schedule";
@@ -434,5 +434,140 @@ describe("retention after close", () => {
     expect(await Effect.runPromise(kv.get("dispute"))).toBe(legacyDispute);
     expect((await store.recordsState()).log).toContainEqual({ tag: "Deleted", what: "Archive", day: 2565 });
     expect(alwaysAuditLogKeptAfterRecordsGo(await store.recordsState())).toBe(true);
+  });
+
+  const randomKekMaterial = (): string => bytesToBase64(crypto.getRandomValues(new Uint8Array(32)) as Uint8Array<ArrayBuffer>);
+
+  const contractItem = {
+    title: "contract.txt",
+    owner: "Claimant" as const,
+    tier: "Shared" as const,
+    language: "en",
+    bytes: textBytes(CANARY),
+    extractedText: CANARY,
+    extraction: "extracted" as const,
+  };
+
+  // spec/records.md, "Records are kept for 7 years"
+  it("stores the per-dispute and audit-log keys only wrapped under the KEK, loads them non-extractable, and a wrong KEK cannot read the documents", async () => {
+    const adapter = memoryAdapter();
+    const kek: DocumentKekConfig = { currentVersion: "v1", secrets: { v1: randomKekMaterial() } };
+    const store = new EncryptedDocumentStore(adapter, kek);
+    await store.addContractDocuments([contractItem], 60000);
+    await store.saveAuditLogText("apiTokenAudit", CANARY);
+    for (const storageKey of ["encryptionKey", "auditLogKey"]) {
+      const raw = (await adapter.get(storageKey)) ?? "";
+      const record = JSON.parse(raw) as { v?: unknown; kek?: unknown; wrapped?: unknown; k?: unknown; kty?: unknown };
+      expect(record.v).toBe(1);
+      expect(record.kek).toBe("v1");
+      expect(typeof record.wrapped).toBe("string");
+      expect(record.k).toBeUndefined();
+      expect(record.kty).toBeUndefined();
+      expect(raw).not.toContain(CANARY);
+    }
+    const loaded = await (store as unknown as { key(create: boolean): Promise<CryptoKey | undefined> }).key(true);
+    expect(loaded?.extractable).toBe(false);
+    const loadedAudit = await (store as unknown as { auditKey(create: boolean): Promise<CryptoKey | undefined> }).auditKey(true);
+    expect(loadedAudit?.extractable).toBe(false);
+    expect((await store.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
+    const wrongKek = new EncryptedDocumentStore(adapter, { currentVersion: "v1", secrets: { v1: randomKekMaterial() } });
+    await expect(wrongKek.listDocuments()).rejects.toThrow();
+  });
+
+  // spec/records.md, "Records are kept for 7 years"
+  it("wraps a legacy plain exported key on first access, deletes the plain copy, and still reads what it encrypted", async () => {
+    const adapter = memoryAdapter();
+    const legacyDocKey = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
+    const legacyAuditKey = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
+    await adapter.put("encryptionKey", JSON.stringify(await crypto.subtle.exportKey("jwk", legacyDocKey)));
+    await adapter.put("auditLogKey", JSON.stringify(await crypto.subtle.exportKey("jwk", legacyAuditKey)));
+    const sealIv = crypto.getRandomValues(new Uint8Array(12)) as Uint8Array<ArrayBuffer>;
+    const sealedCipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: sealIv }, legacyDocKey, textBytes(JSON.stringify({ proposalBytes: CANARY })));
+    await adapter.put("sealedRecord", JSON.stringify({ iv: bytesToBase64(sealIv), data: bytesToBase64(new Uint8Array(sealedCipher)) }));
+    const auditIv = crypto.getRandomValues(new Uint8Array(12)) as Uint8Array<ArrayBuffer>;
+    const auditCipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: auditIv }, legacyAuditKey, textBytes(CANARY));
+    await adapter.put("dispute", JSON.stringify({ iv: bytesToBase64(auditIv), data: bytesToBase64(new Uint8Array(auditCipher)) }));
+    expect(((await adapter.get("encryptionKey")) ?? "").includes("kty")).toBe(true);
+
+    const kek: DocumentKekConfig = { currentVersion: "v1", secrets: { v1: randomKekMaterial() } };
+    const store = new EncryptedDocumentStore(adapter, kek);
+    expect(await store.sealedRecord()).toMatchObject({ proposalBytes: CANARY });
+    expect(await store.auditLogText("dispute")).toBe(CANARY);
+    for (const storageKey of ["encryptionKey", "auditLogKey"]) {
+      const raw = (await adapter.get(storageKey)) ?? "";
+      const record = JSON.parse(raw) as { v?: unknown; kek?: unknown; wrapped?: unknown; k?: unknown };
+      expect(record.v).toBe(1);
+      expect(record.kek).toBe("v1");
+      expect(typeof record.wrapped).toBe("string");
+      expect(record.k).toBeUndefined();
+      expect(raw).not.toContain("kty");
+    }
+    await store.addContractDocuments([contractItem], 60000);
+    expect((await store.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
+  });
+
+  // spec/records.md, "Records are kept for 7 years"
+  it("rotates the KEK: an older wrapped key is unwrapped with its version, rewrapped under the current one on access, and then reads with the old secret gone", async () => {
+    const adapter = memoryAdapter();
+    const v1 = randomKekMaterial();
+    const v2 = randomKekMaterial();
+    const before: DocumentKekConfig = { currentVersion: "v1", secrets: { v1 } };
+    const store = new EncryptedDocumentStore(adapter, before);
+    await store.addContractDocuments([contractItem], 60000);
+    await store.saveAuditLogText("apiTokenAudit", CANARY);
+    expect(JSON.parse((await adapter.get("encryptionKey")) ?? "{}").kek).toBe("v1");
+    expect(JSON.parse((await adapter.get("auditLogKey")) ?? "{}").kek).toBe("v1");
+
+    const tooEarly = new EncryptedDocumentStore(adapter, { currentVersion: "v2", secrets: { v2 } });
+    await expect(tooEarly.listDocuments()).rejects.toThrow(/no document KEK is configured for version v1/);
+
+    const rotating: DocumentKekConfig = { currentVersion: "v2", secrets: { v1, v2 } };
+    const rotated = new EncryptedDocumentStore(adapter, rotating);
+    expect((await rotated.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
+    expect(await rotated.auditLogText("apiTokenAudit")).toBe(CANARY);
+    expect(JSON.parse((await adapter.get("encryptionKey")) ?? "{}").kek).toBe("v2");
+    expect(JSON.parse((await adapter.get("auditLogKey")) ?? "{}").kek).toBe("v2");
+
+    const after: DocumentKekConfig = { currentVersion: "v2", secrets: { v2 } };
+    const settled = new EncryptedDocumentStore(adapter, after);
+    expect((await settled.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
+    expect(await settled.auditLogText("apiTokenAudit")).toBe(CANARY);
+  });
+
+  // spec/records.md, "Records are kept for 7 years"
+  it("never resurrects the wrapped document key when a rotating read races the 7-year sweep", async () => {
+    const adapter = memoryAdapter();
+    const v1 = randomKekMaterial();
+    const v2 = randomKekMaterial();
+    const store = new EncryptedDocumentStore(adapter, { currentVersion: "v1", secrets: { v1 } });
+    await store.addContractDocuments([contractItem], 60000);
+    await store.recordClose(10, true, false);
+    const rotating = new EncryptedDocumentStore(adapter, { currentVersion: "v2", secrets: { v1, v2 } });
+    const settled = await Promise.allSettled([rotating.listDocuments(), rotating.sweep(0, 2565, EXTRA)]);
+    expect(settled[1].status).toBe("fulfilled");
+    if (settled[1].status === "fulfilled") expect(settled[1].value.recordsDeleted).toBe(true);
+    expect(await adapter.get("encryptionKey")).toBeUndefined();
+    expect(await adapter.get("auditLogKey")).toBeDefined();
+  });
+
+  // spec/records.md, "Records are kept for 7 years"
+  it("fails closed without a KEK secret in a production stage, and takes the labelled dev KEK only in dev and test stages", async () => {
+    expect(() => documentKekConfigFromEnv("production", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("staging", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("pr-42", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("main", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("prod", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(documentKekConfigFromEnv("dev_user_worktree", {}).currentVersion).toBe("dev");
+    expect(documentKekConfigFromEnv("production", { DOCUMENT_KEK_V01_SECRET: "kept", DOCUMENT_KEK_V2_SECRET: "current" })).toEqual({ currentVersion: "v2", secrets: { v2: "current" } });
+    expect(() => documentKekConfigFromEnv(undefined, {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("production", { DOCUMENT_KEK_V1_SECRET: "   " })).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(documentKekConfigFromEnv("production", { DOCUMENT_KEK_V1_SECRET: " ", DOCUMENT_KEK_V2_SECRET: "kept" }).currentVersion).toBe("v2");
+    const dev = documentKekConfigFromEnv("test_user_worktree", {});
+    expect(dev.currentVersion).toBe("dev");
+    const adapter = memoryAdapter();
+    const store = new EncryptedDocumentStore(adapter, dev);
+    await store.addContractDocuments([contractItem], 60000);
+    expect((await store.listDocuments()).map((doc) => doc.title)).toEqual(["contract.txt"]);
+    expect(JSON.parse((await adapter.get("encryptionKey")) ?? "{}").kek).toBe("dev");
   });
 });
