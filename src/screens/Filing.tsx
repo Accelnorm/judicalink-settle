@@ -81,7 +81,7 @@ export function FilingScreen({ context }: { readonly context: ScreenContext }) {
             </div>
             {tokenSecretOnce !== undefined && (
               <p role="status" data-testid="token-secret-once">
-                Your new token (shown once): <code>{tokenSecretOnce}</code>
+                Your new token (shown once): <code className="break-all">{tokenSecretOnce}</code>
               </p>
             )}
             {tokenMessage !== undefined && <p role="status">{tokenMessage}</p>}

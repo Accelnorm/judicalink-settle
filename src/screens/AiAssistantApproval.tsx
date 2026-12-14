@@ -10,16 +10,16 @@ export function AiAssistantApprovalScreen({ context }: { readonly context: Scree
         <Section label="Approve an AI assistant" className={panel} data-testid="mcp-approve" title="Approve an AI assistant">
           <p className="mt-2">
             An assistant sign-in asked to act for you. Client:{" "}
-            <code>{mcpClientInfo?.clientName ?? mcpAuthorizeParams.get("client_id") ?? ""}</code>
+            <code className="break-all">{mcpClientInfo?.clientName ?? mcpAuthorizeParams.get("client_id") ?? ""}</code>
             {mcpClientInfo !== undefined && mcpClientInfo.redirectUris.length > 0 ? (
               <>
-                , sending its answer to <code>{mcpClientInfo.redirectUris.join(", ")}</code>
+                , sending its answer to <code className="break-all">{mcpClientInfo.redirectUris.join(", ")}</code>
               </>
             ) : (
               ""
             )}
             . Requested scope:{" "}
-            <code>{mcpAuthorizeParams.get("scope") ?? "disputes:read"}</code>. Approving issues the same scoped token as your personal access tokens below —
+            <code className="break-all">{mcpAuthorizeParams.get("scope") ?? "disputes:read"}</code>. Approving issues the same scoped token as your personal access tokens below —
             read-only or read-write over all your disputes or the disputes you choose — and you revoke it there, in the same list. Signing, consenting,
             setting private limits and paying still need you here; no assistant tool can do them.
           </p>
