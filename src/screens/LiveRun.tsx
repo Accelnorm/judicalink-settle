@@ -3,12 +3,13 @@ import { canAskCrossCheck, canChooseModel, canWithdrawCrossCheck, isClosed } fro
 import { modelVersion } from "../../gen/models.ts";
 import type { CitationCheck } from "../citations.ts";
 import { money, liveRunLabel } from "../helpers.tsx";
-import { Badge, Button, Section } from "../components.tsx";
+import { Button, Section } from "../components.tsx";
 import { Authorities, BigNumber, BothSides, DealTerms, DocHeader, DocSection, docStatus, Figures, ProposalDoc, Reasoning, StatusBadge } from "../proposalDocument.tsx";
 
 export function LiveRunScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, scoped, liveRun, geminiAllowed, liveProposal, liveMessage, isFiledReal, myRole, doStartLive, doStepLive, doFlagForReview, doAskReviewOff, doChooseModel, doAskCrossCheck, doWithdrawCrossCheck } = context;
   if (dispute === undefined) return null;
+  const previousRoundOnly = liveRun?.stage === "claimant-merits" || liveRun?.stage === "respondent-merits" || liveRun?.stage === "neutral-merits" || liveRun?.stage === "deal-terms";
   return (
     <>
           {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
@@ -166,8 +167,7 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
               {liveProposal?.proposal !== null && liveProposal?.proposal !== undefined && (
                 <ProposalDoc testId="live-proposal">
                   <DocHeader eyebrow={`Proposed settlement · version ${liveProposal.proposal.version}`} title={`Proposal version ${liveProposal.proposal.version} — the same for both parties`}>
-                    <StatusBadge status={docStatus(liveRun?.review)} version={liveProposal.proposal.version} />
-                    <Badge variant={liveProposal.proposal.reviewLabel === "not reviewed by a person" ? "default" : "ok"}>{liveProposal.proposal.reviewLabel}</Badge>
+                    {!previousRoundOnly && <StatusBadge status={docStatus(liveRun?.review, dispute.phase)} version={liveProposal.proposal.version} />}
                   </DocHeader>
                   {liveProposal.proposal.respondentAbsent && (
                     <p className="rounded-xl bg-warn-bg px-4 py-3 text-sm text-warn-ink">Respondent did not participate: this proposal is labelled accordingly and binds nobody while they are absent.</p>
