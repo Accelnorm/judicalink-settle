@@ -2036,7 +2036,7 @@ export function App() {
               </Badge>
             )}
           </Section>
-          {!dispute.demo && signedIn === undefined && (
+          {!dispute.demo && dispute.phase !== "Draft" && signedIn === undefined && (
             <Section label="Sign in" className={panel}>
               <p>Sign in to act on this dispute.</p>
               <p>
