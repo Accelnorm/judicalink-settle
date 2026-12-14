@@ -90,16 +90,23 @@
   body {
     background: #ffffff;
   }
-  body:has(.proposal-doc) * {
-    visibility: hidden;
+  body:has(.proposal-doc) #root > *:not(:has(.proposal-doc)) {
+    display: none;
   }
-  body:has(.proposal-doc) .proposal-doc,
-  body:has(.proposal-doc) .proposal-doc * {
-    visibility: visible;
+  body:has(.proposal-doc) main {
+    max-width: none;
+    padding: 0;
+  }
+  body:has(.proposal-doc) main > *:not(:has(.proposal-doc)):not(.proposal-doc) {
+    display: none;
+  }
+  body:has(.proposal-doc) section:has(.proposal-doc) > *:not(:has(.proposal-doc)):not(.proposal-doc):not(.proposal-both-sides) {
+    display: none;
+  }
+  body:has(.proposal-doc) [data-testid="review-detail"] > *:not(:has(.proposal-doc)):not(.proposal-doc) {
+    display: none;
   }
   .proposal-doc {
-    position: absolute;
-    inset: 0 0 auto 0;
     border: 0;
     box-shadow: none;
     padding: 0;

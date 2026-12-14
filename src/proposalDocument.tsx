@@ -7,7 +7,9 @@ import { Badge, Eyebrow, PartyDot, type BadgeVariant } from "./components.tsx";
 
 export type DocStatus = "draft" | "awaiting human review" | "reviewed" | "released";
 
-export function docStatus(review: ReviewStatusView | undefined): DocStatus {
+export function docStatus(review: ReviewStatusView | undefined, phase?: string): DocStatus {
+  if (phase === "Delivered" || phase === "Settled" || phase === "Released") return "released";
+  if (phase === "Awarded") return "reviewed";
   if (review === undefined) return "draft";
   if (review.status === "awaiting-review" || review.status === "held-for-reviewer") return "awaiting human review";
   if (review.status === "approved") return "reviewed";
@@ -50,9 +52,9 @@ export function DocHeader({ eyebrow, title, children }: { readonly eyebrow: Reac
   );
 }
 
-export function DocSection({ title, aside, children, testId }: { readonly title: ReactNode; readonly aside?: ReactNode; readonly children?: ReactNode; readonly testId?: string }) {
+export function DocSection({ title, aside, children, testId, className = "" }: { readonly title: ReactNode; readonly aside?: ReactNode; readonly children?: ReactNode; readonly testId?: string; readonly className?: string }) {
   return (
-    <section data-testid={testId} className="flex flex-col gap-4 break-inside-avoid">
+    <section data-testid={testId} className={`flex flex-col gap-4 break-inside-avoid ${className}`.trim()}>
       <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-line pb-2">
         <h4 className="font-display text-[26px] leading-tight font-normal">{title}</h4>
         {aside !== undefined && <span className="text-[13px] text-muted">{aside}</span>}
@@ -155,7 +157,7 @@ export function BothSides({
 }) {
   if (claimant === undefined && respondent === undefined) return null;
   return (
-    <DocSection title="Both sides, argued in full">
+    <DocSection title="Both sides, argued in full" className="proposal-both-sides">
       <div className="grid items-start gap-6 md:grid-cols-2">
         {claimant !== undefined && (
           <SideCase party="claimant" heading={claimantHeading} output={claimant}>
