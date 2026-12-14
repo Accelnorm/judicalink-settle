@@ -1,12 +1,13 @@
 import type { ScreenContext } from "../appContext.ts";
+import { Section } from "../components.tsx";
+import { Button, Field } from "../components.tsx";
 
 export function AiAssistantApprovalScreen({ context }: { readonly context: ScreenContext }) {
   const { busy, signedIn, mcpAccess, setMcpAccess, mcpScopeMode, setMcpScopeMode, mcpDisputes, setMcpDisputes, mcpMessage, mcpClientInfo, mcpAuthorizeParams, doApproveMcp, doDenyMcp } = context;
   return (
     <>
       {mcpAuthorizeParams !== undefined && (
-        <section aria-label="Approve an AI assistant" className="rounded border p-4" data-testid="mcp-approve">
-          <h2 className="font-semibold">Approve an AI assistant</h2>
+        <Section label="Approve an AI assistant" className="rounded border p-4" data-testid="mcp-approve" title="Approve an AI assistant">
           <p className="mt-2">
             An assistant sign-in asked to act for you. Client:{" "}
             <code>{mcpClientInfo?.clientName ?? mcpAuthorizeParams.get("client_id") ?? ""}</code>
@@ -24,32 +25,26 @@ export function AiAssistantApprovalScreen({ context }: { readonly context: Scree
           </p>
           {signedIn?.emailVerified ? (
             <div className="mt-3 flex flex-wrap items-end gap-3">
-              <label htmlFor="mcp-access">
-                Access
-                <select id="mcp-access" className="ml-2 rounded border px-2 py-1" value={mcpAccess} onChange={(event) => setMcpAccess(event.target.value === "read-only" ? "read-only" : "read-write")}>
+              <Field htmlFor="mcp-access" label="Access"><select id="mcp-access" className="rounded border px-2 py-1" value={mcpAccess} onChange={(event) => setMcpAccess(event.target.value === "read-only" ? "read-only" : "read-write")}>
                   <option value="read-only">Read-only</option>
                   <option value="read-write">Read-write</option>
                 </select>
-              </label>
-              <label htmlFor="mcp-scope">
-                Disputes
-                <select id="mcp-scope" className="ml-2 rounded border px-2 py-1" value={mcpScopeMode} onChange={(event) => setMcpScopeMode(event.target.value === "chosen" ? "chosen" : "all")}>
+              </Field>
+              <Field htmlFor="mcp-scope" label="Disputes"><select id="mcp-scope" className="rounded border px-2 py-1" value={mcpScopeMode} onChange={(event) => setMcpScopeMode(event.target.value === "chosen" ? "chosen" : "all")}>
                   <option value="all">All my disputes</option>
                   <option value="chosen">Chosen disputes</option>
                 </select>
-              </label>
+              </Field>
               {mcpScopeMode === "chosen" && (
-                <label htmlFor="mcp-disputes">
-                  Dispute ids (comma separated)
-                  <input id="mcp-disputes" className="ml-2 rounded border px-2 py-1" value={mcpDisputes} onChange={(event) => setMcpDisputes(event.target.value)} />
-                </label>
+                <Field htmlFor="mcp-disputes" label="Dispute ids (comma separated)"><input id="mcp-disputes" className="rounded border px-2 py-1" value={mcpDisputes} onChange={(event) => setMcpDisputes(event.target.value)} />
+                </Field>
               )}
-              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveMcp()}>
+              <Button type="button" disabled={busy} onClick={() => void doApproveMcp()}>
                 Approve assistant
-              </button>
-              <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doDenyMcp()}>
+              </Button>
+              <Button type="button" disabled={busy} onClick={() => void doDenyMcp()}>
                 Deny
-              </button>
+              </Button>
             </div>
           ) : (
             <p className="mt-2">Sign in below with a verified email first; only then can you approve — nobody else&apos;s approval counts.</p>
@@ -59,7 +54,7 @@ export function AiAssistantApprovalScreen({ context }: { readonly context: Scree
               {mcpMessage}
             </p>
           )}
-        </section>
+        </Section>
       )}
     </>
   );

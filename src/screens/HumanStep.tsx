@@ -1,14 +1,15 @@
 import type { ScreenContext } from "../appContext.ts";
+import { Section } from "../components.tsx";
 import { AUTHORITY_STATEMENT } from "../signatures.ts";
 import { NOTICE_TEXT } from "../uploads.ts";
+import { Button } from "../components.tsx";
 
 export function HumanStepScreen({ context }: { readonly context: ScreenContext }) {
   const { busy, humanStepMessage, humanStepPreview, humanStepAuthority, setHumanStepAuthority, humanStepToken, humanStepKind, humanStepFiling, humanStepText, humanStepActionLabel, doHumanStep } = context;
   return (
     <>
       {humanStepToken !== undefined && humanStepToken !== "demo" && (
-        <section aria-label="Human step" className="rounded border p-4" data-testid="human-step">
-          <h2 className="font-semibold">A step only you can take</h2>
+        <Section label="Human step" className="rounded border p-4" data-testid="human-step" title="A step only you can take">
           <p>
             Your software asked for a person for this step. The link alone grants nothing: sign in below as yourself, then act here in the web
             app. Signing in as anyone else is refused.
@@ -41,9 +42,9 @@ export function HumanStepScreen({ context }: { readonly context: ScreenContext }
             </label>
           )}
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doHumanStep()}>
+            <Button type="button" disabled={busy} onClick={() => void doHumanStep()}>
               {humanStepActionLabel}
-            </button>
+            </Button>
           </div>
           <p className="mt-2">Opening or reading this link records nothing and does not use it up. Only the button above can take this step, and its answer says exactly what it did.</p>
           {humanStepMessage !== undefined && (
@@ -51,7 +52,7 @@ export function HumanStepScreen({ context }: { readonly context: ScreenContext }
               {humanStepMessage}
             </p>
           )}
-        </section>
+        </Section>
       )}
     </>
   );

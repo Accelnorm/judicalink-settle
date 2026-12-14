@@ -1,6 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { presentsAsEstablished } from "../citations.ts";
 import { money, runLabel, citationList } from "../helpers.tsx";
+import { Button, Section, PartyDot } from "../components.tsx";
 
 export function DemoRunScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, demoRun, busy, uploaded, deletionLog, shownDemo, isUploadRun, shownTitle, shownClaimant, shownRespondent, shownEvidence, claimantChecks, respondentChecks, neutralChecks, failures, resumeDemo } = context;
@@ -8,8 +9,7 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
   return (
     <>
           {(dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined && (
-            <section aria-label="Demo run" className="flex flex-col gap-3">
-              <h2 className="text-lg font-semibold">{shownTitle}</h2>
+            <Section label="Demo run" className="flex flex-col gap-3" title={shownTitle}>
               <p role="status" data-testid="demo-progress">{runLabel(demoRun)}</p>
               <p>
                 Model: {demoRun.config.provider} ({demoRun.config.model}), US-only processing requested (inference_geo: "us"); data terms
@@ -20,9 +20,9 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
                 Legal citations are checked before a step is shown, and unverified ones are flagged, never presented as established law.
               </p>
               {demoRun.stage !== "done" && (
-                <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void resumeDemo()}>
+                <Button variant="primary" className="self-start" type="button" disabled={busy} onClick={() => void resumeDemo()}>
                   Continue the demo run
-                </button>
+                </Button>
               )}
               <div>
                 <h3 className="font-semibold">Shared record</h3>
@@ -53,7 +53,7 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
               )}
               {demoRun.claimantCase !== undefined && (
                 <article>
-                  <h3 className="font-semibold">The claimant's case ({shownClaimant})</h3>
+                  <h3 className="font-semibold"><PartyDot party="claimant" /> The claimant's case ({shownClaimant})</h3>
                   <p>{demoRun.claimantCase.text}</p>
                   <p>Cites evidence: {demoRun.claimantCase.evidence.join(", ")}</p>
                   {claimantChecks.length > 0 && (
@@ -66,7 +66,7 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
               )}
               {demoRun.respondentCase !== undefined && (
                 <article>
-                  <h3 className="font-semibold">The respondent's case ({shownRespondent})</h3>
+                  <h3 className="font-semibold"><PartyDot party="respondent" /> The respondent's case ({shownRespondent})</h3>
                   <p>{demoRun.respondentCase.text}</p>
                   <p>Cites evidence: {demoRun.respondentCase.evidence.join(", ")}</p>
                   {respondentChecks.length > 0 && (
@@ -122,7 +122,7 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
                   {failures.map((check) => check.citation).join("; ")}
                 </p>
               )}
-            </section>
+            </Section>
           )}
     </>
   );

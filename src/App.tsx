@@ -110,6 +110,7 @@ import {
   type UploadStatus,
   type UploadedDocument,
 } from "./api.ts";
+import { Badge, Button, Eyebrow, PartyDot, Section } from "./components.tsx";
 import { failedChecks } from "./citations.ts";
 import { demoCase, type DemoCase } from "./demo.ts";
 import { steps, type Step } from "./lifecycle.ts";
@@ -1672,13 +1673,44 @@ export function App() {
     doHumanStep,
   };
   return (
-    <main className="mx-auto flex max-w-3xl flex-col gap-6 p-6">
-      <header className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">Judicalink Settle</h1>
-        <button type="button" className="rounded border px-3 py-1" onClick={() => void open()}>
-          New dispute
-        </button>
+    <>
+      <header className="site-header bg-ink text-white">
+        <div className="mx-auto flex w-full max-w-wrap flex-wrap items-center gap-7 px-page-x py-4 max-md:px-4">
+          <h1 className="flex items-center gap-2.5 text-[17px] font-semibold tracking-[-0.01em]">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z" />
+            </svg>
+            Judicalink Settle
+          </h1>
+          <nav aria-label="Main" className="flex flex-grow flex-wrap gap-[22px] text-sm">
+            <a className="text-soft no-underline hover:text-white" href="#demo-cases">Demo</a>
+            <a className="text-soft no-underline hover:text-white" href="#dispute-state">Dispute</a>
+            <a className="text-soft no-underline hover:text-white" href="#submissions">Submission</a>
+            <a className="text-soft no-underline hover:text-white" href="#review-queue">Neutral review</a>
+            <a className="text-soft no-underline hover:text-white" href="#clause-builder">Clause builder</a>
+          </nav>
+          {signedIn?.role === "reviewer" ? (
+            <p className="flex items-center gap-2 text-[13px] text-soft">
+              <PartyDot party="neutral" />
+              Reviewer
+            </p>
+          ) : myRole === "claimant" ? (
+            <p className="flex items-center gap-2 text-[13px] text-soft">
+              <PartyDot party="claimant" />
+              Claimant
+            </p>
+          ) : myRole === "respondent" ? (
+            <p className="flex items-center gap-2 text-[13px] text-soft">
+              <PartyDot party="respondent" />
+              Respondent
+            </p>
+          ) : null}
+          <Button variant="secondary" onClick={() => void open()}>
+            New dispute
+          </Button>
+        </div>
       </header>
+      <main className="mx-auto flex w-full max-w-wrap flex-col gap-7 px-page-x py-page-y max-md:px-4 max-md:py-6">
       {error !== undefined && <p role="alert">{error}</p>}
       <HumanStepScreen context={screenContext} />
       <AiAssistantApprovalScreen context={screenContext} />
@@ -1690,9 +1722,9 @@ export function App() {
         <p>Create a dispute to see its state and audit log, or run a demo dispute above.</p>
       ) : (
         <>
-          <section aria-label="State">
+          <Section label="State" id="dispute-state">
             <p>
-              Dispute <code className="break-all" data-testid="dispute-id">{id}</code>
+              <Eyebrow>Dispute</Eyebrow> <code className="break-all" data-testid="dispute-id">{id}</code>
             </p>
             <p>
               Stage: <strong data-testid="stage">{stage(dispute)}</strong> (phase <code data-testid="phase">{dispute.phase}</code>)
@@ -1702,11 +1734,11 @@ export function App() {
               {dispute.signatures.join(", ") || "none"}
             </p>
             {dispute.demo && (
-              <p data-testid="demo-stamp">
+              <Badge variant="warn" data-testid="demo-stamp">
                 <strong>Demo, not a proposal.</strong> Nothing in this demo can bind anyone, and signing is not offered in a demo dispute.
-              </p>
+              </Badge>
             )}
-          </section>
+          </Section>
           <PaymentScreen context={screenContext} />
           <ServiceScreen context={screenContext} />
           <RespondentNoticeScreen context={screenContext} />
@@ -1717,22 +1749,22 @@ export function App() {
           <NeutralChoiceScreen context={screenContext} />
           <ReviewQueueScreen context={screenContext} />
           <DemoRunScreen context={screenContext} />
-          <section aria-label="Events" className="flex flex-wrap gap-2">
+          <Section label="Events" className="flex flex-wrap gap-2">
             {shownSteps.map((step) => (
-              <button
+              <Button
                 key={step.label}
                 type="button"
-                className="rounded border px-3 py-1 disabled:opacity-40"
                 disabled={busy || !enabled(dispute, step.event, step.by)}
                 onClick={() => void take(step)}
               >
                 {step.label} ({step.by.toLowerCase()})
-              </button>
+              </Button>
             ))}
-          </section>
+          </Section>
           <AuditLogScreen context={screenContext} />
         </>
       )}
-    </main>
+      </main>
+    </>
   );
 }

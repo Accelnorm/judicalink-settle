@@ -1,6 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { money } from "../helpers.tsx";
 import { ModeDStepScreen as ModeDStep } from "./ModeDStep.tsx";
+import { Card, Button, Section, Field } from "../components.tsx";
 
 export function ReviewQueueScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, reviewQueue, reviewDetail, reviewEditDealTerms, setReviewEditDealTerms, reviewEditReasoning, setReviewEditReasoning, reviewMessage, doLoadReview, doApproveReview, doSendBackReview } = context;
@@ -8,8 +9,7 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
   return (
     <>
           {signedIn?.role === "reviewer" && (
-            <section aria-label="Reviewer queue" className="flex flex-col gap-3">
-              <h2 className="text-lg font-semibold">Human review queue (local dev reviewer)</h2>
+            <Section label="Reviewer queue" id="review-queue" className="flex flex-col gap-3" title="Human review queue (local dev reviewer)">
               <p>
                 Proposals that need review wait here — $50k and over unless both parties or the clause turned review off, a
                 sampled or flagged case below $50k, an escalated cross-check, or a leak-held candidate — and none is
@@ -17,9 +17,9 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                 roster selection, and only the assigned neutral&apos;s reviewer account may decide a dispute; parties never see this queue.
               </p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadReview()}>
+                <Button type="button" disabled={busy} onClick={() => void doLoadReview()}>
                   Load the review queue and this dispute&apos;s detail
-                </button>
+                </Button>
               </div>
               {reviewQueue.length === 0 ? (
                 <p data-testid="review-queue-empty">No proposals are waiting for review.</p>
@@ -35,7 +35,7 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                 </ul>
               )}
               {reviewDetail !== undefined && (
-                <article data-testid="review-detail" className="flex flex-col gap-2 rounded border p-3">
+                <Card as="article" data-testid="review-detail" className="flex flex-col gap-2 p-3">
                   <h3 className="font-semibold">This dispute&apos;s queued proposal</h3>
                   {reviewDetail.entry === null ? (
                     <p>Nothing on this dispute is waiting for review right now.</p>
@@ -60,14 +60,10 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                         </p>
                         <p>Original bytes hash: <code>{reviewDetail.originalHash}</code></p>
                       </div>
-                      <label htmlFor="review-edit-deal-terms">
-                        Edited deal terms (optional; blank keeps the original)
-                        <textarea id="review-edit-deal-terms" rows={3} className="ml-2 block w-full rounded border px-2 py-1" value={reviewEditDealTerms} onChange={(e) => setReviewEditDealTerms(e.target.value)} />
-                      </label>
-                      <label htmlFor="review-edit-reasoning">
-                        Edited reasoning (optional; blank keeps the original)
-                        <textarea id="review-edit-reasoning" rows={3} className="ml-2 block w-full rounded border px-2 py-1" value={reviewEditReasoning} onChange={(e) => setReviewEditReasoning(e.target.value)} />
-                      </label>
+                      <Field htmlFor="review-edit-deal-terms" label="Edited deal terms (optional; blank keeps the original)"><textarea id="review-edit-deal-terms" rows={3} className="block w-full rounded border px-2 py-1" value={reviewEditDealTerms} onChange={(e) => setReviewEditDealTerms(e.target.value)} />
+                      </Field>
+                      <Field htmlFor="review-edit-reasoning" label="Edited reasoning (optional; blank keeps the original)"><textarea id="review-edit-reasoning" rows={3} className="block w-full rounded border px-2 py-1" value={reviewEditReasoning} onChange={(e) => setReviewEditReasoning(e.target.value)} />
+                      </Field>
                       <p className="text-sm">An edit is recorded beside the AI original, is leak-checked again before it can be approved, and cannot change the merits number or the cited evidence. The edited version is the one delivered.</p>
                     </>
                   )}
@@ -82,13 +78,13 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                         In Mode D this draft is not approved for delivery: adopt it as your own award with the Mode D steps below, or send it back.
                       </p>
                     ) : (
-                      <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doApproveReview()}>
+                      <Button type="button" disabled={busy} onClick={() => void doApproveReview()}>
                         Approve{reviewEditDealTerms.trim() !== "" || reviewEditReasoning.trim() !== "" ? " with my edits" : ""}
-                      </button>
+                      </Button>
                     )}
-                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doSendBackReview()}>
+                    <Button type="button" disabled={busy} onClick={() => void doSendBackReview()}>
                       Send back to the run
-                    </button>
+                    </Button>
                   </div>
                   <ModeDStep context={context} />
                   {reviewDetail.assignedNeutralName !== null && (
@@ -96,10 +92,10 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                       Assigned neutral (roster): {reviewDetail.assignedNeutralName} — {reviewDetail.assignedReviewerEmail}
                     </p>
                   )}
-                </article>
+                </Card>
               )}
               {reviewMessage !== undefined && <p role="status" data-testid="review-result">{reviewMessage}</p>}
-            </section>
+            </Section>
           )}
     </>
   );

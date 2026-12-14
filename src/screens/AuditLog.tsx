@@ -1,4 +1,5 @@
 import type { ScreenContext } from "../appContext.ts";
+import { Section } from "../components.tsx";
 import { describe } from "../helpers.tsx";
 
 export function AuditLogScreen({ context }: { readonly context: ScreenContext }) {
@@ -6,8 +7,7 @@ export function AuditLogScreen({ context }: { readonly context: ScreenContext })
   if (dispute === undefined) return null;
   return (
     <>
-          <section aria-label="Audit log">
-            <h2 className="text-lg font-semibold">Audit log</h2>
+          <Section label="Audit log" title="Audit log">
             {dispute.log.length === 0 ? (
               <p>Nothing has happened yet.</p>
             ) : (
@@ -17,7 +17,7 @@ export function AuditLogScreen({ context }: { readonly context: ScreenContext })
                 ))}
               </ol>
             )}
-          </section>
+          </Section>
     </>
   );
 }

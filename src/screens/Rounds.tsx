@@ -1,6 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { isClosed } from "../../gen/dispute.ts";
 import { loadReleaseNotices } from "../api.ts";
+import { Button, Section, Field } from "../components.tsx";
 
 export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
   const { id, dispute, busy, signedIn, confirmingFailure, setConfirmingFailure, extensionUntil, setExtensionUntil, roundsMessage, releaseNotices, setReleaseNotices, sealedView, sealedMessage, anchorBuildText, anchorChain, ethereumWalletAddress, setEthereumWalletAddress, solanaWalletAddress, setSolanaWalletAddress, anchorTxId, setAnchorTxId, releasedProposalBytes, isFiledReal, myRole, run, doRespondToProposal, doAskExtension, doGiveFailureNotice, doLoadSealedRecord, doBuildAnchor, doInjectedEthereumAnchor, doWalletStandardSolanaAnchor, doFakeWalletAnchor, doRecordAnchorTx, doAskToUnseal } = context;
@@ -8,8 +9,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
   return (
     <>
           {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
-            <section aria-label="Rounds, deadline and release" className="flex flex-col gap-3">
-              <h2 className="text-lg font-semibold">Rounds, deadline and release</h2>
+            <Section label="Rounds, deadline and release" className="flex flex-col gap-3" title="Rounds, deadline and release">
               <p data-testid="rounds-status">
                 Round {dispute.round} of at most 3
                 {dispute.deadline >= 0 ? `; the deadline is day ${dispute.deadline} (30 days from the first delivered proposal, unless both parties agreed an extension)` : "; no deadline is running yet, because no proposal has been delivered"}.
@@ -23,9 +23,9 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
               {!isClosed(dispute.phase) && dispute.phase !== "Draft" && (
                 <div className="flex flex-wrap items-end gap-2">
                   {dispute.phase === "Delivered" && dispute.round < 3 && !(myRole === "respondent" && dispute.respondentAbsent) && (
-                    <button type="button" data-testid="rounds-respond" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondToProposal()}>
+                    <Button type="button" data-testid="rounds-respond" disabled={busy} onClick={() => void doRespondToProposal()}>
                       Respond with new evidence or arguments
-                    </button>
+                    </Button>
                   )}
                   {dispute.deadline >= 0 && !dispute.respondentAbsent && (
                     <>
@@ -40,16 +40,15 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                           onChange={(e) => setExtensionUntil(e.target.value)}
                         />
                       </label>
-                      <button type="button" data-testid="rounds-extension" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAskExtension()}>
+                      <Button type="button" data-testid="rounds-extension" disabled={busy} onClick={() => void doAskExtension()}>
                         Ask to extend the deadline (needs both parties)
-                      </button>
+                      </Button>
                     </>
                   )}
                   {!(myRole === "respondent" && dispute.respondentAbsent) && (
-                    <button
+                    <Button variant="danger"
                       type="button"
                       data-testid="release-failure-notice"
-                    className="rounded border px-3 py-1 disabled:opacity-40"
                     disabled={busy}
                     onClick={() => {
                       if (confirmingFailure) void doGiveFailureNotice();
@@ -57,7 +56,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                     }}
                   >
                       {confirmingFailure ? "Confirm: give notice that the step has failed and release the dispute" : "Give written notice that the step has failed"}
-                    </button>
+                    </Button>
                   )}
                   {confirmingFailure && !(myRole === "respondent" && dispute.respondentAbsent) && <p role="status">This releases the dispute at once and cannot be undone: choose the button again only if you mean it.</p>}
                 </div>
@@ -78,9 +77,9 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                       </article>
                     ))
                   ) : (
-                    <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void run(async () => { if (id !== undefined) setReleaseNotices(await loadReleaseNotices(id)); })}>
+                    <Button className="self-start" type="button" disabled={busy} onClick={() => void run(async () => { if (id !== undefined) setReleaseNotices(await loadReleaseNotices(id)); })}>
                       Show my release notice
-                    </button>
+                    </Button>
                   )}
                   {dispute.terms.costPenalty && (
                     <div className="flex flex-col gap-2" data-testid="sealed-record">
@@ -92,9 +91,9 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                         order after the merits are decided.
                       </p>
                       {sealedView === undefined ? (
-                        <button type="button" data-testid="load-sealed-record" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadSealedRecord()}>
+                        <Button className="self-start" type="button" data-testid="load-sealed-record" disabled={busy} onClick={() => void doLoadSealedRecord()}>
                           Show the sealed record
-                        </button>
+                        </Button>
                       ) : !sealedView.exists ? (
                         <p data-testid="sealed-record-none">No sealed record stands for this dispute.</p>
                       ) : sealedView.released ? (
@@ -121,41 +120,37 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                           ) : (
                             <p>No on-chain anchor is recorded. Anchoring is optional and never blocks the seal or its release.</p>
                           )}
-                          <label htmlFor="ethereum-wallet-address">
-                            Your own Ethereum wallet address (for the self-send anchor; use a fresh wallet)
-                            <input
+                          <Field htmlFor="ethereum-wallet-address" label="Your own Ethereum wallet address (for the self-send anchor; use a fresh wallet)"><input
                               id="ethereum-wallet-address"
                               data-testid="ethereum-wallet-address"
                               type="text"
-                              className="ml-2 rounded border px-2 py-1"
+                              className="rounded border px-2 py-1"
                               value={ethereumWalletAddress}
                               onChange={(e) => setEthereumWalletAddress(e.target.value)}
                             />
-                          </label>
-                          <label htmlFor="solana-wallet-address">
-                            Your own Solana wallet address (for the Memo anchor; use a fresh wallet)
-                            <input
+                          </Field>
+                          <Field htmlFor="solana-wallet-address" label="Your own Solana wallet address (for the Memo anchor; use a fresh wallet)"><input
                               id="solana-wallet-address"
                               data-testid="solana-wallet-address"
                               type="text"
-                              className="ml-2 rounded border px-2 py-1"
+                              className="rounded border px-2 py-1"
                               value={solanaWalletAddress}
                               onChange={(e) => setSolanaWalletAddress(e.target.value)}
                             />
-                          </label>
+                          </Field>
                           <div className="flex flex-row flex-wrap gap-2">
-                            <button type="button" data-testid="anchor-ethereum" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doBuildAnchor("Ethereum")}>
+                            <Button type="button" data-testid="anchor-ethereum" disabled={busy} onClick={() => void doBuildAnchor("Ethereum")}>
                               Anchor on Ethereum
-                            </button>
-                            <button type="button" data-testid="anchor-solana" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doBuildAnchor("Solana")}>
+                            </Button>
+                            <Button type="button" data-testid="anchor-solana" disabled={busy} onClick={() => void doBuildAnchor("Solana")}>
                               Anchor on Solana
-                            </button>
-                            <button type="button" data-testid="wallet-ethereum" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doInjectedEthereumAnchor()}>
+                            </Button>
+                            <Button type="button" data-testid="wallet-ethereum" disabled={busy} onClick={() => void doInjectedEthereumAnchor()}>
                               Connect injected wallet and anchor on Ethereum
-                            </button>
-                            <button type="button" data-testid="wallet-solana" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doWalletStandardSolanaAnchor()}>
+                            </Button>
+                            <Button type="button" data-testid="wallet-solana" disabled={busy} onClick={() => void doWalletStandardSolanaAnchor()}>
                               Connect Solana wallet and anchor on Solana
-                            </button>
+                            </Button>
                           </div>
                           <p>
                             The platform builds the transaction (Ethereum: a zero-value self-send whose data is the hash; Solana: a Memo instruction) and you sign
@@ -164,12 +159,12 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                             dispute id. Use a fresh wallet, because the transaction publicly ties that address to a timestamp.
                           </p>
                           <div className="flex flex-row flex-wrap gap-2">
-                            <button type="button" data-testid="fake-wallet-ethereum" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doFakeWalletAnchor("Ethereum")}>
+                            <Button type="button" data-testid="fake-wallet-ethereum" disabled={busy} onClick={() => void doFakeWalletAnchor("Ethereum")}>
                               Dev only: fake-wallet Ethereum anchor
-                            </button>
-                            <button type="button" data-testid="fake-wallet-solana" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doFakeWalletAnchor("Solana")}>
+                            </Button>
+                            <Button type="button" data-testid="fake-wallet-solana" disabled={busy} onClick={() => void doFakeWalletAnchor("Solana")}>
                               Dev only: fake-wallet Solana anchor
-                            </button>
+                            </Button>
                           </div>
                           {anchorBuildText !== undefined && <pre style={{ whiteSpace: "pre-wrap" }} data-testid="anchor-build">{anchorBuildText}</pre>}
                           <label htmlFor="anchor-tx-id">
@@ -183,12 +178,12 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                               onChange={(e) => setAnchorTxId(e.target.value)}
                             />
                           </label>
-                          <button type="button" data-testid="record-anchor" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRecordAnchorTx()}>
+                          <Button className="self-start" type="button" data-testid="record-anchor" disabled={busy} onClick={() => void doRecordAnchorTx()}>
                             Record this anchor transaction
-                          </button>
-                          <button type="button" data-testid="ask-unseal" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAskToUnseal()}>
+                          </Button>
+                          <Button className="self-start" type="button" data-testid="ask-unseal" disabled={busy} onClick={() => void doAskToUnseal()}>
                             Ask to release the sealed record
-                          </button>
+                          </Button>
                           <p>Release asks standing: {sealedView.unsealAsks.join(", ") || "none yet"}. A tribunal&apos;s order releases it instead, only after the merits are decided.</p>
                         </div>
                       )}
@@ -197,7 +192,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                   )}
                 </div>
               )}
-            </section>
+            </Section>
           )}
     </>
   );

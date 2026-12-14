@@ -1,5 +1,6 @@
 import type { ScreenContext } from "../appContext.ts";
 import { loadRoster } from "../api.ts";
+import { Card, Button, Section } from "../components.tsx";
 
 export function NeutralChoiceScreen({ context }: { readonly context: ScreenContext }) {
   const { id, dispute, busy, roster, setRoster, rosterMessage, isFiledReal, myRole, run, doViewDisclosures, doChooseNeutral, doStrikeNeutral, doFinishStrikes, doCheckRosterProfile, doRunConflictCheck, doAssignRosterByPlatform, doAssignRosterAfterStrikes } = context;
@@ -7,8 +8,7 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
   return (
     <>
           {!dispute.demo && isFiledReal && (
-            <section aria-label="Choose the neutral" className="flex flex-col gap-3">
-              <h2 className="text-lg font-semibold">Choose the neutral</h2>
+            <Section label="Choose the neutral" className="flex flex-col gap-3" title="Choose the neutral">
               <p>
                 The dev roster holds fictional invented neutrals only, each with a licence and jurisdiction the operator checks.
                 A neutral can be assigned only after their profile is checked, they pass a conflict check against both
@@ -17,9 +17,8 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
                 one: each path ends with exactly one assigned neutral, and ineligible neutrals cannot be assigned.
               </p>
               {roster === undefined ? (
-                <button
+                <Button className="self-start"
                   type="button"
-                  className="self-start rounded border px-3 py-1 disabled:opacity-40"
                   disabled={busy}
                   onClick={() =>
                     void run(async () => {
@@ -28,7 +27,7 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
                   }
                 >
                   Load the roster for this dispute
-                </button>
+                </Button>
               ) : (
                 <>
                   {roster.assigned !== null ? (
@@ -40,7 +39,7 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
                   )}
                   <ul className="flex flex-col gap-3" data-testid="roster-neutrals">
                     {roster.neutrals.map((neutral) => (
-                      <li key={neutral.id} className="rounded border p-3" data-testid={`roster-neutral-${neutral.id}`}>
+                      <Card as="li" key={neutral.id} className="p-3" data-testid={`roster-neutral-${neutral.id}`}>
                         <p>
                           <strong>{neutral.name}</strong> — {neutral.kind}; licence: {neutral.licence}; jurisdiction: {neutral.jurisdiction}
                         </p>
@@ -52,57 +51,54 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
                         {neutral.disclosureText !== null ? (
                           <p data-testid={`roster-disclosure-${neutral.id}`}>{neutral.disclosureText}</p>
                         ) : (
-                          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || roster.assigned !== null} onClick={() => void doViewDisclosures(neutral.id)}>
+                          <Button type="button" disabled={busy || roster.assigned !== null} onClick={() => void doViewDisclosures(neutral.id)}>
                             View disclosures
-                          </button>
+                          </Button>
                         )}
                         <p className="text-sm">
                           Disclosures shown to you: {neutral.disclosuresShownToYou ? "yes" : "no"}; shown to both parties: {neutral.disclosuresShownToBoth ? "yes" : "no"}.
                         </p>
                         <div className="flex flex-wrap gap-2">
-                          <button
+                          <Button
                             type="button"
-                            className="rounded border px-3 py-1 disabled:opacity-40"
                             disabled={busy || roster.assigned !== null || !neutral.eligible || neutral.struck}
                             onClick={() => void doChooseNeutral(neutral.id)}
                           >
                             Choose this neutral
-                          </button>
-                          <button
+                          </Button>
+                          <Button
                             type="button"
-                            className="rounded border px-3 py-1 disabled:opacity-40"
                             disabled={busy || roster.assigned !== null || neutral.struck || roster.strikesDone.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
                             onClick={() => void doStrikeNeutral(neutral.id)}
                           >
                             Strike this neutral
-                          </button>
+                          </Button>
                         </div>
                         <div className="mt-2 flex flex-wrap gap-2">
-                          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doCheckRosterProfile(neutral.id)}>
+                          <Button type="button" disabled={busy} onClick={() => void doCheckRosterProfile(neutral.id)}>
                             Operator: check this profile (local dev)
-                          </button>
-                          <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunConflictCheck(neutral.id)}>
+                          </Button>
+                          <Button type="button" disabled={busy} onClick={() => void doRunConflictCheck(neutral.id)}>
                             Run conflict check (local dev)
-                          </button>
+                          </Button>
                         </div>
-                      </li>
+                      </Card>
                     ))}
                   </ul>
                   <div className="flex flex-wrap gap-2">
-                    <button
+                    <Button
                       type="button"
-                      className="rounded border px-3 py-1 disabled:opacity-40"
                       disabled={busy || roster.assigned !== null || roster.strikesDone.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
                       onClick={() => void doFinishStrikes()}
                     >
                       Done striking
-                    </button>
-                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterByPlatform()}>
+                    </Button>
+                    <Button type="button" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterByPlatform()}>
                       Platform assigns the first eligible neutral (local dev step)
-                    </button>
-                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterAfterStrikes()}>
+                    </Button>
+                    <Button type="button" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterAfterStrikes()}>
                       Assign after strikes (local dev step)
-                    </button>
+                    </Button>
                   </div>
                   <p className="text-sm">
                     The operator and platform buttons are local dev steps on this machine only; production admin
@@ -112,7 +108,7 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
                 </>
               )}
               {rosterMessage !== undefined && <p role="status" data-testid="roster-result">{rosterMessage}</p>}
-            </section>
+            </Section>
           )}
     </>
   );

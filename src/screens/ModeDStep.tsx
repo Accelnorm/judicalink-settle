@@ -1,4 +1,5 @@
 import type { ScreenContext } from "../appContext.ts";
+import { Button } from "../components.tsx";
 
 export function ModeDStepScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, awardMessage, doDiscloseOutsideMaterial, doConfirmPersonalDecision, doDecideVerification, doRunBothCompanyChecks, doAdoptAward } = context;
@@ -16,23 +17,22 @@ export function ModeDStepScreen({ context }: { readonly context: ScreenContext }
                         {!(dispute.verified.includes("Claimant") && dispute.verified.includes("Respondent")) ? ` Verification decided by the arbitrator: ${dispute.verificationDecided ? "yes" : "not yet"}.` : ""}
                       </p>
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" data-testid="disclose-outside-material" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.outsideMaterialDisclosed} onClick={() => void doDiscloseOutsideMaterial()}>
+                        <Button type="button" data-testid="disclose-outside-material" disabled={busy || dispute.outsideMaterialDisclosed} onClick={() => void doDiscloseOutsideMaterial()}>
                           Disclose AI material from outside the record to the parties
-                        </button>
+                        </Button>
                         {dispute.california && (
-                          <button type="button" data-testid="confirm-personal-decision" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.personalDecisionConfirmed} onClick={() => void doConfirmPersonalDecision()}>
+                          <Button type="button" data-testid="confirm-personal-decision" disabled={busy || dispute.personalDecisionConfirmed} onClick={() => void doConfirmPersonalDecision()}>
                             Confirm I decide personally (SB 574)
-                          </button>
+                          </Button>
                         )}
                         {!(dispute.verified.includes("Claimant") && dispute.verified.includes("Respondent")) && (
                           <>
-                            <button type="button" data-testid="run-company-checks" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunBothCompanyChecks()}>
+                            <Button type="button" data-testid="run-company-checks" disabled={busy} onClick={() => void doRunBothCompanyChecks()}>
                               Run both companies&apos; checks
-                            </button>
-                            <button
+                            </Button>
+                            <Button
                             type="button"
                             data-testid="decide-verification"
-                            className="rounded border px-3 py-1 disabled:opacity-40"
                             disabled={
                               busy ||
                               dispute.verificationDecided ||
@@ -46,12 +46,12 @@ export function ModeDStepScreen({ context }: { readonly context: ScreenContext }
                             onClick={() => void doDecideVerification()}
                           >
                               Record my verification decision
-                            </button>
+                            </Button>
                           </>
                         )}
-                        <button type="button" data-testid="adopt-award" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAdoptAward()}>
+                        <Button variant="primary" type="button" data-testid="adopt-award" disabled={busy} onClick={() => void doAdoptAward()}>
                           Adopt as my own award and sign it
-                        </button>
+                        </Button>
                       </div>
                       {awardMessage !== undefined && (
                         <p role="status" data-testid="award-result">

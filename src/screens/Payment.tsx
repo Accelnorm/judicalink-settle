@@ -1,6 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { QUOTED, claimantShare, respondentShare } from "../../gen/fees.ts";
 import { money } from "../helpers.tsx";
+import { Button, Section } from "../components.tsx";
 
 export function PaymentScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, paymentCheckout, paymentMessage, isFiledReal, myRole, doStartPayment, doConfirmPayment } = context;
@@ -8,8 +9,7 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
   return (
     <>
           {!dispute.demo && dispute.phase !== "Draft" && (
-            <section aria-label="Pay the fee" className="flex flex-col gap-2">
-              <h2 className="text-lg font-semibold">Pay your share of the fee</h2>
+            <Section label="Pay the fee" className="flex flex-col gap-2" title="Pay your share of the fee">
               {dispute.fee === QUOTED ? (
                 <p data-testid="fee-quoted">
                   Fee: quoted, because the amount is over $5M. No payment can be taken on a guessed amount: the operator sets the quoted fee once,
@@ -50,13 +50,13 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
                     isFiledReal && signedIn?.emailVerified === true ? (
                       <>
                         {paymentCheckout === undefined ? (
-                          <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStartPayment()}>
+                          <Button variant="primary" className="self-start" type="button" disabled={busy} onClick={() => void doStartPayment()}>
                             Start paying your share (local fake checkout)
-                          </button>
+                          </Button>
                         ) : (
-                          <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doConfirmPayment()}>
+                          <Button className="self-start" type="button" disabled={busy} onClick={() => void doConfirmPayment()}>
                             Confirm the test payment at the fake checkout
-                          </button>
+                          </Button>
                         )}
                         <p className="text-sm">
                           Local fake only in this build: the checkout above makes no real charge anywhere, and confirming sends a signed webhook that
@@ -74,7 +74,7 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
                   {paymentMessage !== undefined && <p role="status" data-testid="payment-result">{paymentMessage}</p>}
                 </>
               )}
-            </section>
+            </Section>
           )}
     </>
   );

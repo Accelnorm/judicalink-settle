@@ -3,6 +3,7 @@ import { canAskCrossCheck, canChooseModel, canWithdrawCrossCheck, isClosed } fro
 import { modelVersion } from "../../gen/models.ts";
 import { presentsAsEstablished, type CitationCheck } from "../citations.ts";
 import { money, liveRunLabel, citationList } from "../helpers.tsx";
+import { Card, Button, Section, PartyDot } from "../components.tsx";
 
 export function LiveRunScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, scoped, liveRun, geminiAllowed, liveProposal, liveMessage, isFiledReal, myRole, doStartLive, doStepLive, doFlagForReview, doAskReviewOff, doChooseModel, doAskCrossCheck, doWithdrawCrossCheck } = context;
@@ -10,8 +11,7 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
   return (
     <>
           {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
-            <section aria-label="Live proposal run" className="flex flex-col gap-3">
-              <h2 className="text-lg font-semibold">Live proposal run on the real submissions</h2>
+            <Section label="Live proposal run" className="flex flex-col gap-3" title="Live proposal run on the real submissions">
               <p>
                 Once this dispute is open, the required fee shares are paid and both sides have submitted, the merits
                 advocates and the neutral step run on tier 1 and advocate output built from tier 1 alone. A later deal-terms
@@ -36,21 +36,21 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
               )}
               <div className="flex flex-wrap gap-2">
                 {liveRun === undefined && (
-                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStartLive()}>
+                  <Button type="button" disabled={busy} onClick={() => void doStartLive()}>
                     Start the live run
-                  </button>
+                  </Button>
                 )}
                 {liveRun !== undefined &&
                   liveRun.stage !== "done" &&
                   liveRun.stage !== "held-for-reviewer" && (
-                    <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStepLive()}>
+                    <Button type="button" disabled={busy} onClick={() => void doStepLive()}>
                       Run the next step
-                    </button>
+                    </Button>
                   )}
                 {liveRun?.stage === "done" && dispute.phase === "Open" && (
-                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doStartLive()}>
+                  <Button type="button" disabled={busy} onClick={() => void doStartLive()}>
                     Start the next round
-                  </button>
+                  </Button>
                 )}
               </div>
               {liveMessage !== undefined && <p role="status" data-testid="live-result">{liveMessage}</p>}
@@ -68,17 +68,16 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
               </p>
               {!dispute.demo && dispute.phase !== "Delivered" && !isClosed(dispute.phase) && (
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || dispute.flagged} onClick={() => void doFlagForReview()}>
+                  <Button type="button" disabled={busy || dispute.flagged} onClick={() => void doFlagForReview()}>
                     Flag this case for human review
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="rounded border px-3 py-1 disabled:opacity-40"
                     disabled={busy || dispute.reviewOffAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant")}
                     onClick={() => void doAskReviewOff()}
                   >
                     Ask to turn review off (needs both parties)
-                  </button>
+                  </Button>
                 </div>
               )}
               {dispute.reviewOffAsks.length > 0 && (
@@ -104,27 +103,25 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
               </p>
               {geminiAllowed && canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Gemini") && (
                 <div className="flex flex-wrap gap-2">
-                  <button
+                  <Button
                     type="button"
-                    className="rounded border px-3 py-1 disabled:opacity-40"
                     disabled={busy || (dispute.askedModel === "Gemini" && dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant"))}
                     onClick={() => void doChooseModel("Gemini")}
                   >
                     Choose Gemini (needs both parties)
-                  </button>
+                  </Button>
                 </div>
               )}
               {(dispute.model === "Gemini" || dispute.askedModel === "Gemini") &&
                 canChooseModel(dispute, myRole === "respondent" ? "Respondent" : "Claimant", "Claude") && (
                   <div className="flex flex-wrap gap-2">
-                    <button
+                    <Button
                       type="button"
-                      className="rounded border px-3 py-1 disabled:opacity-40"
                       disabled={busy || (dispute.askedModel === "Claude" && dispute.modelAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant"))}
                       onClick={() => void doChooseModel("Claude")}
                     >
                       Choose Claude, the default (takes effect at once)
-                    </button>
+                    </Button>
                   </div>
                 )}
               {dispute.modelAsks.length > 0 && (dispute.askedModel !== dispute.model || dispute.modelAsks.length < 2) && (
@@ -138,14 +135,14 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
                 </p>
               )}
               {!dispute.demo && canAskCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && !dispute.crossCheckAsks.includes(myRole === "respondent" ? "Respondent" : "Claimant") && !dispute.terms.crossCheck && (
-                <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doAskCrossCheck()}>
+                <Button type="button" disabled={busy} onClick={() => void doAskCrossCheck()}>
                   Ask for a cross-check (second model)
-                </button>
+                </Button>
               )}
               {!dispute.demo && canWithdrawCrossCheck(dispute, myRole === "respondent" ? "Respondent" : "Claimant") && (
-                <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doWithdrawCrossCheck()}>
+                <Button type="button" disabled={busy} onClick={() => void doWithdrawCrossCheck()}>
                   Withdraw my cross-check ask (before the first run)
-                </button>
+                </Button>
               )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">
@@ -161,20 +158,20 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
               )}
               {liveRun?.claimantCase !== undefined && (
                 <article>
-                  <h3 className="font-semibold">Claimant merits case (built from tier 1 only)</h3>
+                  <h3 className="font-semibold"><PartyDot party="claimant" /> Claimant merits case (built from tier 1 only)</h3>
                   <p>{liveRun.claimantCase.text}</p>
                   <p>Cites evidence: {liveRun.claimantCase.evidence.join(", ")}</p>
                 </article>
               )}
               {liveRun?.respondentCase !== undefined && (
                 <article>
-                  <h3 className="font-semibold">Respondent merits case (built from tier 1 only)</h3>
+                  <h3 className="font-semibold"><PartyDot party="respondent" /> Respondent merits case (built from tier 1 only)</h3>
                   <p>{liveRun.respondentCase.text}</p>
                   <p>Cites evidence: {liveRun.respondentCase.evidence.join(", ")}</p>
                 </article>
               )}
               {liveProposal?.proposal !== null && liveProposal?.proposal !== undefined && (
-                <article data-testid="live-proposal" className="flex flex-col gap-2 rounded border p-3">
+                <Card as="article" data-testid="live-proposal" className="flex flex-col gap-2 p-3">
                   <h3 className="font-semibold">Proposal version {liveProposal.proposal.version} — the same for both parties</h3>
                   <p>
                     This proposal content is stored once and served byte-identically to both parties. Its SHA-256 hash:{" "}
@@ -268,9 +265,9 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
                     {liveProposal.proposal.limitsSignal === "WithinBothLimits" ? "within both private limits" : "not within both private limits"} — boolean
                     only, no amount is shown to either party, and both parties see this same wording.
                   </p>
-                </article>
+                </Card>
               )}
-            </section>
+            </Section>
           )}
     </>
   );

@@ -1,5 +1,6 @@
 import type { ScreenContext } from "../appContext.ts";
 import { NOTICE_TEXT } from "../uploads.ts";
+import { Button, Section } from "../components.tsx";
 
 export function RespondentNoticeScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, respondentMessage, myRole, latestNotice, doRespondentStep, doShowNotice } = context;
@@ -7,15 +8,14 @@ export function RespondentNoticeScreen({ context }: { readonly context: ScreenCo
   return (
     <>
           {!dispute.demo && myRole === "respondent" && (
-            <section aria-label="Respondent notice and joining" className="flex flex-col gap-2">
-              <h2 className="text-lg font-semibold">The notice served on you</h2>
+            <Section label="Respondent notice and joining" className="flex flex-col gap-2" title="The notice served on you">
               <p>
                 You are the respondent in this dispute. {NOTICE_TEXT} After the notice is served you acknowledge it, pay your allocated share, and then
                 join — in that order.
               </p>
-              <button type="button" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doShowNotice()}>
+              <Button className="self-start" type="button" disabled={busy} onClick={() => void doShowNotice()}>
                 Show the notice served on you
-              </button>
+              </Button>
               {latestNotice !== undefined && (
                 <article data-testid="respondent-notice">
                   <h3 className="font-semibold">{latestNotice.subject}</h3>
@@ -25,23 +25,23 @@ export function RespondentNoticeScreen({ context }: { readonly context: ScreenCo
               )}
               <div className="flex flex-wrap gap-2">
                 {dispute.phase === "Invited" && (
-                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondentStep("agree")}>
+                  <Button type="button" disabled={busy} onClick={() => void doRespondentStep("agree")}>
                     Agree to the process
-                  </button>
+                  </Button>
                 )}
                 {(dispute.phase === "Served" || dispute.phase === "Filed") && !dispute.noticeAcknowledged.includes("Respondent") && (
-                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondentStep("acknowledge")}>
+                  <Button type="button" disabled={busy} onClick={() => void doRespondentStep("acknowledge")}>
                     I acknowledge: {NOTICE_TEXT}
-                  </button>
+                  </Button>
                 )}
                 {(dispute.phase === "Served" || (dispute.phase === "Filed" && !dispute.underClause)) && (
-                  <button type="button" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRespondentStep("join")}>
+                  <Button type="button" disabled={busy} onClick={() => void doRespondentStep("join")}>
                     Join the dispute
-                  </button>
+                  </Button>
                 )}
               </div>
               {respondentMessage !== undefined && <p role="status" data-testid="respondent-result">{respondentMessage}</p>}
-            </section>
+            </Section>
           )}
     </>
   );

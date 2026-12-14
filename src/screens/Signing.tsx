@@ -1,6 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { canSign } from "../../gen/dispute.ts";
 import { AUTHORITY_STATEMENT } from "../signatures.ts";
+import { Button, Section, Field } from "../components.tsx";
 
 export function SigningScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, authorityConfirmed, setAuthorityConfirmed, companyLegalName, setCompanyLegalName, signMessage, settlementAgreement, awardView, awardDisclosure, isFiledReal, myRole, doSignProposal, doLoadAgreement, downloadAgreement, doRunMyCompanyCheck, doLoadAward, doLoadAwardDisclosure } = context;
@@ -8,8 +9,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
   return (
     <>
           {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
-            <section aria-label="Accept and sign" className="flex flex-col gap-3">
-              <h2 className="text-lg font-semibold">Accept and sign the same version</h2>
+            <Section label="Accept and sign" className="flex flex-col gap-3" title="Accept and sign the same version">
               <p data-testid="signing-status">
                 {dispute.phase === "Awarded"
                   ? `Awarded on day ${dispute.closedOn}: the named arbitrator adopted version ${dispute.current.version} as their own reasoned award and signed it. There is nothing for either party to sign; the signed award below is the same for either party to read.`
@@ -29,9 +29,9 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                 <div className="flex flex-col gap-2">
                   <p>AI-generated material from outside the shared record was disclosed to you before the arbitrator adopts the award:</p>
                   {awardDisclosure === undefined ? (
-                    <button type="button" data-testid="load-award-disclosure" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadAwardDisclosure()}>
+                    <Button className="self-start" type="button" data-testid="load-award-disclosure" disabled={busy} onClick={() => void doLoadAwardDisclosure()}>
                       Show the disclosed material
-                    </button>
+                    </Button>
                   ) : awardDisclosure === null ? (
                     <p>No disclosure record stands yet for this version.</p>
                   ) : (
@@ -58,9 +58,9 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                     <span>{AUTHORITY_STATEMENT}</span>
                   </label>
                   <div>
-                    <button type="button" data-testid="sign-proposal" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy || !authorityConfirmed} onClick={() => void doSignProposal()}>
+                    <Button variant="primary" type="button" data-testid="sign-proposal" disabled={busy || !authorityConfirmed} onClick={() => void doSignProposal()}>
                       Sign this version
-                    </button>
+                    </Button>
                   </div>
                   <p>
                     Signing completes at the local fake e-signature provider in this dev build: an envelope bound to these exact proposal bytes, with
@@ -74,20 +74,18 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                   <p data-testid="signing-blocked">
                     You cannot sign this version yet: for an amount this large, your company&apos;s verification must pass before your signature counts, and the server refuses signatures until it has.
                   </p>
-                  <label htmlFor="company-legal-name">
-                    Your company&apos;s exact legal name (as registered — set or correct it here if the name on file is wrong)
-                    <input
+                  <Field htmlFor="company-legal-name" label="Your company&apos;s exact legal name (as registered — set or correct it here if the name on file is wrong)"><input
                       id="company-legal-name"
                       type="text"
-                      className="ml-2 rounded border px-2 py-1"
+                      className="rounded border px-2 py-1"
                       value={companyLegalName}
                       onChange={(e) => setCompanyLegalName(e.target.value)}
                     />
-                  </label>
+                  </Field>
                   <div>
-                    <button type="button" data-testid="run-company-check" className="rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doRunMyCompanyCheck()}>
+                    <Button type="button" data-testid="run-company-check" disabled={busy} onClick={() => void doRunMyCompanyCheck()}>
                       Run my company check
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -101,9 +99,9 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
               )}
               {dispute.phase === "Settled" &&
                 (settlementAgreement === undefined ? (
-                  <button type="button" data-testid="load-agreement" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadAgreement()}>
+                  <Button className="self-start" type="button" data-testid="load-agreement" disabled={busy} onClick={() => void doLoadAgreement()}>
                     Show the signed settlement agreement
-                  </button>
+                  </Button>
                 ) : (
                   <div className="flex flex-col gap-2">
                     <p>
@@ -111,9 +109,9 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                       party:
                     </p>
                     <div>
-                      <button type="button" data-testid="download-agreement" className="rounded border px-3 py-1 disabled:opacity-40" onClick={downloadAgreement}>
+                      <Button type="button" data-testid="download-agreement" onClick={downloadAgreement}>
                         Download the signed agreement
-                      </button>
+                      </Button>
                     </div>
                     <pre data-testid="settlement-agreement" style={{ whiteSpace: "pre-wrap" }}>
                       {settlementAgreement.text}
@@ -122,9 +120,9 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                 ))}
               {dispute.phase === "Awarded" &&
                 (awardView === undefined ? (
-                  <button type="button" data-testid="load-award" className="self-start rounded border px-3 py-1 disabled:opacity-40" disabled={busy} onClick={() => void doLoadAward()}>
+                  <Button className="self-start" type="button" data-testid="load-award" disabled={busy} onClick={() => void doLoadAward()}>
                     Show the arbitrator&apos;s award
-                  </button>
+                  </Button>
                 ) : (
                   <div className="flex flex-col gap-2">
                     <p>
@@ -139,7 +137,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                     </pre>
                   </div>
                 ))}
-            </section>
+            </Section>
           )}
     </>
   );
