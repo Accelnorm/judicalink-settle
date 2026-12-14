@@ -1,5 +1,5 @@
 import type { ScreenContext } from "../appContext.ts";
-import { Section } from "../components.tsx";
+import { Section, panel } from "../components.tsx";
 import { AUTHORITY_STATEMENT } from "../signatures.ts";
 import { NOTICE_TEXT } from "../uploads.ts";
 import { Button } from "../components.tsx";
@@ -9,7 +9,7 @@ export function HumanStepScreen({ context }: { readonly context: ScreenContext }
   return (
     <>
       {humanStepToken !== undefined && humanStepToken !== "demo" && (
-        <Section label="Human step" className="rounded border p-4" data-testid="human-step" title="A step only you can take">
+        <Section label="Human step" className={panel} data-testid="human-step" title="A step only you can take">
           <p>
             Your software asked for a person for this step. The link alone grants nothing: sign in below as yourself, then act here in the web
             app. Signing in as anyone else is refused.

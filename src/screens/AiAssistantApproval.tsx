@@ -1,5 +1,5 @@
 import type { ScreenContext } from "../appContext.ts";
-import { Section } from "../components.tsx";
+import { Section, panel, controlClass } from "../components.tsx";
 import { Button, Field } from "../components.tsx";
 
 export function AiAssistantApprovalScreen({ context }: { readonly context: ScreenContext }) {
@@ -7,7 +7,7 @@ export function AiAssistantApprovalScreen({ context }: { readonly context: Scree
   return (
     <>
       {mcpAuthorizeParams !== undefined && (
-        <Section label="Approve an AI assistant" className="rounded border p-4" data-testid="mcp-approve" title="Approve an AI assistant">
+        <Section label="Approve an AI assistant" className={panel} data-testid="mcp-approve" title="Approve an AI assistant">
           <p className="mt-2">
             An assistant sign-in asked to act for you. Client:{" "}
             <code>{mcpClientInfo?.clientName ?? mcpAuthorizeParams.get("client_id") ?? ""}</code>
@@ -25,18 +25,18 @@ export function AiAssistantApprovalScreen({ context }: { readonly context: Scree
           </p>
           {signedIn?.emailVerified ? (
             <div className="mt-3 flex flex-wrap items-end gap-3">
-              <Field htmlFor="mcp-access" label="Access"><select id="mcp-access" className="rounded border px-2 py-1" value={mcpAccess} onChange={(event) => setMcpAccess(event.target.value === "read-only" ? "read-only" : "read-write")}>
+              <Field htmlFor="mcp-access" label="Access"><select id="mcp-access" className={controlClass} value={mcpAccess} onChange={(event) => setMcpAccess(event.target.value === "read-only" ? "read-only" : "read-write")}>
                   <option value="read-only">Read-only</option>
                   <option value="read-write">Read-write</option>
                 </select>
               </Field>
-              <Field htmlFor="mcp-scope" label="Disputes"><select id="mcp-scope" className="rounded border px-2 py-1" value={mcpScopeMode} onChange={(event) => setMcpScopeMode(event.target.value === "chosen" ? "chosen" : "all")}>
+              <Field htmlFor="mcp-scope" label="Disputes"><select id="mcp-scope" className={controlClass} value={mcpScopeMode} onChange={(event) => setMcpScopeMode(event.target.value === "chosen" ? "chosen" : "all")}>
                   <option value="all">All my disputes</option>
                   <option value="chosen">Chosen disputes</option>
                 </select>
               </Field>
               {mcpScopeMode === "chosen" && (
-                <Field htmlFor="mcp-disputes" label="Dispute ids (comma separated)"><input id="mcp-disputes" className="rounded border px-2 py-1" value={mcpDisputes} onChange={(event) => setMcpDisputes(event.target.value)} />
+                <Field htmlFor="mcp-disputes" label="Dispute ids (comma separated)"><input id="mcp-disputes" className={controlClass} value={mcpDisputes} onChange={(event) => setMcpDisputes(event.target.value)} />
                 </Field>
               )}
               <Button type="button" disabled={busy} onClick={() => void doApproveMcp()}>

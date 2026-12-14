@@ -1,11 +1,12 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
+import { Fragment, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode } from "react";
 
 export type ButtonVariant = "primary" | "secondary" | "danger";
 
 const buttonClasses: Record<ButtonVariant, string> = {
   primary:
     "inline-flex min-h-12 items-center justify-center rounded-btn border border-transparent bg-ink px-5 py-3 text-[15px] font-semibold text-white hover:bg-night-2 disabled:opacity-40",
-  secondary: "rounded border px-3 py-1 disabled:opacity-40",
+  secondary:
+    "inline-flex min-h-11 items-center justify-center rounded-btn border border-line-2 bg-white px-4 py-2.5 text-left text-sm font-semibold text-ink hover:bg-paper disabled:opacity-40",
   danger:
     "inline-flex min-h-12 items-center justify-center rounded-btn border border-respondent-line bg-white px-5 py-3 text-[15px] font-semibold text-respondent hover:bg-respondent-bg disabled:opacity-40",
 };
@@ -70,7 +71,7 @@ export function Section({
 } & HTMLAttributes<HTMLElement>) {
   return (
     <section aria-label={label} id={id} className={className} {...rest}>
-      {title !== undefined && <h2 className="text-lg font-semibold">{title}</h2>}
+      {title !== undefined && <h2 className="font-display text-[28px] leading-[1.15] font-normal tracking-[-0.01em] sm:text-[32px]">{title}</h2>}
       {children}
     </section>
   );
@@ -136,3 +137,50 @@ export function Eyebrow({
     </span>
   );
 }
+
+/** The one look for text inputs, selects and textareas on light surfaces. */
+export const controlClass = "rounded-btn border border-line-2 bg-white px-3 py-2.5 text-sm font-normal text-ink";
+
+export type StepState = "done" | "now" | "todo";
+
+/** The prototype's progress tracker: a disc per step, ticked when done, a thick ring for the current one. */
+export function Steps({ label, steps }: { readonly label: string; readonly steps: readonly { readonly label: string; readonly state: StepState }[] }) {
+  return (
+    <div role="list" aria-label={label} className="flex flex-wrap items-center gap-3">
+      {steps.map((step, index) => (
+        <Fragment key={step.label}>
+          {index > 0 && <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-line-2" />}
+          <div
+            role="listitem"
+            aria-current={step.state === "now" ? "step" : undefined}
+            className={`flex items-center gap-2.5 text-sm ${step.state === "now" ? "font-semibold text-ink" : step.state === "done" ? "text-ink" : "text-muted"}`}
+          >
+            {step.state === "done" ? (
+              <span aria-hidden="true" className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-ink text-[11px] leading-none text-white">
+                {"\u2713"}
+              </span>
+            ) : step.state === "now" ? (
+              <span aria-hidden="true" className="h-[22px] w-[22px] shrink-0 rounded-full border-[6px] border-ink bg-white" />
+            ) : (
+              <span aria-hidden="true" className="h-[22px] w-[22px] shrink-0 rounded-full border-2 border-line-2 bg-white" />
+            )}
+            <span>{step.label}</span>
+            <span className="sr-only">{step.state === "done" ? " (complete)" : step.state === "now" ? " (current step)" : " (not started)"}</span>
+          </div>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+/** Marks a service this local build only emulates, so it is never mistaken for the real one. */
+export function Emulated({ children }: { readonly children: ReactNode }) {
+  return (
+    <Badge variant="warn" data-emulated="true" className="self-start px-3 py-1.5 text-[13px]">
+      Emulated · local dev: {children}
+    </Badge>
+  );
+}
+
+/** A screen's section drawn as one white card, for the screens without a prototype of their own. */
+export const panel = "flex flex-col gap-4 rounded-card border border-line bg-card p-6 shadow-card sm:p-8";

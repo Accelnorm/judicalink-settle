@@ -3,7 +3,7 @@ import { canAskCrossCheck, canChooseModel, canWithdrawCrossCheck, isClosed } fro
 import { modelVersion } from "../../gen/models.ts";
 import { presentsAsEstablished, type CitationCheck } from "../citations.ts";
 import { money, liveRunLabel, citationList } from "../helpers.tsx";
-import { Card, Button, Section, PartyDot } from "../components.tsx";
+import { Card, Button, Section, PartyDot, panel } from "../components.tsx";
 
 export function LiveRunScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, scoped, liveRun, geminiAllowed, liveProposal, liveMessage, isFiledReal, myRole, doStartLive, doStepLive, doFlagForReview, doAskReviewOff, doChooseModel, doAskCrossCheck, doWithdrawCrossCheck } = context;
@@ -11,7 +11,7 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
   return (
     <>
           {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
-            <Section label="Live proposal run" className="flex flex-col gap-3" title="Live proposal run on the real submissions">
+            <Section label="Live proposal run" className={panel} title="Live proposal run on the real submissions">
               <p>
                 Once this dispute is open, the required fee shares are paid and both sides have submitted, the merits
                 advocates and the neutral step run on tier 1 and advocate output built from tier 1 alone. A later deal-terms

@@ -1,5 +1,5 @@
 import type { ScreenContext } from "../appContext.ts";
-import { Button } from "../components.tsx";
+import { Button, Emulated } from "../components.tsx";
 
 export function ModeDStepScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, awardMessage, doDiscloseOutsideMaterial, doConfirmPersonalDecision, doDecideVerification, doRunBothCompanyChecks, doAdoptAward } = context;
@@ -27,6 +27,7 @@ export function ModeDStepScreen({ context }: { readonly context: ScreenContext }
                         )}
                         {!(dispute.verified.includes("Claimant") && dispute.verified.includes("Respondent")) && (
                           <>
+                            <Emulated>company verification</Emulated>
                             <Button type="button" data-testid="run-company-checks" disabled={busy} onClick={() => void doRunBothCompanyChecks()}>
                               Run both companies&apos; checks
                             </Button>

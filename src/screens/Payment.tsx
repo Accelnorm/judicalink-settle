@@ -1,7 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { QUOTED, claimantShare, respondentShare } from "../../gen/fees.ts";
 import { money } from "../helpers.tsx";
-import { Button, Section } from "../components.tsx";
+import { Button, Section, panel, Emulated } from "../components.tsx";
 
 export function PaymentScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, paymentCheckout, paymentMessage, isFiledReal, myRole, doStartPayment, doConfirmPayment } = context;
@@ -9,7 +9,7 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
   return (
     <>
           {!dispute.demo && dispute.phase !== "Draft" && (
-            <Section label="Pay the fee" className="flex flex-col gap-2" title="Pay your share of the fee">
+            <Section label="Pay the fee" className={panel} title="Pay your share of the fee">
               {dispute.fee === QUOTED ? (
                 <p data-testid="fee-quoted">
                   Fee: quoted, because the amount is over $5M. No payment can be taken on a guessed amount: the operator sets the quoted fee once,
@@ -58,7 +58,8 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
                             Confirm the test payment at the fake checkout
                           </Button>
                         )}
-                        <p className="text-sm">
+                        <Emulated>payment checkout</Emulated>
+                        <p className="text-sm text-ink-2">
                           Local fake only in this build: the checkout above makes no real charge anywhere, and confirming sends a signed webhook that
                           is verified against your fixed share before the payment is recorded. Live card payments are not wired up yet.
                         </p>

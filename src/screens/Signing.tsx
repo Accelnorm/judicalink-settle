@@ -1,7 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { canSign } from "../../gen/dispute.ts";
 import { AUTHORITY_STATEMENT } from "../signatures.ts";
-import { Button, Section, Field } from "../components.tsx";
+import { Button, Section, Field, panel, controlClass, Emulated } from "../components.tsx";
 
 export function SigningScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, authorityConfirmed, setAuthorityConfirmed, companyLegalName, setCompanyLegalName, signMessage, settlementAgreement, awardView, awardDisclosure, isFiledReal, myRole, doSignProposal, doLoadAgreement, downloadAgreement, doRunMyCompanyCheck, doLoadAward, doLoadAwardDisclosure } = context;
@@ -9,7 +9,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
   return (
     <>
           {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
-            <Section label="Accept and sign" className="flex flex-col gap-3" title="Accept and sign the same version">
+            <Section label="Accept and sign" className={panel} title="Accept and sign the same version">
               <p data-testid="signing-status">
                 {dispute.phase === "Awarded"
                   ? `Awarded on day ${dispute.closedOn}: the named arbitrator adopted version ${dispute.current.version} as their own reasoned award and signed it. There is nothing for either party to sign; the signed award below is the same for either party to read.`
@@ -62,7 +62,8 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                       Sign this version
                     </Button>
                   </div>
-                  <p>
+                  <Emulated>e-signature provider</Emulated>
+                  <p className="text-sm text-ink-2">
                     Signing completes at the local fake e-signature provider in this dev build: an envelope bound to these exact proposal bytes, with
                     your statement stored in the audit log. No real signature is made and nothing is sent anywhere; the real provider account is an owner
                     step.
@@ -77,11 +78,12 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                   <Field htmlFor="company-legal-name" label="Your company&apos;s exact legal name (as registered — set or correct it here if the name on file is wrong)"><input
                       id="company-legal-name"
                       type="text"
-                      className="rounded border px-2 py-1"
+                      className={controlClass}
                       value={companyLegalName}
                       onChange={(e) => setCompanyLegalName(e.target.value)}
                     />
                   </Field>
+                  <Emulated>company verification</Emulated>
                   <div>
                     <Button type="button" data-testid="run-company-check" disabled={busy} onClick={() => void doRunMyCompanyCheck()}>
                       Run my company check
