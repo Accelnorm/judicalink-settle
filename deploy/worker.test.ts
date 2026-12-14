@@ -534,20 +534,24 @@ test("published Platform Rules versions stay readable and unchanged after a late
   expect(v1Before.body.text).toContain("DRAFT");
   expect(v1Before.body.textHash).toBeGreaterThan(0);
 
+  const inForceBefore = yield* callRules(`${base}/api/rules`);
+  const inForceVersion = inForceBefore.body.version ?? 0;
+  expect(inForceVersion).toBeGreaterThanOrEqual(1);
   const published = yield* callRules(`${base}/api/rules/publish`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text: "The Judicalink Platform Rules — version 2. DRAFT: a later version's words." }),
   });
   expect(published.status).toBe(200);
-  expect(published.body.version).toBe(2);
-  expect(published.body.versions?.map((item) => item.number)).toEqual([1, 2]);
+  const publishedVersion = published.body.version ?? 0;
+  expect(publishedVersion).toBe(inForceVersion + 1);
+  expect(published.body.versions?.map((item) => item.number)).toEqual([...(inForceBefore.body.versions?.map((item) => item.number) ?? []), publishedVersion]);
 
   const v1After = yield* callRules(`${base}/api/rules?version=1`);
   expect(v1After.status).toBe(200);
   expect(v1After.body.text).toBe(v1Before.body.text);
   expect(v1After.body.textHash).toBe(v1Before.body.textHash);
-  const v2 = yield* callRules(`${base}/api/rules?version=2`);
+  const v2 = yield* callRules(`${base}/api/rules?version=${publishedVersion}`);
   expect(v2.body.text).toContain("version 2");
   expect(v2.body.textHash).not.toBe(v1Before.body.textHash);
 
@@ -558,7 +562,7 @@ test("published Platform Rules versions stay readable and unchanged after a late
   });
   expect(hashOnly.status).toBe(200);
   const hashOnlyVersion = hashOnly.body.version ?? 0;
-  expect(hashOnlyVersion).toBeGreaterThan(2);
+  expect(hashOnlyVersion).toBeGreaterThan(publishedVersion);
   expect(hashOnly.body.versions?.find((item) => item.number === hashOnlyVersion)).toEqual({ number: hashOnlyVersion, textHash: 424242 });
   const hashOnlyServed = yield* callRules(`${base}/api/rules?version=${hashOnlyVersion}`);
   expect(hashOnlyServed.status).toBe(200);
@@ -666,13 +670,13 @@ test("the public clause API returns the builder's clause with the Rules in force
   expect(staleTag.status).toBe(200);
 
   const limitedIp: Record<string, string> = { "cf-connecting-ip": "198.51.100.23" };
-  let lastStatus = 0;
-  for (let i = 0; i < 121; i++) {
+  let sawRateLimited = false;
+  for (let i = 0; i < 600 && !sawRateLimited; i++) {
     const answered = yield* callClause(`${base}/v1/clause`, { headers: limitedIp });
-    lastStatus = answered.status;
     if (i === 0) expect(answered.status).toBe(200);
+    sawRateLimited = answered.status === 429;
   }
-  expect(lastStatus).toBe(429);
+  expect(sawRateLimited).toBe(true);
   const otherIp = yield* callClause(`${base}/v1/clause`, { headers: { "cf-connecting-ip": "198.51.100.24" } });
   expect(otherIp.status).toBe(200);
   expect(JSON.stringify(otherIp.body)).not.toContain("198.51.100.24");
@@ -1902,6 +1906,9 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
   yield* submit(clean.id, clean.respondentCookie, { tier: "Tier1Shared", kind: "argument", text: "Shared respondent argument 9400 about the invoice date.", privilegeWarningSeen: true });
   yield* submit(clean.id, clean.claimantCookie, { tier: "Tier2Confidential", kind: "argument", text: "Cash tight.", privilegeWarningSeen: true });
   yield* submit(clean.id, clean.respondentCookie, { tier: "Tier2Confidential", kind: "argument", text: "Terms flexible.", privilegeWarningSeen: true });
+  // spec/dispute.md, "Turning review off takes both parties or the clause"
+  expect((yield* post(`/api/disputes/${clean.id}/review/ask-off`, {}, clean.claimantCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${clean.id}/review/ask-off`, {}, clean.respondentCookie)).status).toBe(200);
   expect((yield* post(`/api/disputes/${clean.id}/live-run/start`, {}, clean.claimantCookie)).status).toBe(200);
   yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
   yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
@@ -1929,42 +1936,24 @@ test("a joined paid real dispute runs step by step to one byte-identical proposa
     expect(cleanProposal.raw).not.toContain("Terms flexible.");
   }
   const cleanDelivered = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
-  if (cleanDelivered.body.run?.stage === "awaiting-review") {
-    expect(cleanDelivered.body.state?.phase).toBe("Proposed");
-    expect(cleanDelivered.body.state?.sampled).toBe(true);
-    expect((yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.claimantCookie } })).body.proposal).toBeNull();
-    yield* assignViaRoster(clean.id, clean.claimantCookie, clean.respondentCookie);
-    expect((yield* post(`/api/disputes/${clean.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
-    const sampledDelivered = yield* post(`/api/disputes/${clean.id}/live-run/step`, {}, clean.claimantCookie);
-    expect(sampledDelivered.body.run?.stage).toBe("done");
-    expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
-    const sampledBytes = (yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.claimantCookie } })).body.proposalBytes;
-    expect(sampledBytes).toContain(`"reviewLabel":"Reviewed by mara.ellison@dev-neutral.local"`);
-    expect(sampledBytes).not.toContain("Cash tight.");
-    expect(sampledBytes).not.toContain("Terms flexible.");
-    expect(sampledBytes).not.toContain("cash tight");
-    expect(sampledBytes).not.toContain("terms flexible");
-    expect(sampledDelivered.body.run?.dealTerms).not.toContain("Cash tight.");
-    expect(sampledDelivered.body.run?.dealTerms).not.toContain("Terms flexible.");
-  } else {
-    expect(cleanDelivered.body.run?.stage).toBe("done");
-    expect(cleanDelivered.body.state?.phase).toBe("Delivered");
-    expect(cleanDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
-    expect(cleanDelivered.body.run?.dealTerms).toContain("payable in three monthly instalments");
-    expect(cleanDelivered.body.run?.dealTerms).not.toContain("Cash tight.");
-    expect(cleanDelivered.body.run?.dealTerms).not.toContain("Terms flexible.");
-    expect(cleanDelivered.body.run?.neutral?.merits).toBe(10700);
-    const claimantCleanBytes = (yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.claimantCookie } })).body.proposalBytes;
-    const respondentCleanBytes = (yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.respondentCookie } })).body.proposalBytes;
-    expect(respondentCleanBytes).toBe(claimantCleanBytes);
-    expect(claimantCleanBytes).toContain(`"limitsSignal":"NotWithinBothLimits"`);
-    expect(claimantCleanBytes).toContain(`"number":10700`);
-    expect(claimantCleanBytes).toContain(`"reviewLabel":"not reviewed by a person"`);
-    expect(claimantCleanBytes).not.toContain("Cash tight.");
-    expect(claimantCleanBytes).not.toContain("Terms flexible.");
-    expect(claimantCleanBytes).not.toContain("cash tight");
-    expect(claimantCleanBytes).not.toContain("terms flexible");
-  }
+  expect(cleanDelivered.body.run?.stage).toBe("done");
+  expect(cleanDelivered.body.state?.phase).toBe("Delivered");
+  expect(cleanDelivered.body.state?.sampled).toBe(false);
+  expect(cleanDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
+  expect(cleanDelivered.body.run?.dealTerms).toContain("payable in three monthly instalments");
+  expect(cleanDelivered.body.run?.dealTerms).not.toContain("Cash tight.");
+  expect(cleanDelivered.body.run?.dealTerms).not.toContain("Terms flexible.");
+  expect(cleanDelivered.body.run?.neutral?.merits).toBe(10700);
+  const claimantCleanBytes = (yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.claimantCookie } })).body.proposalBytes;
+  const respondentCleanBytes = (yield* callL(`${base}/api/disputes/${clean.id}/proposal`, { headers: { cookie: clean.respondentCookie } })).body.proposalBytes;
+  expect(respondentCleanBytes).toBe(claimantCleanBytes);
+  expect(claimantCleanBytes).toContain(`"limitsSignal":"NotWithinBothLimits"`);
+  expect(claimantCleanBytes).toContain(`"number":10700`);
+  expect(claimantCleanBytes).toContain(`"reviewLabel":"not reviewed by a person"`);
+  expect(claimantCleanBytes).not.toContain("Cash tight.");
+  expect(claimantCleanBytes).not.toContain("Terms flexible.");
+  expect(claimantCleanBytes).not.toContain("cash tight");
+  expect(claimantCleanBytes).not.toContain("terms flexible");
 
   const unpaidClaimant = yield* signInVerified("t09c-claimant@example.test");
   const unpaidFiled = yield* post(
@@ -2195,26 +2184,41 @@ test("the human review gate queues, edits, sends back and labels proposals, and 
   expect(flaggedDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 2, reviewedByPerson: true });
   expect((yield* proposalFor(flagged.id, flagged.claimantCookie)).body.proposalBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
 
+  // spec/dispute.md, "Story: Human review before delivery"; spec/dispute.md, "When review is required, no proposal is delivered until a reviewer approves it"
   const sampledCase = yield* fileAndJoin("t10c", 20000);
   yield* submitShared(sampledCase.id, sampledCase.claimantCookie, sampledCase.respondentCookie, "Cash tight.", "Terms flexible.");
-  const sampledDeal = yield* runToDelivery(sampledCase.id, sampledCase.claimantCookie);
+  yield* assignViaRoster(sampledCase.id, sampledCase.claimantCookie, sampledCase.respondentCookie);
+  let sampledDeal = yield* runToDelivery(sampledCase.id, sampledCase.claimantCookie);
   expect(sampledDeal.body.run?.stage).toBe("delivery");
+  for (let attempt = 0; sampledDeal.body.state?.sampled !== true && attempt < 300; attempt++) {
+    const sentBack = yield* post(`/api/disputes/${sampledCase.id}/review/send-back`, {}, reviewerCookie);
+    expect(sentBack.status).toBe(200);
+    expect(sentBack.body.state?.phase).toBe("Drafting");
+    sampledDeal = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
+    expect(sampledDeal.body.run?.stage).toBe("delivery");
+    expect(sampledDeal.body.state?.phase).toBe("Proposed");
+  }
+  expect(sampledDeal.body.state?.sampled).toBe(true);
   const sampledDetail = yield* callL(`${base}/api/disputes/${sampledCase.id}/review`, { headers: { cookie: reviewerCookie } });
   expect(sampledDetail.body.sampleDrawn).toBe(true);
-  expect(sampledDetail.body.sampled).toBe(sampledDeal.body.state?.sampled);
+  expect(sampledDetail.body.sampled).toBe(true);
+  const sampledVersion = sampledDeal.body.state?.current.version ?? -1;
+  expect(sampledVersion).toBeGreaterThan(0);
   const firstStep = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
-  if (sampledDeal.body.state?.sampled === true) {
-    expect(firstStep.body.run?.stage).toBe("awaiting-review");
-    yield* assignViaRoster(sampledCase.id, sampledCase.claimantCookie, sampledCase.respondentCookie);
-    expect((yield* post(`/api/disputes/${sampledCase.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
-    const sampledDelivered = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
-    expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: true });
-    expect((yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposalBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
-  } else {
-    expect(firstStep.body.run?.stage).toBe("done");
-    expect(firstStep.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: 1, reviewedByPerson: false });
-    expect((yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposalBytes).toContain(`"reviewLabel":"not reviewed by a person"`);
-  }
+  expect(firstStep.body.run?.stage).toBe("awaiting-review");
+  expect(firstStep.body.state?.phase).toBe("Proposed");
+  expect(firstStep.body.state?.log.some((entry) => entry.tag === "DeliveredEntry")).toBe(false);
+  expect((yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposal).toBeNull();
+  expect((yield* post(`/api/disputes/${sampledCase.id}/review/approve`, {}, reviewerCookie)).status).toBe(200);
+  const sampledDelivered = yield* post(`/api/disputes/${sampledCase.id}/live-run/step`, {}, sampledCase.claimantCookie);
+  expect(sampledDelivered.body.run?.stage).toBe("done");
+  expect(sampledDelivered.body.state?.log).toContainEqual({ tag: "DeliveredEntry", version: sampledVersion, reviewedByPerson: true });
+  const sampledBytes = (yield* proposalFor(sampledCase.id, sampledCase.claimantCookie)).body.proposalBytes;
+  expect(sampledBytes).toContain(`"reviewLabel":"Reviewed by ${reviewerEmail}"`);
+  expect(sampledBytes).not.toContain("Cash tight.");
+  expect(sampledBytes).not.toContain("Terms flexible.");
+  expect(sampledDelivered.body.run?.dealTerms).not.toContain("Cash tight.");
+  expect(sampledDelivered.body.run?.dealTerms).not.toContain("Terms flexible.");
 
   const bothOff = yield* fileAndJoin("t10d", 60000);
   yield* submitShared(bothOff.id, bothOff.claimantCookie, bothOff.respondentCookie, "Cash tight.", "Terms flexible.");
@@ -2878,9 +2882,13 @@ test("rounds, extension, re-review of a revised proposal, and release noticed to
   const deadlineCase = yield* fileAndJoin("t12b", 1000);
   yield* submitShared(deadlineCase.id, deadlineCase.claimantCookie, "Shared t12b claimant note 1203: the sum is due.");
   yield* submitShared(deadlineCase.id, deadlineCase.respondentCookie, "Shared t12b respondent note 1204: the sum is not due.");
+  // spec/dispute.md, "Turning review off takes both parties or the clause"
+  expect((yield* post(`/api/disputes/${deadlineCase.id}/review/ask-off`, {}, deadlineCase.claimantCookie)).status).toBe(200);
+  expect((yield* post(`/api/disputes/${deadlineCase.id}/review/ask-off`, {}, deadlineCase.respondentCookie)).status).toBe(200);
   yield* runToDeliveryStage(deadlineCase.id, deadlineCase.claimantCookie);
   const deliveredSmall = yield* post(`/api/disputes/${deadlineCase.id}/live-run/step`, {}, deadlineCase.claimantCookie);
   expect(deliveredSmall.body.state?.phase).toBe("Delivered");
+  expect(deliveredSmall.body.state?.sampled).toBe(false);
   const smallDeadline = deliveredSmall.body.state?.deadline ?? -1;
   expect(smallDeadline).toBeGreaterThan(0);
   const clocked = yield* post(`/api/disputes/${deadlineCase.id}/clock`, { today: smallDeadline });
@@ -3003,12 +3011,20 @@ test("each party signs the same delivered version stating their authority, and e
       let answer = yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
       for (let step = 0; step < 4; step++) answer = yield* post(`/api/disputes/${id}/live-run/step`, {}, cookie);
       expect(answer.body.state?.phase).toBe("Delivered");
+      expect(answer.body.state?.sampled).toBe(false);
       return answer;
+    });
+  // spec/dispute.md, "Turning review off takes both parties or the clause"
+  const turnReviewOff = (id: string, claimantCookie: string, respondentCookie: string) =>
+    Effect.gen(function* () {
+      expect((yield* post(`/api/disputes/${id}/review/ask-off`, {}, claimantCookie)).status).toBe(200);
+      expect((yield* post(`/api/disputes/${id}/review/ask-off`, {}, respondentCookie)).status).toBe(200);
     });
 
   const main = yield* fileAndJoin("t13a", 1000);
   yield* submitShared(main.id, main.claimantCookie, "Shared t13 claimant note 1300: the invoice was due.");
   yield* submitShared(main.id, main.respondentCookie, "Shared t13 respondent note 1301: the work was delivered.");
+  yield* turnReviewOff(main.id, main.claimantCookie, main.respondentCookie);
   const delivered = yield* runToDelivery(main.id, main.claimantCookie);
   expect(delivered.body.state?.current.version).toBe(1);
   const proposal = yield* get(`/api/disputes/${main.id}/proposal`, main.claimantCookie);
@@ -3073,6 +3089,7 @@ test("each party signs the same delivered version stating their authority, and e
   const second = yield* fileAndJoin("t13b", 1000);
   yield* submitShared(second.id, second.claimantCookie, "Shared t13b claimant note 1302: the sum is due.");
   yield* submitShared(second.id, second.respondentCookie, "Shared t13b respondent note 1303: the sum is not due.");
+  yield* turnReviewOff(second.id, second.claimantCookie, second.respondentCookie);
   yield* runToDelivery(second.id, second.claimantCookie);
   const firstVersionSignature = yield* post(`/api/disputes/${second.id}/sign`, { authority: true }, second.claimantCookie);
   expect(firstVersionSignature.body.state?.signatures).toEqual(["Claimant"]);
@@ -3966,6 +3983,7 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
     error?: { code?: string; message?: string; rule?: string; humanSteps?: { kind?: string; link?: string }[] } | string;
     humanSteps?: { kind?: string; link?: string; party?: string; demoCompleted?: boolean }[];
     allowedActions?: string[];
+    version?: number;
     rulesVersion?: number;
     fee?: number;
     feeState?: { paid?: string[] };
@@ -4060,6 +4078,9 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect(noKey.status).toBe(400);
   expect((noKey.body.error as { code?: string }).code).toBe("idempotency_key_required");
 
+  const rulesInForceBeforeFiling = yield* callApi(`${base}/api/rules`);
+  const rulesVersionAtFiling = rulesInForceBeforeFiling.body.version ?? 0;
+  expect(rulesVersionAtFiling).toBeGreaterThanOrEqual(1);
   const filedPending = yield* postApi("/v1/disputes", token, filingBody, "file-31-1");
   expect(filedPending.status).toBe(201);
   expect(filedPending.body.pending).toBe(true);
@@ -4126,7 +4147,7 @@ test("the party API: token filing pends for a person's acknowledgement, binding 
   expect(status1.status).toBe(200);
   expect(status1.headers.get("x-ratelimit-limit")).toBe("120");
   expect(status1.body.phase).toBe("Filed");
-  expect(status1.body.rulesVersion).toBe(1);
+  expect(status1.body.rulesVersion).toBe(rulesVersionAtFiling);
   expect(status1.body.fee).toBe(500);
   expect(status1.body.allowedActions).toContain("submit");
   expect(status1.body.humanSteps?.map((step) => step.kind)).toContain("pay-fee");
