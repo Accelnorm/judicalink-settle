@@ -3,7 +3,7 @@ import { canAskCrossCheck, canChooseModel, canWithdrawCrossCheck, isClosed } fro
 import { modelVersion } from "../../gen/models.ts";
 import type { CitationCheck } from "../citations.ts";
 import { money, liveRunLabel } from "../helpers.tsx";
-import { Badge, Button, Section } from "../components.tsx";
+import { Button, Section } from "../components.tsx";
 import { Authorities, BigNumber, BothSides, DealTerms, DocHeader, DocSection, docStatus, Figures, ProposalDoc, Reasoning, StatusBadge } from "../proposalDocument.tsx";
 
 export function LiveRunScreen({ context }: { readonly context: ScreenContext }) {
@@ -167,7 +167,6 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
                 <ProposalDoc testId="live-proposal">
                   <DocHeader eyebrow={`Proposed settlement · version ${liveProposal.proposal.version}`} title={`Proposal version ${liveProposal.proposal.version} — the same for both parties`}>
                     <StatusBadge status={docStatus(liveRun?.review)} version={liveProposal.proposal.version} />
-                    <Badge variant={liveProposal.proposal.reviewLabel === "not reviewed by a person" ? "default" : "ok"}>{liveProposal.proposal.reviewLabel}</Badge>
                   </DocHeader>
                   {liveProposal.proposal.respondentAbsent && (
                     <p className="rounded-xl bg-warn-bg px-4 py-3 text-sm text-warn-ink">Respondent did not participate: this proposal is labelled accordingly and binds nobody while they are absent.</p>
