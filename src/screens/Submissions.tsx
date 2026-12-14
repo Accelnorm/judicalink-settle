@@ -69,7 +69,7 @@ export function SubmissionsScreen({ context }: { readonly context: ScreenContext
                 })}
               </div>
               <div
-                className={`flex flex-col gap-4 rounded-card p-6 ${subTier === "Tier3PrivateLimit" ? "on-dark bg-ink text-white [&_label]:!text-white" : "border border-line bg-card shadow-card"}`}
+                className={`flex flex-col gap-4 rounded-card p-6 ${subTier === "Tier3PrivateLimit" ? "on-dark bg-ink text-white [&_label]:text-white!" : "border border-line bg-card shadow-card"}`}
                 data-testid="submission-form"
               >
                 <h3 className="font-display text-[26px] leading-tight font-normal">Add to {tiers.find((tier) => tier.tier === subTier)?.title.toLowerCase()}</h3>
@@ -125,7 +125,7 @@ export function SubmissionsScreen({ context }: { readonly context: ScreenContext
                     className={subPrivilegeSeen ? "border-ok bg-ok-bg text-ok" : ""}
                     onClick={() => setSubPrivilegeSeen(!subPrivilegeSeen)}
                   >
-                    {subPrivilegeSeen ? "\u2713 " : ""}I have read the privilege warning above
+                    {subPrivilegeSeen && <span aria-hidden="true">{"\u2713 "}</span>}I have read the privilege warning above
                   </Button>
                   <Button
                     variant="primary"
