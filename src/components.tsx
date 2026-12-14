@@ -8,7 +8,7 @@ const buttonClasses: Record<ButtonVariant, string> = {
   secondary:
     "inline-flex min-h-11 items-center justify-center rounded-btn border border-line-2 bg-white px-4 py-2.5 text-left text-sm font-semibold text-ink hover:bg-paper disabled:opacity-40",
   danger:
-    "inline-flex min-h-12 items-center justify-center rounded-btn border border-respondent-line bg-white px-5 py-3 text-[15px] font-semibold text-respondent hover:bg-respondent-bg disabled:opacity-40",
+    "inline-flex min-h-12 items-center justify-center rounded-btn border border-respondent-line bg-white px-5 py-3 text-[15px] font-semibold text-respondent hover:bg-respondent-bg hover:text-[#9c430a] disabled:opacity-40",
 };
 
 export function Button({
