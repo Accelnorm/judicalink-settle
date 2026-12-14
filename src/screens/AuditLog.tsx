@@ -27,7 +27,7 @@ export function AuditLogScreen({ context }: { readonly context: ScreenContext })
             ) : (
               <Card className="overflow-hidden">
                 <div aria-hidden="true" className="hidden grid-cols-[4rem_8.5rem_minmax(0,1fr)] gap-4 border-b border-line bg-[#f8f9fb] px-[18px] py-3 text-xs font-semibold text-muted md:grid">
-                  <span>When</span>
+                  <span>No. / day</span>
                   <span>Actor</span>
                   <span>Action</span>
                 </div>

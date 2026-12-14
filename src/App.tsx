@@ -1730,7 +1730,7 @@ export function App() {
             <p className="flex flex-wrap items-baseline gap-2">
               <Eyebrow>Dispute</Eyebrow> <code className="text-[13px] break-all text-ink-2" data-testid="dispute-id">{id}</code>
             </p>
-            {!dispute.demo && dispute.phase !== "Draft" && (
+            {!dispute.demo && dispute.phase !== "Draft" && myRole !== undefined && (
               <Steps
                 label="Dispute progress"
                 steps={disputeSteps(dispute, myRole === "respondent" ? "Respondent" : "Claimant")}

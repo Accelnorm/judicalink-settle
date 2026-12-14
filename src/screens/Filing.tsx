@@ -91,7 +91,7 @@ export function FilingScreen({ context }: { readonly context: ScreenContext }) {
                   {token.name} — {token.access}, {token.scope === "all" ? "all my disputes" : `chosen disputes (${token.disputeIds.length})`}
                   {token.revoked ? " (revoked)" : ""}{" "}
                   {!token.revoked && (
-                    <Button variant="danger" className="min-h-9 px-3 py-1 text-[13px]" disabled={busy} onClick={() => void doRevokeToken(token.id)}>
+                    <Button className="min-h-9 px-3 py-1 text-[13px]" disabled={busy} onClick={() => void doRevokeToken(token.id)}>
                       Revoke
                     </Button>
                   )}
@@ -163,7 +163,7 @@ export function FilingScreen({ context }: { readonly context: ScreenContext }) {
             </div>
             {filingBasis === "clause" && (
               <div className="flex flex-wrap items-end gap-3">
-                <Field htmlFor="contract-file" label="Contract (upload)"><input id="contract-file" type="file" accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.docx" onChange={(e) => setContractFile(e.target.files?.[0])} />
+                <Field htmlFor="contract-file" label="Contract (upload)"><input id="contract-file" type="file" className="text-sm font-normal" accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.docx" onChange={(e) => setContractFile(e.target.files?.[0])} />
                 </Field>
                 <Field htmlFor="clause-reference" label="Identify the clause (number or words)"><input id="clause-reference" type="text" className={controlClass} value={clauseReference} onChange={(e) => setClauseReference(e.target.value)} />
                 </Field>
@@ -224,7 +224,7 @@ export function FilingScreen({ context }: { readonly context: ScreenContext }) {
             <p data-testid="filing-notice" className="rounded-xl bg-warn-bg px-[18px] py-3.5 text-sm leading-relaxed text-warn-ink">{NOTICE_TEXT}</p>
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" aria-pressed={filingNoticeSeen} className={filingNoticeSeen ? "border-ok bg-ok-bg text-ok" : ""} onClick={() => setFilingNoticeSeen(!filingNoticeSeen)}>
-                {filingNoticeSeen ? "\u2713 " : ""}I acknowledge the notice above
+                I acknowledge the notice above
               </Button>
               <Button variant="primary" type="button" disabled={busy || !filingNoticeSeen} aria-describedby={filingNoticeSeen ? undefined : "filing-hint"} onClick={() => void doFile()}>
                 File the dispute
