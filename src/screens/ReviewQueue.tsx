@@ -1,7 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { money } from "../helpers.tsx";
 import { ModeDStepScreen as ModeDStep } from "./ModeDStep.tsx";
-import { Card, Button, Section, Field } from "../components.tsx";
+import { Badge, Card, Button, Section, Field } from "../components.tsx";
 import { DealTerms, DocHeader, DocSection, ProposalDoc, StatusBadge, type DocStatus } from "../proposalDocument.tsx";
 
 export function ReviewQueueScreen({ context }: { readonly context: ScreenContext }) {
