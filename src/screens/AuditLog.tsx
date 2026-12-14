@@ -3,11 +3,12 @@ import type { ScreenContext } from "../appContext.ts";
 import { Card, PartyDot, Section } from "../components.tsx";
 import { describe } from "../helpers.tsx";
 
-type Actor = "Claimant" | "Respondent" | "Reviewer" | "Platform" | "Not recorded";
+type Actor = "Claimant" | "Respondent" | "Neutral" | "Platform" | "Operator" | "Reviewer" | "Not recorded";
 
 function actorOf(entry: Entry): Actor {
-  if ("party" in entry) return entry.party === "Respondent" ? "Respondent" : "Claimant";
-  if ("signer" in entry) return entry.signer === "Respondent" ? "Respondent" : "Claimant";
+  if (entry.tag === "PaidEntry" || entry.tag === "FailureNoticeEntry") return entry.party;
+  if (entry.tag === "SignedEntry") return entry.signer;
+  if (entry.tag === "CompanyVerifiedEntry") return "Platform";
   if (entry.tag === "FiledEntry") return "Claimant";
   if (entry.tag === "AgreedEntry" || entry.tag === "JoinedEntry") return "Respondent";
   if (entry.tag === "ReviewEntry" || entry.tag === "SentBackEntry") return "Reviewer";

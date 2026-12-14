@@ -149,7 +149,7 @@ export function ClauseBuilderScreen({ context }: { readonly context: ScreenConte
             <p data-testid="platform-rules-version" className="text-[13px] leading-normal text-muted">
               {version !== undefined ? (
                 <>
-                  <a href="#platform-rules">Platform Rules version {version}</a> is in force.{" "}
+                  <a href="#platform-rules" onClick={(event) => { event.preventDefault(); document.getElementById("platform-rules")?.scrollIntoView(); }}>Platform Rules version {version}</a> is in force.{" "}
                 </>
               ) : (
                 ""

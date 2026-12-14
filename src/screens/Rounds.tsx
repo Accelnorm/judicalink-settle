@@ -102,19 +102,19 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                             The sealed record was released ({sealedView.releaseReason === "TribunalOrder" ? "tribunal's order after the merits" : "both parties' joint request"}).
                           </p>
                           {(releasedProposalBytes ?? sealedView.proposalBytes) !== undefined && (
-                            <pre style={{ whiteSpace: "pre-wrap" }} data-testid="released-proposal">{releasedProposalBytes ?? sealedView.proposalBytes}</pre>
+                            <pre style={{ whiteSpace: "pre-wrap" }} className="break-all" data-testid="released-proposal">{releasedProposalBytes ?? sealedView.proposalBytes}</pre>
                           )}
                         </div>
                       ) : (
                         <div className="flex flex-col gap-2">
-                          <p data-testid="sealed-record-hash">
+                          <p data-testid="sealed-record-hash" className="break-all">
                             Salted seal hash: {sealedView.hashHex}. Timestamped by {sealedView.tsaAuthorities.join(" and ")}
                             {sealedView.devFakeTsa ? " (local dev fake authorities in this build; the real public timestamping authorities are an owner setup step)" : ""}.
                           </p>
                           {sealedView.anchors.length > 0 ? (
                             <ul className="list-disc pl-6" data-testid="sealed-anchors">
                               {sealedView.anchors.map((anchor) => (
-                                <li key={`${anchor.chain}:${anchor.tx}`}>{anchor.chain} anchor by {anchor.party}: {anchor.tx} (finalized, carrying exactly the seal hash)</li>
+                                <li key={`${anchor.chain}:${anchor.tx}`}>{anchor.chain} anchor by {anchor.party}: <code className="break-all">{anchor.tx}</code> (finalized, carrying exactly the seal hash)</li>
                               ))}
                             </ul>
                           ) : (
@@ -166,7 +166,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                               Dev only: fake-wallet Solana anchor
                             </Button>
                           </div>
-                          {anchorBuildText !== undefined && <pre style={{ whiteSpace: "pre-wrap" }} data-testid="anchor-build">{anchorBuildText}</pre>}
+                          {anchorBuildText !== undefined && <pre style={{ whiteSpace: "pre-wrap" }} className="break-all" data-testid="anchor-build">{anchorBuildText}</pre>}
                           <label htmlFor="anchor-tx-id">
                             Transaction id from your own wallet ({anchorChain})
                             <input

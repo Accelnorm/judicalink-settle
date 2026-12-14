@@ -107,7 +107,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                 ) : (
                   <div className="flex flex-col gap-2">
                     <p>
-                      Signed settlement agreement (SHA-256 <code data-testid="agreement-hash">{settlementAgreement.hash}</code>), the same for either
+                      Signed settlement agreement (SHA-256 <code data-testid="agreement-hash" className="break-all">{settlementAgreement.hash}</code>), the same for either
                       party:
                     </p>
                     <div>
@@ -115,7 +115,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                         Download the signed agreement
                       </Button>
                     </div>
-                    <pre data-testid="settlement-agreement" style={{ whiteSpace: "pre-wrap" }}>
+                    <pre data-testid="settlement-agreement" className="break-all" style={{ whiteSpace: "pre-wrap" }}>
                       {settlementAgreement.text}
                     </pre>
                   </div>
@@ -128,13 +128,13 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                 ) : (
                   <div className="flex flex-col gap-2">
                     <p>
-                      Arbitration award signed by {awardView.arbitratorName} (SHA-256 <code data-testid="award-hash">{awardView.hash}</code>), seat{" "}
+                      Arbitration award signed by {awardView.arbitratorName} (SHA-256 <code data-testid="award-hash" className="break-all">{awardView.hash}</code>), seat{" "}
                       {awardView.seat}, the same for either party:
                     </p>
                     {awardView.respondentAbsent && (
                       <p data-testid="award-absent-label">Respondent did not participate: this award was decided on the evidence, never by default.</p>
                     )}
-                    <pre data-testid="mode-d-award" style={{ whiteSpace: "pre-wrap" }}>
+                    <pre data-testid="mode-d-award" className="break-all" style={{ whiteSpace: "pre-wrap" }}>
                       {awardView.text}
                     </pre>
                   </div>

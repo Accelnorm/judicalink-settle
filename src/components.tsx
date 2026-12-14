@@ -89,7 +89,7 @@ export function Field({
   readonly children?: ReactNode;
 }) {
   return (
-    <label htmlFor={htmlFor} className={`flex flex-col gap-1.5 text-[13px] font-semibold text-ink ${className}`.trim()}>
+    <label htmlFor={htmlFor} className={`flex min-w-0 flex-col gap-1.5 text-[13px] font-semibold text-ink ${className}`.trim()}>
       {label}
       {children}
     </label>
@@ -139,7 +139,7 @@ export function Eyebrow({
 }
 
 /** The one look for text inputs, selects and textareas on light surfaces. */
-export const controlClass = "rounded-btn border border-line-2 bg-white px-3 py-2.5 text-sm font-normal text-ink";
+export const controlClass = "w-full max-w-full min-w-0 rounded-btn border border-line-2 bg-white px-3 py-2.5 text-sm font-normal text-ink";
 
 export type StepState = "done" | "now" | "todo";
 

@@ -137,6 +137,10 @@ import { DemoRunScreen } from "./screens/DemoRun.tsx";
 import { AuditLogScreen } from "./screens/AuditLog.tsx";
 export { describe } from "./helpers.tsx";
 const idFromHash = () => (/^#([0-9a-f]{64})$/.exec(location.hash)?.[1]);
+const sectionClick = (sectionId: string) => (event: { preventDefault: () => void }) => {
+  event.preventDefault();
+  document.getElementById(sectionId)?.scrollIntoView();
+};
 
 
 /**
@@ -1683,11 +1687,11 @@ export function App() {
             Judicalink Settle
           </h1>
           <nav aria-label="Main" className="flex flex-grow flex-wrap gap-[22px] text-sm">
-            <a className="text-soft no-underline hover:text-white" href="#demo-cases">Demo</a>
-            <a className="text-soft no-underline hover:text-white" href="#dispute-state">Dispute</a>
-            <a className="text-soft no-underline hover:text-white" href="#submissions">Submission</a>
-            <a className="text-soft no-underline hover:text-white" href="#review-queue">Neutral review</a>
-            <a className="text-soft no-underline hover:text-white" href="#clause-builder">Clause builder</a>
+            <a className="text-soft no-underline hover:text-white" href="#demo-cases" onClick={sectionClick("demo-cases")}>Demo</a>
+            <a className="text-soft no-underline hover:text-white" href="#dispute-state" onClick={sectionClick("dispute-state")}>Dispute</a>
+            <a className="text-soft no-underline hover:text-white" href="#submissions" onClick={sectionClick("submissions")}>Submission</a>
+            <a className="text-soft no-underline hover:text-white" href="#review-queue" onClick={sectionClick("review-queue")}>Neutral review</a>
+            <a className="text-soft no-underline hover:text-white" href="#clause-builder" onClick={sectionClick("clause-builder")}>Clause builder</a>
           </nav>
           {signedIn?.role === "reviewer" ? (
             <p className="flex items-center gap-2 text-[13px] text-soft">
