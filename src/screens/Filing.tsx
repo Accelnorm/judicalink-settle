@@ -3,11 +3,11 @@ import { QUOTED } from "../../gen/fees.ts";
 import { NOTICE_TEXT } from "../uploads.ts";
 import { Button, Card, controlClass, Emulated, Section, Field, Eyebrow, PartyDot, Steps } from "../components.tsx";
 
-export function FilingScreen({ context }: { readonly context: ScreenContext }) {
-  const { busy, account, signedIn, accountEmail, setAccountEmail, accountPassword, setAccountPassword, inbox, dashboard, apiTokens, tokenName, setTokenName, tokenAccess, setTokenAccess, tokenScope, setTokenScope, tokenDisputes, setTokenDisputes, tokenSecretOnce, tokenMessage, rulesVersion, accountMessage, filingKind, setFilingKind, claimantName, setClaimantName, claimantCompany, setClaimantCompany, respondentCompany, setRespondentCompany, relatedEntities, setRelatedEntities, respondentName, setRespondentName, respondentEmail, setRespondentEmail, claimantPlace, setClaimantPlace, respondentPlace, setRespondentPlace, filingAmount, setFilingAmount, filingBasis, setFilingBasis, filingMode, setFilingMode, filingCostPenalty, setFilingCostPenalty, filingFeeAllocation, setFilingFeeAllocation, filingClauseModel, setFilingClauseModel, filingReview, setFilingReview, filingSeat, setFilingSeat, filingCaSafeguards, setFilingCaSafeguards, clauseReference, setClauseReference, setContractFile, filingNoticeSeen, setFilingNoticeSeen, filingMessage, doSignUp, doLogIn, doLogOut, showInbox, doVerify, doFile, doCreateToken, doRevokeToken } = context;
+export function FilingScreen({ context, titleLevel = 2 }: { readonly context: ScreenContext; readonly titleLevel?: 1 | 2 }) {
+  const { busy, account, signedIn, accountEmail, setAccountEmail, accountPassword, setAccountPassword, inbox, dashboard, apiTokens, tokenName, setTokenName, tokenAccess, setTokenAccess, tokenScope, setTokenScope, tokenDisputes, setTokenDisputes, tokenSecretOnce, tokenMessage, rulesVersion, accountMessage, filingKind, setFilingKind, claimantName, setClaimantName, claimantCompany, setClaimantCompany, respondentCompany, setRespondentCompany, relatedEntities, setRelatedEntities, respondentName, setRespondentName, respondentEmail, setRespondentEmail, claimantPlace, setClaimantPlace, respondentPlace, setRespondentPlace, filingAmount, setFilingAmount, filingBasis, setFilingBasis, filingMode, setFilingMode, filingCostPenalty, setFilingCostPenalty, filingFeeAllocation, setFilingFeeAllocation, filingClauseModel, setFilingClauseModel, filingReview, setFilingReview, filingSeat, setFilingSeat, filingCaSafeguards, setFilingCaSafeguards, clauseReference, setClauseReference, setContractFile, filingNoticeSeen, setFilingNoticeSeen, filingMessage, openDispute, doSignUp, doLogIn, doLogOut, showInbox, doVerify, doFile, doCreateToken, doRevokeToken } = context;
   return (
     <>
-      <Section label="Account and filing" className="flex flex-col gap-4" title="File a real dispute">
+      <Section label="Account and filing" className="flex flex-col gap-4" title="File a real dispute" titleLevel={titleLevel}>
         <Eyebrow>Real dispute</Eyebrow>
         <p>
           {rulesVersion !== undefined ? `Platform Rules v${rulesVersion} are in force; a filing pins the version in force and it never changes. ` : ""}
@@ -256,6 +256,17 @@ export function FilingScreen({ context }: { readonly context: ScreenContext }) {
                     {entry.role === "respondent" && entry.respondentPaid === true ? ", your share paid" : ""}
                     {entry.role !== "respondent" && entry.claimantPaid === true ? ", your share paid" : ""}
                     </span>
+                    <a
+                      href={`/disputes/${entry.id}`}
+                      className="shrink-0 text-xs font-semibold"
+                      onClick={(event) => {
+                        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        openDispute(entry.id);
+                      }}
+                    >
+                      Open
+                    </a>
                   </li>
                 ))}
               </ul>

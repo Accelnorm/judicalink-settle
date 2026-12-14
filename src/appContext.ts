@@ -256,6 +256,8 @@ export interface ScreenContext {
   readonly humanStepText: (value: unknown) => string | undefined;
   readonly humanStepActionLabel: string;
   readonly run: (work: () => Promise<void>) => Promise<void>;
+  readonly navigate: (path: string) => void;
+  readonly openDispute: (disputeId: string) => void;
   readonly open: () => Promise<void>;
   readonly take: (step: Step) => Promise<void>;
   readonly refreshDashboard: () => Promise<void>;
@@ -289,6 +291,7 @@ export interface ScreenContext {
   readonly doLoadAgreement: () => Promise<void>;
   readonly downloadAgreement: () => void;
   readonly doLoadReview: () => Promise<void>;
+  readonly doLoadReviewQueue: () => Promise<void>;
   readonly doApproveReview: () => Promise<void>;
   readonly doSendBackReview: () => Promise<void>;
   readonly doAwardStep: (step: (id: string) => Promise<{ state: Dispute; award: AwardView | null }>, message: string) => Promise<void>;

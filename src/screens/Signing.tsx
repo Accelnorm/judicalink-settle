@@ -111,7 +111,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                       party:
                     </p>
                     <div>
-                      <Button type="button" data-testid="download-agreement" onClick={downloadAgreement}>
+                      <Button type="button" data-testid="download-agreement" disabled={busy} onClick={downloadAgreement}>
                         Download the signed agreement
                       </Button>
                     </div>

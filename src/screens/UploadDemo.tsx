@@ -6,10 +6,10 @@ const darkFieldLabel = "flex flex-col gap-1.5 text-[13px] font-semibold text-whi
 const darkInput = "rounded-btn border border-night-line bg-night-2 px-3 py-2 font-normal text-white placeholder:text-soft focus-visible:outline-white";
 
 export function UploadDemoScreen({ context }: { readonly context: ScreenContext }) {
-  const { dispute, demoRun, busy, files, setFiles, amountText, setAmountText, language, setLanguage, uploader, setUploader, noticeSeen, setNoticeSeen, privilegeSeen, setPrivilegeSeen, uploadsOn, uploadSwitchText, uploadOwn } = context;
+  const { demoRun, busy, files, setFiles, amountText, setAmountText, language, setLanguage, uploader, setUploader, noticeSeen, setNoticeSeen, privilegeSeen, setPrivilegeSeen, uploadsOn, uploadSwitchText, uploadOwn } = context;
   return (
     <>
-      {(dispute === undefined || dispute.phase === "Draft") && demoRun === undefined && (
+      {demoRun === undefined && (
         <Section label="Upload your own dispute" className="flex flex-col gap-3" title="Upload your own dispute — demo">
           <div className="flex flex-col gap-5 rounded-card bg-ink p-6 text-white shadow-card sm:p-8">
             <p>
