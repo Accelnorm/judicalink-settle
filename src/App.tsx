@@ -1759,7 +1759,7 @@ export function App() {
           <NeutralChoiceScreen context={screenContext} />
           <ReviewQueueScreen context={screenContext} />
           <DemoRunScreen context={screenContext} />
-          <Section label="Events" className={`${panel} flex-row flex-wrap gap-2`}>
+          <Section label="Events" className="flex flex-row flex-wrap gap-2 rounded-card border border-line bg-card p-6 shadow-card sm:p-8">
             {shownSteps.map((step) => (
               <Button
                 key={step.label}

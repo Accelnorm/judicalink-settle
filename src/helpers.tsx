@@ -85,6 +85,6 @@ export function disputeSteps(d: Dispute, me: submissions_Actor): { readonly labe
     d.phase === "Settled" || d.phase === "Awarded",
   ];
   const labels = ["Filed", "Your share paid", "Respondent served", "Joined", "Proposal delivered", "Signed or awarded"];
-  const now = reached.indexOf(false);
+  const now = d.phase === "Released" ? -1 : reached.indexOf(false);
   return labels.map((label, index) => ({ label, state: reached[index] ? "done" : index === now ? "now" : "todo" }));
 }

@@ -3,7 +3,7 @@ import type { ScreenContext } from "../appContext.ts";
 import { Card, PartyDot, Section } from "../components.tsx";
 import { describe } from "../helpers.tsx";
 
-type Actor = "Claimant" | "Respondent" | "Reviewer" | "Platform";
+type Actor = "Claimant" | "Respondent" | "Reviewer" | "Platform" | "Not recorded";
 
 function actorOf(entry: Entry): Actor {
   if ("party" in entry) return entry.party === "Respondent" ? "Respondent" : "Claimant";
@@ -11,7 +11,8 @@ function actorOf(entry: Entry): Actor {
   if (entry.tag === "FiledEntry") return "Claimant";
   if (entry.tag === "AgreedEntry" || entry.tag === "JoinedEntry") return "Respondent";
   if (entry.tag === "ReviewEntry" || entry.tag === "SentBackEntry") return "Reviewer";
-  return "Platform";
+  if (entry.tag === "ServiceProofEntry") return "Platform";
+  return "Not recorded";
 }
 
 const when = (entry: Entry): string => ("day" in entry ? `day ${entry.day}` : "");
