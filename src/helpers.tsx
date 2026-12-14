@@ -58,10 +58,16 @@ export function liveRunLabel(run: LiveRun): string {
 export function citationList(checks: readonly CitationCheck[]) {
   if (checks.length === 0) return null;
   return (
-    <ul className="list-disc pl-6" data-testid="legal-citation-list">
+    <ul className="flex flex-col" data-testid="legal-citation-list">
       {checks.map((check) => (
-        <li key={`${check.source}:${check.citation}`}>
-          {check.citation} — <strong>{citationLabel(check)}</strong>
+        <li key={`${check.source}:${check.citation}`} className="flex flex-col items-start gap-2 border-b border-line py-3 last:border-b-0">
+          <cite className="font-doc text-[15px] not-italic">{check.citation}</cite>
+          <span className="sr-only"> — </span>
+          <strong
+            className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${citationLabel(check) === "checked" ? "bg-ok-bg text-ok" : "bg-warn-bg text-warn"}`}
+          >
+            {citationLabel(check)}
+          </strong>
         </li>
       ))}
     </ul>
