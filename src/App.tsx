@@ -718,6 +718,7 @@ export function App() {
       });
       setId(filed.id);
       opened.current = filed.id;
+      clearDisputeState();
       setDispute(filed.state);
       const filedTerms = filed.state.terms;
       const clauseModelLabel =
@@ -1312,10 +1313,12 @@ export function App() {
   // The advocates and the neutral step run as separate requests, one after another, so the page stays free to
   // show each answer as it arrives instead of waiting on one long run. Each step's answer replaces the last.
   const continueDemo = async (forId: string, first: DemoRun) => {
+    if (opened.current !== forId) return;
     let currentRun = first;
     setDemoRun(currentRun);
     while (currentRun.stage !== "done") {
       const progress = await stepDemo(forId);
+      if (opened.current !== forId) return;
       changes.current += 1;
       currentRun = progress.run;
       setDispute(progress.state);
@@ -1331,11 +1334,14 @@ export function App() {
         const made = await create();
         targetId = made.id;
         targetState = made.state;
+        opened.current = made.id;
+        clearDisputeState();
         setId(made.id);
         setDispute(made.state);
         setDemoRun(undefined);
       }
       const started = await startDemo(targetId, demo.id);
+      if (opened.current !== targetId) return;
       changes.current += 1;
       setDispute(started.state);
       opened.current = targetId;
@@ -1357,6 +1363,8 @@ export function App() {
         const made = await create();
         targetId = made.id;
         targetState = made.state;
+        opened.current = made.id;
+        clearDisputeState();
         setId(made.id);
         setDispute(made.state);
         setDemoRun(undefined);
@@ -1374,6 +1382,7 @@ export function App() {
       setDeletionLog(reply.deletionLog);
       setUploadStatus({ uploads: reply.uploads, notice: reply.notice, privilegeWarning: reply.privilegeWarning });
       const started = await startUploadDemo(targetId);
+      if (opened.current !== targetId) return;
       changes.current += 1;
       setDispute(started.state);
       opened.current = targetId;
@@ -2004,6 +2013,15 @@ export function App() {
               </Badge>
             )}
           </Section>
+          {!dispute.demo && signedIn === undefined && (
+            <Section label="Sign in" className={panel}>
+              <p>Sign in to act on this dispute.</p>
+              <p>
+                <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">Sign in on the File a dispute page</a>{" "}
+                <span className="text-ink-2">— then open this dispute from your list there.</span>
+              </p>
+            </Section>
+          )}
           <PaymentScreen context={screenContext} />
           <ServiceScreen context={screenContext} />
           <RespondentNoticeScreen context={screenContext} />
