@@ -131,8 +131,8 @@ export function ClauseBuilderScreen({ context }: { readonly context: ScreenConte
               </Button>
             </div>
             {clauseCopied !== undefined && (
-              <p role="status" data-testid="clause-copy-result" className="rounded-xl bg-ok-bg px-4 py-3 text-sm text-ok">
-                <span aria-hidden="true">{"✓ "}</span>
+              <p role="status" data-testid="clause-copy-result" className={`rounded-xl px-4 py-3 text-sm ${clauseCopied.startsWith("Copied") ? "bg-ok-bg text-ok" : "bg-warn-bg text-warn"}`}>
+                {clauseCopied.startsWith("Copied") && <span aria-hidden="true">{"✓ "}</span>}
                 {clauseCopied}
               </p>
             )}
