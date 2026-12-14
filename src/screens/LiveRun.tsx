@@ -1,9 +1,10 @@
 import type { ScreenContext } from "../appContext.ts";
 import { canAskCrossCheck, canChooseModel, canWithdrawCrossCheck, isClosed } from "../../gen/dispute.ts";
 import { modelVersion } from "../../gen/models.ts";
-import { presentsAsEstablished, type CitationCheck } from "../citations.ts";
-import { money, liveRunLabel, citationList } from "../helpers.tsx";
-import { Card, Button, Section, PartyDot } from "../components.tsx";
+import type { CitationCheck } from "../citations.ts";
+import { money, liveRunLabel } from "../helpers.tsx";
+import { Badge, Button, Section } from "../components.tsx";
+import { Authorities, BigNumber, BothSides, DealTerms, DocHeader, DocSection, docStatus, Figures, ProposalDoc, Reasoning, StatusBadge } from "../proposalDocument.tsx";
 
 export function LiveRunScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, scoped, liveRun, geminiAllowed, liveProposal, liveMessage, isFiledReal, myRole, doStartLive, doStepLive, doFlagForReview, doAskReviewOff, doChooseModel, doAskCrossCheck, doWithdrawCrossCheck } = context;
@@ -156,71 +157,47 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
                   The check is not a proof that no tier 2 text leaked.
                 </p>
               )}
-              {liveRun?.claimantCase !== undefined && (
-                <article>
-                  <h3 className="font-semibold"><PartyDot party="claimant" /> Claimant merits case (built from tier 1 only)</h3>
-                  <p>{liveRun.claimantCase.text}</p>
-                  <p>Cites evidence: {liveRun.claimantCase.evidence.join(", ")}</p>
-                </article>
-              )}
-              {liveRun?.respondentCase !== undefined && (
-                <article>
-                  <h3 className="font-semibold"><PartyDot party="respondent" /> Respondent merits case (built from tier 1 only)</h3>
-                  <p>{liveRun.respondentCase.text}</p>
-                  <p>Cites evidence: {liveRun.respondentCase.evidence.join(", ")}</p>
-                </article>
-              )}
+              <BothSides
+                claimant={liveRun?.claimantCase}
+                respondent={liveRun?.respondentCase}
+                claimantHeading="Claimant merits case (built from tier 1 only)"
+                respondentHeading="Respondent merits case (built from tier 1 only)"
+              />
               {liveProposal?.proposal !== null && liveProposal?.proposal !== undefined && (
-                <Card as="article" data-testid="live-proposal" className="flex flex-col gap-2 p-3">
-                  <h3 className="font-semibold">Proposal version {liveProposal.proposal.version} — the same for both parties</h3>
-                  <p>
-                    This proposal content is stored once and served byte-identically to both parties. Its SHA-256 hash:{" "}
-                    <code data-testid="proposal-hash">{liveProposal.hash}</code>
+                <ProposalDoc testId="live-proposal">
+                  <DocHeader eyebrow={`Proposed settlement · version ${liveProposal.proposal.version}`} title={`Proposal version ${liveProposal.proposal.version} — the same for both parties`}>
+                    <StatusBadge status={docStatus(liveRun?.review)} version={liveProposal.proposal.version} />
+                    <Badge variant={liveProposal.proposal.reviewLabel === "not reviewed by a person" ? "default" : "ok"}>{liveProposal.proposal.reviewLabel}</Badge>
+                  </DocHeader>
+                  {liveProposal.proposal.respondentAbsent && (
+                    <p className="rounded-xl bg-warn-bg px-4 py-3 text-sm text-warn-ink">Respondent did not participate: this proposal is labelled accordingly and binds nobody while they are absent.</p>
+                  )}
+                  <BigNumber label="Merits number" value={liveProposal.proposal.merits.number} testId="live-merits" />
+                  <Figures
+                    items={[
+                      ["Chance of the claimant prevailing", `${liveProposal.proposal.merits.chancePercent}%`],
+                      ["Damages if the claimant prevails", money(liveProposal.proposal.merits.damages)],
+                      ["Claimant's expected costs", money(liveProposal.proposal.merits.claimantCosts)],
+                      ["Respondent's expected costs", money(liveProposal.proposal.merits.respondentCosts)],
+                      [
+                        "Time adjustment",
+                        liveProposal.proposal.merits.timeAdjustment < 0
+                          ? `less ${money(-liveProposal.proposal.merits.timeAdjustment)}`
+                          : money(liveProposal.proposal.merits.timeAdjustment),
+                      ],
+                    ]}
+                  />
+                  <Reasoning text={liveProposal.proposal.merits.reasoning} testId="live-reasoning" />
+                  <p data-testid="live-limits-signal" className="rounded-xl bg-ink px-4 py-3 text-sm text-soft">
+                    Limits signal:{" "}
+                    <strong className="text-white">{liveProposal.proposal.limitsSignal === "WithinBothLimits" ? "within both private limits" : "not within both private limits"}</strong> — boolean
+                    only, no amount is shown to either party, and both parties see this same wording.
                   </p>
-                  {liveProposal.proposal.respondentAbsent && <p>Respondent did not participate: this proposal is labelled accordingly and binds nobody while they are absent.</p>}
-                  <p data-testid="review-label">
-                    Review label: <strong>{liveProposal.proposal.reviewLabel}</strong> — this label is inside the canonical proposal bytes, so both parties receive the same one.
-                  </p>
-                  <p data-testid="cross-check-statement">
-                    Cross-check:{" "}
-                    <strong>
-                      {liveProposal.proposal.crossCheckRan
-                        ? liveProposal.proposal.escalated
-                          ? "a second model checked this proposal and the gap between the two merits numbers escalated it to a human reviewer before approval"
-                          : "a second model checked this proposal and did not escalate it"
-                        : "no second-model cross-check ran on this proposal"}
-                    </strong>{" "}
-                    — this statement is inside the canonical proposal bytes, so both parties receive the same one, and no second merits number is in it.
-                  </p>
-                  <p>
-                    Merits number: <strong data-testid="live-merits">{money(liveProposal.proposal.merits.number)}</strong>
-                  </p>
-                  <ul className="list-disc pl-6">
-                    <li>Chance of the claimant prevailing: {liveProposal.proposal.merits.chancePercent}%</li>
-                    <li>Damages if the claimant prevails: {money(liveProposal.proposal.merits.damages)}</li>
-                    <li>Claimant&apos;s expected costs: {money(liveProposal.proposal.merits.claimantCosts)}</li>
-                    <li>Respondent&apos;s expected costs: {money(liveProposal.proposal.merits.respondentCosts)}</li>
-                    <li>
-                      Time adjustment:{" "}
-                      {liveProposal.proposal.merits.timeAdjustment < 0
-                        ? `less ${money(-liveProposal.proposal.merits.timeAdjustment)}`
-                        : money(liveProposal.proposal.merits.timeAdjustment)}
-                    </li>
-                  </ul>
-                  <div data-testid="live-reasoning">
-                    {liveProposal.proposal.merits.reasoning.split("\n").map((line, index) => (
-                      <p key={index}>{line}</p>
-                    ))}
-                  </div>
-                  <div>
-                    <h4 className="font-semibold">Deal terms</h4>
-                    <p className="whitespace-pre-wrap" data-testid="live-deal-terms">
-                      {liveProposal.proposal.dealTerms}
-                    </p>
-                  </div>
-                  <div>
-                    <h4 className="font-semibold">Evidence the merits number cites (all on the shared record)</h4>
-                    <ul className="list-disc pl-6" data-testid="live-evidence">
+                  <DocSection title="Deal terms">
+                    <DealTerms text={liveProposal.proposal.dealTerms} testId="live-deal-terms" />
+                  </DocSection>
+                  <DocSection title="Evidence the merits number cites (all on the shared record)">
+                    <ul className="flex flex-col gap-1.5 text-[15px] text-ink-2" data-testid="live-evidence">
                       {liveProposal.proposal.evidence.map((evidenceId) => {
                         const item = scoped?.submissions.find((entry) => entry.id === evidenceId && entry.tier === "Tier1Shared");
                         return (
@@ -231,41 +208,39 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
                         );
                       })}
                     </ul>
-                  </div>
-                  <div data-testid="live-citations">
-                    <h4 className="font-semibold">Legal citations in this proposal, checked before it was shown</h4>
-                    {liveProposal.proposal.citations.length === 0 ? (
-                      <p>No legal citations were cited.</p>
-                    ) : (
-                      citationList(
-                        liveProposal.proposal.citations.map((check) => ({
-                          citation: check.citation,
-                          source: "neutral" as CitationCheck["source"],
-                          result: check.result as CitationCheck["result"],
-                          shown: check.shown as CitationCheck["shown"],
-                        })),
-                      )
-                    )}
-                    {liveProposal.proposal.citations.length > 0 &&
-                      (presentsAsEstablished(
-                        liveProposal.proposal.citations.map((check) => ({
-                          citation: check.citation,
-                          source: "neutral" as CitationCheck["source"],
-                          result: check.result as CitationCheck["result"],
-                          shown: check.shown as CitationCheck["shown"],
-                        })),
-                      ) ? (
-                        <p>Every legal citation above was verified, so this proposal presents them as established law.</p>
-                      ) : (
-                        <p>Not every legal citation was verified. Unverified citations are flagged above and are not presented as established law.</p>
-                      ))}
-                  </div>
-                  <p data-testid="live-limits-signal">
-                    Limits signal:{" "}
-                    {liveProposal.proposal.limitsSignal === "WithinBothLimits" ? "within both private limits" : "not within both private limits"} — boolean
-                    only, no amount is shown to either party, and both parties see this same wording.
-                  </p>
-                </Card>
+                  </DocSection>
+                  <DocSection title="Authorities cited" aside="Legal citations in this proposal, checked before it was shown">
+                    <Authorities
+                      testId="live-citations"
+                      checks={liveProposal.proposal.citations.map((check) => ({
+                        citation: check.citation,
+                        source: "neutral" as CitationCheck["source"],
+                        result: check.result as CitationCheck["result"],
+                        shown: check.shown as CitationCheck["shown"],
+                      }))}
+                    />
+                  </DocSection>
+                  <footer className="flex flex-col gap-2 border-t border-line pt-4 text-[13px] leading-normal text-muted">
+                    <p data-testid="review-label">
+                      Review label: <strong className="text-ink">{liveProposal.proposal.reviewLabel}</strong> — this label is inside the canonical proposal bytes, so both parties receive the same one.
+                    </p>
+                    <p data-testid="cross-check-statement">
+                      Cross-check:{" "}
+                      <strong className="text-ink">
+                        {liveProposal.proposal.crossCheckRan
+                          ? liveProposal.proposal.escalated
+                            ? "a second model checked this proposal and the gap between the two merits numbers escalated it to a human reviewer before approval"
+                            : "a second model checked this proposal and did not escalate it"
+                          : "no second-model cross-check ran on this proposal"}
+                      </strong>{" "}
+                      — this statement is inside the canonical proposal bytes, so both parties receive the same one, and no second merits number is in it.
+                    </p>
+                    <p>
+                      This proposal content is stored once and served byte-identically to both parties. Its SHA-256 hash:{" "}
+                      <code data-testid="proposal-hash" className="break-all">{liveProposal.hash}</code>
+                    </p>
+                  </footer>
+                </ProposalDoc>
               )}
             </Section>
           )}

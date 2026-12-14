@@ -1,7 +1,9 @@
 import type { ScreenContext } from "../appContext.ts";
 import { money } from "../helpers.tsx";
 import { ModeDStepScreen as ModeDStep } from "./ModeDStep.tsx";
-import { Card, Button, Section, Field } from "../components.tsx";
+import { Badge, Card, Button, Section, Field } from "../components.tsx";
+import type { CitationCheck } from "../citations.ts";
+import { Authorities, BigNumber, DealTerms, DocHeader, DocSection, ProposalDoc, Reasoning, StatusBadge } from "../proposalDocument.tsx";
 
 export function ReviewQueueScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, reviewQueue, reviewDetail, reviewEditDealTerms, setReviewEditDealTerms, reviewEditReasoning, setReviewEditReasoning, reviewMessage, doLoadReview, doApproveReview, doSendBackReview } = context;
@@ -53,13 +55,28 @@ export function ReviewQueueScreen({ context }: { readonly context: ScreenContext
                   )}
                   {reviewDetail.original !== null && (
                     <>
-                      <div>
-                        <h4 className="font-semibold">The AI original (preserved in the audit record)</h4>
-                        <p className="whitespace-pre-wrap" data-testid="review-original-deal-terms">
-                          {reviewDetail.original.dealTerms}
-                        </p>
-                        <p>Original bytes hash: <code>{reviewDetail.originalHash}</code></p>
-                      </div>
+                      <ProposalDoc>
+                        <DocHeader eyebrow={`Proposed settlement · version ${reviewDetail.original.version}`} title="The AI original (preserved in the audit record)">
+                          <StatusBadge status="awaiting human review" version={reviewDetail.original.version} />
+                          <Badge>{reviewDetail.original.reviewLabel}</Badge>
+                        </DocHeader>
+                        <BigNumber label="Merits number" value={reviewDetail.original.merits.number} />
+                        <Reasoning text={reviewDetail.original.merits.reasoning} />
+                        <DocSection title="Deal terms">
+                          <DealTerms text={reviewDetail.original.dealTerms} testId="review-original-deal-terms" />
+                        </DocSection>
+                        <DocSection title="Authorities cited">
+                          <Authorities
+                            checks={reviewDetail.original.citations.map((check) => ({
+                              citation: check.citation,
+                              source: "neutral" as CitationCheck["source"],
+                              result: check.result as CitationCheck["result"],
+                              shown: check.shown as CitationCheck["shown"],
+                            }))}
+                          />
+                        </DocSection>
+                        <p className="border-t border-line pt-4 text-[13px] text-muted">Original bytes hash: <code className="break-all">{reviewDetail.originalHash}</code></p>
+                      </ProposalDoc>
                       <Field htmlFor="review-edit-deal-terms" label="Edited deal terms (optional; blank keeps the original)"><textarea id="review-edit-deal-terms" rows={3} className="block w-full rounded border px-2 py-1" value={reviewEditDealTerms} onChange={(e) => setReviewEditDealTerms(e.target.value)} />
                       </Field>
                       <Field htmlFor="review-edit-reasoning" label="Edited reasoning (optional; blank keeps the original)"><textarea id="review-edit-reasoning" rows={3} className="block w-full rounded border px-2 py-1" value={reviewEditReasoning} onChange={(e) => setReviewEditReasoning(e.target.value)} />
