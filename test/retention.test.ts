@@ -538,6 +538,8 @@ describe("retention after close", () => {
   it("fails closed without a KEK secret in a production stage, and takes the labelled dev KEK only in dev and test stages", async () => {
     expect(() => documentKekConfigFromEnv("production", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
     expect(() => documentKekConfigFromEnv("staging", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(() => documentKekConfigFromEnv("pr-42", {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
+    expect(documentKekConfigFromEnv("production", { DOCUMENT_KEK_V01_SECRET: "kept", DOCUMENT_KEK_V2_SECRET: "current" })).toEqual({ currentVersion: "v2", secrets: { v2: "current" } });
     expect(() => documentKekConfigFromEnv(undefined, {})).toThrow(/DOCUMENT_KEK_V1_SECRET/);
     expect(() => documentKekConfigFromEnv("production", { DOCUMENT_KEK_V1_SECRET: "   " })).toThrow(/DOCUMENT_KEK_V1_SECRET/);
     expect(documentKekConfigFromEnv("production", { DOCUMENT_KEK_V1_SECRET: " ", DOCUMENT_KEK_V2_SECRET: "kept" }).currentVersion).toBe("v2");

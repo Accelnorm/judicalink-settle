@@ -259,6 +259,7 @@ export function kvAdapter(kv: SyncKv): StorageAdapter {
 }
 
 const recordsQueues = new WeakMap<object, Promise<void>>();
+const queueDepths = new WeakMap<object, number>();
 
 /** Runs `task` behind every other queued records task for the same storage, so concurrent read-modify-writes of the records state cannot interleave: each task reads the state the previous one saved. Keyed on the storage adapter, so separate store instances over one storage still queue behind each other. */
 function queuedByAdapter<T>(adapter: object, task: () => Promise<T>): Promise<T> {
@@ -268,12 +269,25 @@ function queuedByAdapter<T>(adapter: object, task: () => Promise<T>): Promise<T>
     release = resolve;
   });
   recordsQueues.set(adapter, prior.then(() => current, () => current));
+  const queued = async (): Promise<T> => {
+    queueDepths.set(adapter, (queueDepths.get(adapter) ?? 0) + 1);
+    try {
+      return await task();
+    } finally {
+      queueDepths.set(adapter, (queueDepths.get(adapter) ?? 1) - 1);
+    }
+  };
   return prior
     .catch(() => undefined)
-    .then(task)
+    .then(queued)
     .finally(() => {
       release();
     });
+}
+
+/** Whether a queued task for this storage is running now, so a write-back from inside one must not queue behind itself. */
+function inAdapterQueue(adapter: object): boolean {
+  return (queueDepths.get(adapter) ?? 0) > 0;
 }
 
 /** One document to store: its bytes and the text already extracted and translated for it at the boundary. */
@@ -361,9 +375,9 @@ const devDocumentKekConfig: DocumentKekConfig = { currentVersion: "dev", secrets
 
 const DOCUMENT_KEK_ENV_NAME = /^DOCUMENT_KEK_V(\d+)_SECRET$/;
 
-/** Whether a stage must carry a real document KEK secret and never falls back to the dev KEK: production and staging, and any stage the deployment did not name. */
+/** Whether a stage must carry a real document KEK secret and never falls back to the dev KEK: production and staging, any deployed preview stage (`pr-<n>`), and any stage the deployment did not name. Only a local dev or test stage takes the dev KEK. */
 export function documentKekStageRequiresSecret(stage: string | undefined): boolean {
-  return stage === undefined || stage === "" || stage === "production" || stage === "staging";
+  return stage === undefined || stage === "" || stage === "production" || stage === "staging" || /^pr-\d+$/.test(stage);
 }
 
 /**
@@ -378,7 +392,7 @@ export function documentKekConfigFromEnv(stage: string | undefined, env: Readonl
   let currentVersion = "";
   for (const [name, value] of Object.entries(env)) {
     const match = DOCUMENT_KEK_ENV_NAME.exec(name);
-    if (match === null || typeof value !== "string" || value.trim() === "") continue;
+    if (match === null || match[1] !== String(Number(match[1])) || typeof value !== "string" || value.trim() === "") continue;
     const number = Number(match[1]);
     const version = `v${number}`;
     secrets[version] = value.trim();
@@ -485,6 +499,15 @@ export class EncryptedDocumentStore {
     return crypto.subtle.unwrapKey("raw", base64ToBytes(record.wrapped), kek, "AES-KW", { name: "AES-GCM", length: 256 }, extractable, ["encrypt", "decrypt"]) as Promise<CryptoKey>;
   }
 
+  private async storeRewrappedKey(storageKey: string, expectedRaw: string, record: WrappedKeyRecord): Promise<void> {
+    const write = async (): Promise<void> => {
+      if ((await this.adapter.get(storageKey)) !== expectedRaw) return;
+      await this.adapter.put(storageKey, JSON.stringify(record));
+    };
+    if (inAdapterQueue(this.adapter)) await write();
+    else await queuedByAdapter(this.adapter, write);
+  }
+
   private async loadKey(storageKey: string, create: boolean): Promise<CryptoKey | undefined> {
     const stored = await this.adapter.get(storageKey);
     if (stored === undefined) {
@@ -500,14 +523,14 @@ export class EncryptedDocumentStore {
       if (record.kek !== this.kekConfig.currentVersion) {
         const extractableCopy = await this.unwrapDocumentKey(record, true);
         const rewrapped = await this.wrapDocumentKey(extractableCopy);
-        await this.adapter.put(storageKey, JSON.stringify(rewrapped));
+        await this.storeRewrappedKey(storageKey, stored, rewrapped);
       }
       return loaded;
     }
     if (!isLegacyExportedJwk(stored)) throw new Error("the stored key is neither a wrapped key nor a legacy exported key; refusing to read it");
     const imported = (await crypto.subtle.importKey("jwk", JSON.parse(stored) as JsonWebKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"])) as CryptoKey;
     const wrappedRecord = await this.wrapDocumentKey(imported);
-    await this.adapter.put(storageKey, JSON.stringify(wrappedRecord));
+    await this.storeRewrappedKey(storageKey, stored, wrappedRecord);
     return this.unwrapDocumentKey(wrappedRecord, false);
   }
 
