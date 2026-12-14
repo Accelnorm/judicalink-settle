@@ -1,7 +1,6 @@
-import { Fragment } from "react";
 import type { ScreenContext } from "../appContext.ts";
 import { runLabel, citationList } from "../helpers.tsx";
-import { Badge, Button, Section } from "../components.tsx";
+import { Badge, Button, Section, Steps } from "../components.tsx";
 import { Authorities, BigNumber, BothSides, DocHeader, DocSection, ProposalDoc, Reasoning } from "../proposalDocument.tsx";
 
 const demoSteps = ["Claimant's case", "Respondent's case", "Neutral step", "Demo complete"];
@@ -14,30 +13,13 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
     <>
           {(dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined && (
             <Section label="Demo run" className="flex flex-col gap-3" title={shownTitle}>
-              <div role="list" aria-label="Demo progress" className="flex flex-wrap items-center gap-3">
-                {demoSteps.map((label, index) => {
-                  const complete = demoRun.stage === "done" || index < stageIndex;
-                  const current = demoRun.stage !== "done" && index === stageIndex;
-                  return (
-                    <Fragment key={label}>
-                      {index > 0 && <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-line-2" />}
-                      <div role="listitem" aria-current={current ? "step" : undefined} className={`flex items-center gap-2.5 text-sm ${current ? "font-semibold text-ink" : complete ? "text-ink" : "text-muted"}`}>
-                        {complete ? (
-                          <span aria-hidden="true" className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-ink text-[11px] leading-none text-white">
-                            {"✓"}
-                          </span>
-                        ) : current ? (
-                          <span aria-hidden="true" className="h-[22px] w-[22px] shrink-0 rounded-full border-[6px] border-ink bg-white" />
-                        ) : (
-                          <span aria-hidden="true" className="h-[22px] w-[22px] shrink-0 rounded-full border-2 border-line-2 bg-white" />
-                        )}
-                        <span>{label}</span>
-                        <span className="sr-only">{complete ? " (complete)" : current ? " (current step)" : " (not started)"}</span>
-                      </div>
-                    </Fragment>
-                  );
-                })}
-              </div>
+              <Steps
+                label="Demo progress"
+                steps={demoSteps.map((label, index) => ({
+                  label,
+                  state: demoRun.stage === "done" || index < stageIndex ? "done" : index === stageIndex ? "now" : "todo",
+                }))}
+              />
               <p role="status" data-testid="demo-progress">{runLabel(demoRun)}</p>
               <p>
                 Model: {demoRun.config.provider} ({demoRun.config.model}), US-only processing requested (inference_geo: "us"); data terms

@@ -1,7 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { isClosed } from "../../gen/dispute.ts";
 import { loadReleaseNotices } from "../api.ts";
-import { Button, Section, Field } from "../components.tsx";
+import { Button, Section, Field, panel, controlClass } from "../components.tsx";
 
 export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
   const { id, dispute, busy, signedIn, confirmingFailure, setConfirmingFailure, extensionUntil, setExtensionUntil, roundsMessage, releaseNotices, setReleaseNotices, sealedView, sealedMessage, anchorBuildText, anchorChain, ethereumWalletAddress, setEthereumWalletAddress, solanaWalletAddress, setSolanaWalletAddress, anchorTxId, setAnchorTxId, releasedProposalBytes, isFiledReal, myRole, run, doRespondToProposal, doAskExtension, doGiveFailureNotice, doLoadSealedRecord, doBuildAnchor, doInjectedEthereumAnchor, doWalletStandardSolanaAnchor, doFakeWalletAnchor, doRecordAnchorTx, doAskToUnseal } = context;
@@ -9,7 +9,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
   return (
     <>
           {!dispute.demo && isFiledReal && myRole !== undefined && signedIn?.emailVerified === true && (
-            <Section label="Rounds, deadline and release" className="flex flex-col gap-3" title="Rounds, deadline and release">
+            <Section label="Rounds, deadline and release" className={panel} title="Rounds, deadline and release">
               <p data-testid="rounds-status">
                 Round {dispute.round} of at most 3
                 {dispute.deadline >= 0 ? `; the deadline is day ${dispute.deadline} (30 days from the first delivered proposal, unless both parties agreed an extension)` : "; no deadline is running yet, because no proposal has been delivered"}.
@@ -35,7 +35,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                           data-testid="extension-until"
                           type="number"
                           min="0"
-                          className="rounded border px-2 py-1"
+                          className={controlClass}
                           value={extensionUntil}
                           onChange={(e) => setExtensionUntil(e.target.value)}
                         />
@@ -124,7 +124,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                               id="ethereum-wallet-address"
                               data-testid="ethereum-wallet-address"
                               type="text"
-                              className="rounded border px-2 py-1"
+                              className={controlClass}
                               value={ethereumWalletAddress}
                               onChange={(e) => setEthereumWalletAddress(e.target.value)}
                             />
@@ -133,7 +133,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                               id="solana-wallet-address"
                               data-testid="solana-wallet-address"
                               type="text"
-                              className="rounded border px-2 py-1"
+                              className={controlClass}
                               value={solanaWalletAddress}
                               onChange={(e) => setSolanaWalletAddress(e.target.value)}
                             />
@@ -173,7 +173,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                               id="anchor-tx-id"
                               data-testid="anchor-tx-id"
                               type="text"
-                              className="ml-2 rounded border px-2 py-1"
+                              className={`ml-2 ${controlClass}`}
                               value={anchorTxId}
                               onChange={(e) => setAnchorTxId(e.target.value)}
                             />

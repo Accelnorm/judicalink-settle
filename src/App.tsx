@@ -110,13 +110,13 @@ import {
   type UploadStatus,
   type UploadedDocument,
 } from "./api.ts";
-import { Badge, Button, Eyebrow, PartyDot, Section } from "./components.tsx";
+import { Badge, Button, Eyebrow, PartyDot, Section, Steps, panel } from "./components.tsx";
 import { failedChecks } from "./citations.ts";
 import { demoCase, type DemoCase } from "./demo.ts";
 import { steps, type Step } from "./lifecycle.ts";
 import { NOTICE_TEXT } from "./uploads.ts";
 
-import { fileBase64, stage } from "./helpers.tsx";
+import { disputeSteps, fileBase64, stage } from "./helpers.tsx";
 import type { ScreenContext } from "./appContext.ts";
 import { HumanStepScreen } from "./screens/HumanStep.tsx";
 import { AiAssistantApprovalScreen } from "./screens/AiAssistantApproval.tsx";
@@ -1711,7 +1711,11 @@ export function App() {
         </div>
       </header>
       <main className="mx-auto flex w-full max-w-wrap flex-col gap-7 px-page-x py-page-y max-md:px-4 max-md:py-6">
-      {error !== undefined && <p role="alert">{error}</p>}
+      {error !== undefined && (
+        <p role="alert" className="rounded-xl border border-respondent-line bg-white px-[18px] py-3.5 text-sm text-[#9c430a]">
+          {error}
+        </p>
+      )}
       <HumanStepScreen context={screenContext} />
       <AiAssistantApprovalScreen context={screenContext} />
       <ClauseBuilderScreen context={screenContext} />
@@ -1719,13 +1723,19 @@ export function App() {
       <DemoCasesScreen context={screenContext} />
       <UploadDemoScreen context={screenContext} />
       {dispute === undefined ? (
-        <p>Create a dispute to see its state and audit log, or run a demo dispute above.</p>
+        <p className="text-muted">Create a dispute to see its state and audit log, or run a demo dispute above.</p>
       ) : (
         <>
-          <Section label="State" id="dispute-state">
-            <p>
-              <Eyebrow>Dispute</Eyebrow> <code className="break-all" data-testid="dispute-id">{id}</code>
+          <Section label="State" id="dispute-state" className={panel}>
+            <p className="flex flex-wrap items-baseline gap-2">
+              <Eyebrow>Dispute</Eyebrow> <code className="text-[13px] break-all text-ink-2" data-testid="dispute-id">{id}</code>
             </p>
+            {!dispute.demo && dispute.phase !== "Draft" && myRole !== undefined && (
+              <Steps
+                label="Dispute progress"
+                steps={disputeSteps(dispute, myRole === "respondent" ? "Respondent" : "Claimant")}
+              />
+            )}
             <p>
               Stage: <strong data-testid="stage">{stage(dispute)}</strong> (phase <code data-testid="phase">{dispute.phase}</code>)
             </p>
@@ -1749,7 +1759,7 @@ export function App() {
           <NeutralChoiceScreen context={screenContext} />
           <ReviewQueueScreen context={screenContext} />
           <DemoRunScreen context={screenContext} />
-          <Section label="Events" className="flex flex-wrap gap-2">
+          <Section label="Events" className="flex flex-row flex-wrap gap-2 rounded-card border border-line bg-card p-6 shadow-card sm:p-8">
             {shownSteps.map((step) => (
               <Button
                 key={step.label}

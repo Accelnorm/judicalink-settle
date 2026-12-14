@@ -1,7 +1,9 @@
 import type { Dispute, Entry } from "../gen/dispute.ts";
+import type { Actor as submissions_Actor } from "../gen/submissions.ts";
 import { isClosed } from "../gen/dispute.ts";
 import type { DemoRun, LiveRun } from "./api.ts";
 import { citationLabel, type CitationCheck } from "./citations.ts";
+import type { StepState } from "./components.tsx";
 
 /** One audit log entry, as a line of text. */
 export function describe(entry: Entry): string {
@@ -70,4 +72,19 @@ export function citationList(checks: readonly CitationCheck[]) {
       ))}
     </ul>
   );
+}
+
+/** Where a real dispute stands, for the progress tracker: filed, your share paid, served, joined, proposal delivered, signed by both. */
+export function disputeSteps(d: Dispute, me: submissions_Actor): { readonly label: string; readonly state: StepState }[] {
+  const reached = [
+    d.phase !== "Draft",
+    d.paid.includes(me),
+    d.joinBy >= 0 || d.joined || d.respondentAbsent,
+    d.joined || d.respondentAbsent,
+    d.log.some((entry) => entry.tag === "DeliveredEntry"),
+    d.phase === "Settled" || d.phase === "Awarded",
+  ];
+  const labels = ["Filed", "Your share paid", "Respondent served", "Joined", "Proposal delivered", "Signed or awarded"];
+  const now = d.phase === "Released" ? -1 : reached.indexOf(false);
+  return labels.map((label, index) => ({ label, state: reached[index] ? "done" : index === now ? "now" : "todo" }));
 }

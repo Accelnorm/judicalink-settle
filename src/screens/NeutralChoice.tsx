@@ -1,6 +1,6 @@
 import type { ScreenContext } from "../appContext.ts";
 import { loadRoster } from "../api.ts";
-import { Card, Button, Section } from "../components.tsx";
+import { Card, Button, Section, panel } from "../components.tsx";
 
 export function NeutralChoiceScreen({ context }: { readonly context: ScreenContext }) {
   const { id, dispute, busy, roster, setRoster, rosterMessage, isFiledReal, myRole, run, doViewDisclosures, doChooseNeutral, doStrikeNeutral, doFinishStrikes, doCheckRosterProfile, doRunConflictCheck, doAssignRosterByPlatform, doAssignRosterAfterStrikes } = context;
@@ -8,7 +8,7 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
   return (
     <>
           {!dispute.demo && isFiledReal && (
-            <Section label="Choose the neutral" className="flex flex-col gap-3" title="Choose the neutral">
+            <Section label="Choose the neutral" className={panel} title="Choose the neutral">
               <p>
                 The dev roster holds fictional invented neutrals only, each with a licence and jurisdiction the operator checks.
                 A neutral can be assigned only after their profile is checked, they pass a conflict check against both

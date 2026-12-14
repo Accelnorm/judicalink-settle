@@ -1,6 +1,6 @@
 import type { ScreenContext } from "../appContext.ts";
 import { NOTICE_TEXT } from "../uploads.ts";
-import { Button, Section } from "../components.tsx";
+import { Button, Section, panel, Emulated, Card } from "../components.tsx";
 
 export function RespondentNoticeScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, respondentMessage, myRole, latestNotice, doRespondentStep, doShowNotice } = context;
@@ -8,7 +8,7 @@ export function RespondentNoticeScreen({ context }: { readonly context: ScreenCo
   return (
     <>
           {!dispute.demo && myRole === "respondent" && (
-            <Section label="Respondent notice and joining" className="flex flex-col gap-2" title="The notice served on you">
+            <Section label="Respondent notice and joining" className={panel} title="The notice served on you">
               <p>
                 You are the respondent in this dispute. {NOTICE_TEXT} After the notice is served you acknowledge it, pay your allocated share, and then
                 join — in that order.
@@ -17,11 +17,12 @@ export function RespondentNoticeScreen({ context }: { readonly context: ScreenCo
                 Show the notice served on you
               </Button>
               {latestNotice !== undefined && (
-                <article data-testid="respondent-notice">
-                  <h3 className="font-semibold">{latestNotice.subject}</h3>
-                  <p className="whitespace-pre-wrap">{latestNotice.body}</p>
-                  <p className="text-sm">Delivery evidence: {latestNotice.deliveryEvidence}</p>
-                </article>
+                <Card as="article" data-testid="respondent-notice" className="flex flex-col gap-3 p-6">
+                  <Emulated>email inbox</Emulated>
+                  <h3 className="font-display text-[26px] leading-tight font-normal">{latestNotice.subject}</h3>
+                  <p className="font-doc text-[16px] leading-[1.65] whitespace-pre-wrap">{latestNotice.body}</p>
+                  <p className="text-[13px] break-all text-muted">Delivery evidence: {latestNotice.deliveryEvidence}</p>
+                </Card>
               )}
               <div className="flex flex-wrap gap-2">
                 {dispute.phase === "Invited" && (
