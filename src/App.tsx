@@ -366,6 +366,7 @@ export function App() {
   // late, so that a slow read never shows an older state than the one the page already has.
   const changes = useRef(0);
   const opened = useRef(id);
+  const runFor = useRef<string | undefined>(undefined);
   const loadDisputeData = (forId: string) => {
     const before = changes.current;
     load(forId).then(
@@ -531,6 +532,7 @@ export function App() {
   const run = async (work: () => Promise<void>) => {
     if (pending.current) return;
     pending.current = true;
+    runFor.current = opened.current;
     changes.current += 1;
     setBusy(true);
     setError(undefined);
@@ -539,6 +541,11 @@ export function App() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      if (opened.current !== runFor.current && opened.current !== undefined) {
+        clearDisputeState();
+        setError(undefined);
+        loadDisputeData(opened.current);
+      }
       pending.current = false;
       setBusy(false);
     }
@@ -546,9 +553,12 @@ export function App() {
 
   const open = () =>
     run(async () => {
+      const openedAtCreate = opened.current;
       const made = await create();
+      if (opened.current !== openedAtCreate) return;
       setId(made.id);
       opened.current = made.id;
+      runFor.current = made.id;
       clearDisputeState();
       setDispute(made.state);
       navigateTo(`/disputes/${made.id}`);
@@ -684,6 +694,7 @@ export function App() {
   const doFile = () =>
     run(async () => {
       setFilingMessage(undefined);
+      const openedAtFiling = opened.current;
       const filed = await fileDispute({
         kind: filingKind,
         respondentName,
@@ -716,8 +727,13 @@ export function App() {
             ? { title: contractFile.name, contentBase64: await fileBase64(contractFile) }
             : undefined,
       });
+      if (opened.current !== openedAtFiling) {
+        await refreshDashboard();
+        return;
+      }
       setId(filed.id);
       opened.current = filed.id;
+      runFor.current = filed.id;
       clearDisputeState();
       setDispute(filed.state);
       const filedTerms = filed.state.terms;
@@ -1331,10 +1347,13 @@ export function App() {
       let targetId = id;
       let targetState = dispute;
       if (targetId === undefined || targetState === undefined || targetState.phase !== "Draft" || demoRun !== undefined) {
+        const openedAtCreate = opened.current;
         const made = await create();
+        if (opened.current !== openedAtCreate) return;
         targetId = made.id;
         targetState = made.state;
         opened.current = made.id;
+        runFor.current = made.id;
         clearDisputeState();
         setId(made.id);
         setDispute(made.state);
@@ -1360,10 +1379,13 @@ export function App() {
       let targetId = id;
       let targetState = dispute;
       if (targetId === undefined || targetState === undefined || targetState.phase !== "Draft" || demoRun !== undefined) {
+        const openedAtCreate = opened.current;
         const made = await create();
+        if (opened.current !== openedAtCreate) return;
         targetId = made.id;
         targetState = made.state;
         opened.current = made.id;
+        runFor.current = made.id;
         clearDisputeState();
         setId(made.id);
         setDispute(made.state);
@@ -1378,6 +1400,7 @@ export function App() {
         privilegeWarningSeen: privilegeSeen,
         documents,
       });
+      if (opened.current !== targetId) return;
       setUploaded(reply.documents);
       setDeletionLog(reply.deletionLog);
       setUploadStatus({ uploads: reply.uploads, notice: reply.notice, privilegeWarning: reply.privilegeWarning });
