@@ -135,6 +135,7 @@ import { NeutralChoiceScreen } from "./screens/NeutralChoice.tsx";
 import { ReviewQueueScreen } from "./screens/ReviewQueue.tsx";
 import { DemoRunScreen } from "./screens/DemoRun.tsx";
 import { AuditLogScreen } from "./screens/AuditLog.tsx";
+import { HomeScreen } from "./screens/Home.tsx";
 export { describe } from "./helpers.tsx";
 
 type Route =
@@ -1932,32 +1933,7 @@ export function App() {
           <FilingScreen context={screenContext} />
         </>
       ) : route.kind === "home" ? (
-        <Section label="Home" className={panel} titleLevel={1} title="Judicalink Settle">
-          <p className="max-w-[720px] text-[17px] leading-relaxed text-ink-2">
-            Judicalink Settle helps parties settle contract disputes. Each side's case is built from the shared record, a neutral step drafts a
-            proposal, and nothing binds anyone until the rules on signing, review or an arbitrator's award are met.
-          </p>
-          <ul className="flex flex-col gap-3 text-[15px]">
-            <li>
-              <a href="/demo" onClick={go("/demo")} className="font-semibold underline underline-offset-4">Demo</a>{" "}
-              <span className="text-ink-2">— try a demo dispute, no sign-up needed.</span>
-            </li>
-            <li>
-              <a href="/clause" onClick={go("/clause")} className="font-semibold underline underline-offset-4">Clause builder</a>{" "}
-              <span className="text-ink-2">— put AI settlement in your contract.</span>
-            </li>
-            <li>
-              <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">File a dispute</a>{" "}
-              <span className="text-ink-2">— sign in and file a real dispute.</span>
-            </li>
-            {signedIn?.role === "reviewer" && (
-              <li>
-                <a href="/review" onClick={go("/review")} className="font-semibold underline underline-offset-4">Neutral review</a>{" "}
-                <span className="text-ink-2">— the proposals waiting for a reviewer.</span>
-              </li>
-            )}
-          </ul>
-        </Section>
+        <HomeScreen context={screenContext} />
       ) : route.kind === "demo" ? (
         <>
           <h1 className={pageHeadingClass}>Demo</h1>
