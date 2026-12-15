@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
-import Stack from "../alchemy.run.ts";
+import Stack, { deploymentEndpointChecks, workerNameForStage } from "../alchemy.run.ts";
 import { canStartRun, feesPaid, type Dispute } from "../gen/dispute.ts";
 import { CITATION_ERIE, CITATION_HOWEY, CITATION_MADE_UP } from "../src/citations.ts";
 import { defaultTerms, type ClauseTerms } from "../gen/clause.ts";
@@ -35,6 +35,12 @@ const send = (base: string, id: string, by: string, event: unknown) =>
     method: "POST",
     headers: { "content-type": "application/json", "x-acting-as": by },
     body: JSON.stringify(event),
+  });
+
+const waitForFreshMinute = () =>
+  Effect.promise(async () => {
+    const waitMs = 60_000 - (Date.now() % 60_000);
+    if (waitMs < 10_000) await new Promise((resolve) => setTimeout(resolve, waitMs + 100));
   });
 
 test("one durable object per dispute: a dispute is filed and closed, another stays a blank draft", Effect.gen(function* () {
@@ -82,6 +88,83 @@ test("one durable object per dispute: a dispute is filed and closed, another sta
   const untouched = yield* call(`${base}/api/disputes/${second.body.id}`);
   expect(untouched.body.state?.phase).toBe("Draft");
   expect(untouched.body.state?.log).toEqual([]);
+}));
+
+// spec/dispute.md, "A demo dispute starts open and needs no payment"
+test("public dispute creation is rate-limited per client address without naming the address", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type CreateBody = { id?: string; state?: Dispute; error?: { code?: string; message?: string } };
+  const createRequest = async (ip: string) => {
+    const response = await fetch(`${base}/api/disputes`, { method: "POST", headers: { "cf-connecting-ip": ip } });
+    return { status: response.status, body: (await response.json()) as CreateBody, headers: response.headers };
+  };
+  const create = (ip: string) => Effect.promise(() => createRequest(ip));
+
+  const ip = "203.0.113.10";
+  yield* waitForFreshMinute();
+  const first = yield* create(ip);
+  const afterCreateSeconds = Math.floor(Date.now() / 1000);
+  expect(first.status).toBe(201);
+  expect(first.headers.get("x-ratelimit-limit")).toBe("20");
+  const resetSeconds = Number(first.headers.get("x-ratelimit-reset") ?? "0");
+  expect(resetSeconds).toBeGreaterThanOrEqual(afterCreateSeconds);
+  expect(resetSeconds).toBeLessThanOrEqual(afterCreateSeconds + 60);
+  const rest = yield* Effect.promise(() => Promise.all(Array.from({ length: 19 }, () => createRequest(ip))));
+  expect(rest.every((answer) => answer.status === 201)).toBe(true);
+  expect(rest.some((answer) => answer.headers.get("x-ratelimit-remaining") === "0")).toBe(true);
+
+  const limited = yield* create(ip);
+  expect(limited.status).toBe(429);
+  expect(limited.body.error?.code).toBe("rate_limited");
+  expect(limited.headers.get("x-ratelimit-limit")).toBe("20");
+  expect(JSON.stringify(limited.body)).not.toContain(ip);
+  expect((yield* create("203.0.113.11")).status).toBe(201);
+}));
+
+// spec/dispute.md, "A demo dispute starts open and needs no payment"
+test("the public API demo creation shares the client-address rate limit", Effect.gen(function* () {
+  const outputs = yield* stack;
+  const base = String(outputs?.url).replace(/\/$/, "");
+  type ApiBody = { token?: string; error?: { code?: string; message?: string } };
+  const callApiRequest = async (path: string, ip: string, init?: RequestInit) => {
+    const response = await fetch(`${base}${path}`, { ...init, headers: { ...(init?.headers ?? {}), "cf-connecting-ip": ip } });
+    return { status: response.status, body: (await response.json()) as ApiBody, headers: response.headers };
+  };
+  const callApi = (path: string, ip: string, init?: RequestInit) => Effect.promise(() => callApiRequest(path, ip, init));
+
+  const ip = "203.0.113.12";
+  yield* waitForFreshMinute();
+  expect((yield* callApi("/api/disputes", ip, { method: "POST" })).status).toBe(201);
+  const demoToken = ((yield* callApi("/v1/demo-token?user=public-rate", ip)).body.token ?? "");
+  expect(demoToken).toBeTruthy();
+  const invalidInit = (key: string): RequestInit => ({
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${demoToken}`, "idempotency-key": key },
+    body: JSON.stringify({ demoId: "no-such-demo" }),
+  });
+  const postInvalid = (key: string, fromIp = ip) => callApi("/v1/demo/disputes", fromIp, invalidInit(key));
+
+  const invalidAnswers = yield* Effect.promise(() => Promise.all(Array.from({ length: 19 }, (_, i) => callApiRequest("/v1/demo/disputes", ip, invalidInit(`public-rate-${i}`)))));
+  expect(invalidAnswers.every((answer) => answer.status === 400)).toBe(true);
+  const limited = yield* postInvalid("public-rate-limited");
+  expect(limited.status).toBe(429);
+  expect(limited.body.error?.code).toBe("rate_limited");
+  expect(limited.headers.get("x-ratelimit-limit")).toBe("20");
+  const retried = yield* postInvalid("public-rate-limited");
+  expect(retried.status).toBe(429);
+  expect(retried.body.error?.code).toBe("rate_limited");
+  expect((yield* postInvalid("public-rate-other-ip", "203.0.113.13")).status).toBe(400);
+}));
+
+// spec/dispute.md, "A demo dispute starts open and needs no payment"
+test("the hosted demo keeps a stable worker name and smoke-checks its public surface", Effect.sync(() => {
+  expect(workerNameForStage("staging")).toBe("judicalink-settle-demo");
+  expect(workerNameForStage("production")).toBeUndefined();
+  expect(workerNameForStage("dev_local")).toBeUndefined();
+  expect(deploymentEndpointChecks.map((check) => check.path)).toEqual(["/", "/demo", "/v1/clause", "/v1/demo-token", "/v1/openapi.json", "/api/disputes/not-an-id"]);
+  expect(deploymentEndpointChecks.find((check) => check.path === "/v1/demo-token")?.bodyIncludes).toContain("jlk_demo_token_");
+  expect(deploymentEndpointChecks.find((check) => check.path === "/v1/openapi.json")?.bodyIncludes).toContain('"/v1/clause"');
 }));
 
 // spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/dispute.md, "A demo dispute never reaches a signing or binding state"; spec/dispute.md, "Every proposal cites the evidence it relies on, all of it on the shared record"

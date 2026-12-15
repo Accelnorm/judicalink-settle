@@ -100,9 +100,20 @@ describe("tokens", () => {
     for (let i = 0; i < 130; i++) last = await consumeRateLimit(store, "tok-a", 1_700_000_000_000);
     expect(last.ok).toBe(false);
     expect((await consumeRateLimit(store, "tok-b", 1_700_000_000_000)).ok).toBe(true);
+    const windowStart = Math.floor(1_700_000_000_000 / 60_000) * 60_000;
+    for (let i = 0; i < 20; i++) {
+      expect((await consumeRateLimit(store, "public-create", windowStart + i, { limit: 20 })).ok).toBe(true);
+    }
+    const twentyFirst = await consumeRateLimit(store, "public-create", windowStart + 20_000, { limit: 20 });
+    expect(twentyFirst).toMatchObject({ ok: false, limit: 20, remaining: 0, resetAtMs: windowStart + 60_000 });
+    expect((await consumeRateLimit(store, "public-create", windowStart + 60_000, { limit: 20 })).ok).toBe(true);
     await idemPut(store, "tok-a", "k1", { fingerprint: "fp", status: 201, body: "{\"ok\":true}" });
     expect(await idemGet(store, "tok-a", "k1")).toEqual({ fingerprint: "fp", status: 201, body: "{\"ok\":true}" });
     expect(await idemGet(store, "tok-a", "other")).toBeUndefined();
+    await idemPut(store, "tok-a", "transient", { fingerprint: "fp-transient", status: 429, body: "{\"error\":{}}" });
+    expect((await idemClaim(store, "tok-a", "transient", "fp-transient", 1_700_000_000_000)).state).toBe("claimed");
+    await idemPut(store, "tok-a", "finished", { fingerprint: "fp-finished", status: 400, body: "{\"error\":{}}" });
+    expect((await idemClaim(store, "tok-a", "finished", "fp-finished", 1_700_000_000_000)).state).toBe("done");
   });
 
   it("human-step links stay live across polls, are single-use, and expire", async () => {

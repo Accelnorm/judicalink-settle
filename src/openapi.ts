@@ -92,7 +92,10 @@ export function partyApiOpenApi(): Record<string, unknown> {
               "403": { description: "The token may not do this here (for example a binding act, which needs a person)", content: { "application/json": { schema: errorSchema } } },
               "404": { description: "No such dispute for this token", content: { "application/json": { schema: errorSchema } } },
               "409": { description: "The rules or a precondition refused the request", content: { "application/json": { schema: errorSchema } } },
-              "429": { description: "Rate-limited per token; see the rate-limit headers", content: { "application/json": { schema: errorSchema } } },
+              "429": {
+                description: route.path === "/v1/demo/disputes" ? "Rate-limited per token or client address; see the rate-limit headers" : "Rate-limited per token; see the rate-limit headers",
+                content: { "application/json": { schema: errorSchema } },
+              },
             },
     };
     if (isPost) {

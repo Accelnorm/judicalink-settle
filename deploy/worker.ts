@@ -743,10 +743,11 @@ export class RegistryObject extends DurableObject {
     if (path === "/apirate" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
-      const input = body.value as { tokenId?: unknown; nowMs?: unknown } | null;
+      const input = body.value as { tokenId?: unknown; nowMs?: unknown; limit?: unknown } | null;
       const tokenId = typeof input?.tokenId === "string" ? input.tokenId : "";
       const nowMs = typeof input?.nowMs === "number" && Number.isSafeInteger(input.nowMs) ? input.nowMs : Date.now();
-      return json(await consumeRateLimit(store, tokenId, nowMs));
+      const limit = typeof input?.limit === "number" ? input.limit : undefined;
+      return json(await consumeRateLimit(store, tokenId, nowMs, { limit }));
     }
     if (path === "/apiidem" && request.method === "GET") {
       const record = await idemGet(store, url.searchParams.get("tokenId") ?? "", url.searchParams.get("key") ?? "");
@@ -3787,7 +3788,7 @@ async function withIdempotencyOnce(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ tokenId: auth.tokenId, key, record: { fingerprint, status: answer.status, body: text } }),
   });
-  return new Response(text, { status: answer.status, headers: { ...headers, ...rate } });
+  return new Response(text, { status: answer.status, headers: { ...headers, ...rate, ...Object.fromEntries(answer.headers.entries()) } });
 }
 
 const oauthError = (error: string, description: string, status: number): Response =>
@@ -3943,10 +3944,33 @@ async function handleOAuth(request: Request, env: AppEnv, url: URL): Promise<Res
 const clientIpOf = (request: Request): string =>
   request.headers.get("cf-connecting-ip")?.trim() || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
 
-const clauseRateTokenIdOf = async (request: Request): Promise<string> => {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(clientIpOf(request)));
+const ipRateTokenIdOf = async (purpose: string, ip: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip));
   const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `clause-api:${hex.slice(0, 32)}`;
+  return `${purpose}:${hex.slice(0, 32)}`;
+};
+
+const clauseRateTokenIdOf = async (request: Request): Promise<string> => ipRateTokenIdOf("clause-api", clientIpOf(request));
+
+const PUBLIC_DISPUTE_CREATE_LIMIT = 20;
+
+const publicDisputeCreateRateTokenIdOf = async (request: Request): Promise<string | undefined> => {
+  const ip = request.headers.get("cf-connecting-ip")?.trim() || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "";
+  if (ip !== "") return ipRateTokenIdOf("public-dispute-create", ip);
+  const hostname = new URL(request.url).hostname;
+  return hostname === "localhost" || hostname === "127.0.0.1" ? undefined : ipRateTokenIdOf("public-dispute-create", "unknown");
+};
+
+const consumePublicDisputeCreateRate = async (request: Request, env: AppEnv): Promise<{ readonly ok: boolean; readonly headers: Record<string, string> } | undefined> => {
+  const tokenId = await publicDisputeCreateRateTokenIdOf(request);
+  if (tokenId === undefined) return undefined;
+  const answer = await registryCall(env, "/apirate", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ tokenId, nowMs: Date.now(), limit: PUBLIC_DISPUTE_CREATE_LIMIT }),
+  });
+  const verdict = (await answer.json()) as { ok: boolean; limit: number; remaining: number; resetAtMs: number };
+  return { ok: verdict.ok, headers: rateHeadersOf(verdict) };
 };
 
 async function handleClause(request: Request, env: AppEnv, url: URL): Promise<Response> {
@@ -4084,6 +4108,10 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
     const read = await readRaw();
     if ("response" in read) return read.response;
     return withIdempotency(env, request, auth, rate, read.raw, async () => {
+      const publicCreateRate = await consumePublicDisputeCreateRate(request, env);
+      if (publicCreateRate?.ok === false) {
+        return apiError("rate_limited", "Too many new disputes from this address for now; the rate-limit headers say when it resets. Nothing was created.", 429, undefined, publicCreateRate.headers);
+      }
       if (!auth.demo && auth.scope !== "all") return apiError("token_scope", "Demo disputes over the API use the demo token or an all-disputes token. Nothing was created.", 403, undefined, rate);
       if (auth.access === "read-only" && !auth.demo) return apiError("read_only_token", "This token is read-only. Nothing was created.", 403, undefined, rate);
       const demoId = typeof read.value.demoId === "string" ? read.value.demoId : "";
@@ -4416,10 +4444,15 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/api/disputes" && request.method === "POST") {
+      const publicCreateRate = await consumePublicDisputeCreateRate(request, env);
+      if (publicCreateRate?.ok === false) {
+        return apiError("rate_limited", "Too many new disputes from this address for now; the rate-limit headers say when it resets. Nothing was created.", 429, undefined, publicCreateRate.headers);
+      }
       const id = env.DISPUTES.newUniqueId();
       const answer = await env.DISPUTES.get(id).fetch(new Request(url, { method: "GET" }));
       const { state } = (await answer.json()) as { state: unknown };
-      return json({ id: id.toString(), state }, 201);
+      const created = json({ id: id.toString(), state }, 201);
+      return publicCreateRate === undefined ? created : withRateHeaders(created, publicCreateRate.headers);
     }
     const localOnly = url.hostname === "localhost" || url.hostname === "127.0.0.1";
     if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {

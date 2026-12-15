@@ -7,7 +7,7 @@ import * as Alchemy from "alchemy";
 import type { State } from "alchemy/State/State";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
-import { assertStageGuard, resolveAlchemyStateLayer, resolveStage, verifyDeploymentEndpoints, workerOnlyProviders } from "vibestack/alchemy";
+import { assertStageGuard, resolveAlchemyStateLayer, resolveStage, verifyDeploymentEndpoints, workerOnlyProviders, type EndpointCheck } from "vibestack/alchemy";
 import type { DisputeObject, RegistryObject } from "./deploy/worker.ts";
 import { documentKekStageRequiresSecret } from "./src/documents.ts";
 
@@ -17,10 +17,22 @@ interface DocumentKekSecrets {
   readonly DOCUMENT_KEK_V3_SECRET: string;
 }
 
+export const workerNameForStage = (stage: string): string | undefined => (stage === "staging" ? "judicalink-settle-demo" : undefined);
+
+export const deploymentEndpointChecks: readonly EndpointCheck[] = [
+  { path: "/", expectedStatus: 200, bodyIncludes: ['id="root"'] },
+  { path: "/demo", expectedStatus: 200, bodyIncludes: ['id="root"'] },
+  { path: "/v1/clause", expectedStatus: 200, bodyIncludes: ['"clauseText"', '"rulesVersion"'] },
+  { path: "/v1/demo-token", expectedStatus: 200, bodyIncludes: ["jlk_demo_token_"] },
+  { path: "/v1/openapi.json", expectedStatus: 200, bodyIncludes: ['"/v1/clause"'] },
+  { path: "/api/disputes/not-an-id", expectedStatus: 404 },
+];
+
 const makeApp = (stage: string, documentKeks: DocumentKekSecrets) =>
   Website.Vite("App", {
     rootDir: import.meta.dirname,
     main: "./deploy/worker.ts",
+    name: workerNameForStage(stage),
     workersDev: true,
     assets: { notFoundHandling: "single-page-application", runWorkerFirst: ["/api/*", "/v1/*", "/mcp", "/oauth/*", "/.well-known/*"] },
     env: {
@@ -38,10 +50,7 @@ export type AppEnv = Workers.InferEnv<ReturnType<typeof makeApp>>;
 const VerifyApp = Alchemy.Action("VerifyApp", (input: { readonly url: string | undefined }) =>
   Effect.tryPromise(async () => {
     if (!input.url) throw new Error("The deployed worker returned no URL");
-    return verifyDeploymentEndpoints(input.url, [
-      { path: "/", expectedStatus: 200, bodyIncludes: ['id="root"'] },
-      { path: "/api/disputes/not-an-id", expectedStatus: 404 },
-    ]);
+    return verifyDeploymentEndpoints(input.url, deploymentEndpointChecks);
   }),
 );
 

@@ -188,14 +188,20 @@ export interface RateVerdict {
   readonly resetAtMs: number;
 }
 
-export async function consumeRateLimit(store: StorageAdapter, tokenId: string, nowMs: number): Promise<RateVerdict> {
+export async function consumeRateLimit(
+  store: StorageAdapter,
+  tokenId: string,
+  nowMs: number,
+  options: { readonly limit?: number } = {},
+): Promise<RateVerdict> {
+  const limit = Number.isSafeInteger(options.limit) && (options.limit ?? 0) > 0 ? Number(options.limit) : RATE_LIMIT_PER_MINUTE;
   const windowMs = 60_000;
   const windowStart = Math.floor(nowMs / windowMs) * windowMs;
   const key = rateKey(tokenId, windowStart);
   const count = Number((await store.get(key)) ?? "0");
   const next = count + 1;
   await store.put(key, String(next));
-  return { ok: next <= RATE_LIMIT_PER_MINUTE, limit: RATE_LIMIT_PER_MINUTE, remaining: Math.max(0, RATE_LIMIT_PER_MINUTE - next), resetAtMs: windowStart + windowMs };
+  return { ok: next <= limit, limit, remaining: Math.max(0, limit - next), resetAtMs: windowStart + windowMs };
 }
 
 export interface IdempotencyRecord {
@@ -235,8 +241,8 @@ export async function idemClaim(
   const existing = await idemGet(store, tokenId, key);
   if (existing !== undefined) {
     if (existing.fingerprint !== fingerprint) return { state: "conflict" };
-    if (existing.status !== 0) return { state: "done", record: existing };
-    if (nowMs - (existing.claimedAtMs ?? 0) < staleAfterMs) return { state: "in-flight", record: existing };
+    if (existing.status !== 0 && existing.status !== 429) return { state: "done", record: existing };
+    if (existing.status === 0 && nowMs - (existing.claimedAtMs ?? 0) < staleAfterMs) return { state: "in-flight", record: existing };
   }
   await idemPut(store, tokenId, key, { fingerprint, status: 0, body: "", claimedAtMs: nowMs });
   return { state: "claimed" };
