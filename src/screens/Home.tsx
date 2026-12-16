@@ -252,8 +252,8 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
               </p>
             </div>
             <div className="flex flex-wrap gap-2.5 lg:shrink-0">
-              <a href="/demo" onClick={go("/demo")} className={secondaryLink}>
-                Try a demo
+              <a href="/walkthrough" onClick={go("/walkthrough")} className={secondaryLink}>
+                Interactive walkthrough
               </a>
               <a href="/clause" onClick={go("/clause")} className={secondaryLink}>
                 Build a contract clause

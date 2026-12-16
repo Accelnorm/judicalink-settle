@@ -41,6 +41,7 @@ export interface DemoCase {
   readonly id: DemoId;
   readonly title: string;
   readonly blurb: string;
+  readonly highlight: string;
   readonly amount: number;
   readonly claimant: string;
   readonly respondent: string;
@@ -63,11 +64,12 @@ export function demoCase(id: string): DemoCase | undefined {
 export const DEMO_CASES: readonly DemoCase[] = [
   {
     id: "safe",
-    title: "SAFE conversion price (demo)",
+    title: "SAFE conversion price",
     blurb: "An investor says a SAFE should convert at its valuation cap; the company converted at the later financing price.",
+    highlight: "Catches 1 fabricated citation before display",
     amount: 250000,
-    claimant: "Harborlight Ventures (demo investor)",
-    respondent: "Launchpad Robotics, Inc. (demo company)",
+    claimant: "Harborlight Ventures",
+    respondent: "Launchpad Robotics, Inc.",
     evidence: [
       {
         id: 1,
@@ -108,11 +110,12 @@ export const DEMO_CASES: readonly DemoCase[] = [
   },
   {
     id: "saas",
-    title: "SaaS uptime commitment (demo)",
+    title: "SaaS uptime commitment",
     blurb: "A customer missed-uptime claim under a SaaS agreement: agreed uptime, the outage record, and what credits are owed.",
+    highlight: "Weighs exclusive-remedy cap vs. outage logs",
     amount: 90000,
-    claimant: "Riverside Health Clinics (demo customer)",
-    respondent: "Cloudcourse, Inc. (demo SaaS provider)",
+    claimant: "Riverside Health Clinics",
+    respondent: "Cloudcourse, Inc.",
     evidence: [
       {
         id: 1,
@@ -160,11 +163,12 @@ export const DEMO_CASES: readonly DemoCase[] = [
   },
   {
     id: "services",
-    title: "Unpaid services invoice (demo)",
+    title: "Unpaid services invoice",
     blurb: "A services firm delivered and invoiced $48,000; the client accepted, used the work, then refused to pay over defects listed later.",
+    highlight: "Balances acceptance & use against late defects",
     amount: 48000,
-    claimant: "Studio Fern (demo services firm)",
-    respondent: "Attic Records, LLC (demo client)",
+    claimant: "Studio Fern",
+    respondent: "Attic Records, LLC",
     evidence: [
       {
         id: 1,

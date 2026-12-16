@@ -142,6 +142,7 @@ export { describe } from "./helpers.tsx";
 
 type Route =
   | { readonly kind: "home" }
+  | { readonly kind: "walkthrough" }
   | { readonly kind: "demo" }
   | { readonly kind: "clause" }
   | { readonly kind: "rules"; readonly version?: number; readonly asOf?: string }
@@ -152,8 +153,10 @@ type Route =
   | { readonly kind: "not-found"; readonly path: string };
 
 const titleFor = (route: Route): string =>
-  route.kind === "demo"
-    ? "Demo — Judicalink Settle"
+  route.kind === "walkthrough"
+    ? "Walkthrough — Judicalink Settle"
+    : route.kind === "demo"
+      ? "Demo — Judicalink Settle"
     : route.kind === "clause"
       ? "Clause builder — Judicalink Settle"
       : route.kind === "rules"
@@ -186,6 +189,7 @@ const parseRoute = (pathname: string, search: string, hash: string): Route => {
     const legacy = /^#([0-9a-f]{64})$/.exec(hash)?.[1];
     return legacy === undefined ? { kind: "home" } : { kind: "dispute", id: legacy };
   }
+  if (path === "/walkthrough") return { kind: "walkthrough" };
   if (path === "/demo") return { kind: "demo" };
   if (path === "/clause") return { kind: "clause" };
   if (path === "/rules") {
@@ -209,7 +213,7 @@ const parseRoute = (pathname: string, search: string, hash: string): Route => {
   const humanStep = /^\/human-steps\/([^/]+)$/.exec(path);
   if (humanStep !== null) {
     const token = decodeSegment(humanStep[1] ?? "");
-    return token === "demo" ? { kind: "demo" } : { kind: "human-step", token };
+    return token === "demo" ? { kind: "walkthrough" } : { kind: "human-step", token };
   }
   const dispute = /^\/disputes\/([^/]+)$/.exec(path);
   if (dispute !== null) return { kind: "dispute", id: decodeSegment(dispute[1] ?? "") };
@@ -1952,6 +1956,7 @@ export function App() {
           </a>
           <nav aria-label="Main" className="flex flex-grow flex-wrap gap-[22px] text-sm">
             <a className={navLinkClass(route.kind === "home")} href="/" aria-current={route.kind === "home" ? "page" : undefined} onClick={go("/")}>Home</a>
+            <a className={navLinkClass(route.kind === "walkthrough")} href="/walkthrough" aria-current={route.kind === "walkthrough" ? "page" : undefined} onClick={go("/walkthrough")}>Walkthrough</a>
             <a className={navLinkClass(route.kind === "demo")} href="/demo" aria-current={route.kind === "demo" ? "page" : undefined} onClick={go("/demo")}>Demo</a>
             <a className={navLinkClass(route.kind === "clause")} href="/clause" aria-current={route.kind === "clause" ? "page" : undefined} onClick={go("/clause")}>Clause builder</a>
             <a className={navLinkClass(route.kind === "rules")} href="/rules" aria-current={route.kind === "rules" ? "page" : undefined} onClick={go("/rules")}>Platform Rules</a>
@@ -2008,13 +2013,53 @@ export function App() {
         </>
       ) : route.kind === "home" ? (
         <HomeScreen context={screenContext} />
-      ) : route.kind === "demo" ? (
+      ) : route.kind === "walkthrough" ? (
         <>
-          <h1 className={pageHeadingClass}>Demo</h1>
+          <h1 className="sr-only">Walkthrough</h1>
           <DemoCasesScreen context={screenContext} />
           <UploadDemoScreen context={screenContext} />
-          <DemoRunScreen context={screenContext} />
         </>
+      ) : route.kind === "demo" ? (
+        <Section label="Live demo" className={panel}>
+          <div className="flex flex-col gap-4 py-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Eyebrow>Live sandbox</Eyebrow>
+              <Badge variant="default">Coming soon</Badge>
+            </div>
+            <h1 className="font-display text-m leading-[1.06] sm:text-l">Live Demo</h1>
+            <p className="max-w-[660px] text-lede leading-[1.55] text-ink-2">
+              An interactive sandbox where you can test real end-to-end dispute workflows with your own documents is coming soon,
+              once zero-retention, US-only AI data-processing terms are finalized.
+            </p>
+            <p className="max-w-[660px] text-sm leading-[1.55] text-muted">
+              In the meantime, explore the guided walkthrough to see how two symmetric AI advocates, automated legal citation
+              verification, a neutral settlement evaluation, and an inspectable SHA-256 AI Run Receipt work together.
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <a
+                href="/walkthrough"
+                onClick={go("/walkthrough")}
+                className="rounded-btn bg-ink px-4 py-2.5 text-sm font-semibold text-white no-underline hover:opacity-90"
+              >
+                Explore the walkthrough →
+              </a>
+              <a
+                href="/clause"
+                onClick={go("/clause")}
+                className="rounded-btn border border-line-2 bg-card px-4 py-2.5 text-sm font-semibold text-ink no-underline hover:bg-[#f8f9fb]"
+              >
+                Build a contract clause
+              </a>
+              <a
+                href="/rules"
+                onClick={go("/rules")}
+                className="rounded-btn border border-line-2 bg-card px-4 py-2.5 text-sm font-semibold text-ink no-underline hover:bg-[#f8f9fb]"
+              >
+                Read Platform Rules
+              </a>
+            </div>
+          </div>
+        </Section>
       ) : route.kind === "clause" ? (
         <ClauseBuilderScreen context={screenContext} onNavigate={navigateTo} />
       ) : route.kind === "rules" ? (
@@ -2039,7 +2084,9 @@ export function App() {
         </>
       ) : route.kind === "dispute" ? (
         <>
-          <h1 className={pageHeadingClass}>Dispute</h1>
+          {!(dispute?.demo === true && demoRun !== undefined) && (
+            <h1 className={pageHeadingClass}>Dispute</h1>
+          )}
           {dispute === undefined ? (
             <Section label="Dispute unavailable" className={panel}>
               {error === undefined ? (
@@ -2057,29 +2104,31 @@ export function App() {
             </Section>
           ) : (
             <>
-          <Section label="State" id="dispute-state" className={panel}>
-            <p className="flex flex-wrap items-baseline gap-2">
-              <Eyebrow>Dispute</Eyebrow> <code className="text-[13px] break-all text-ink-2" data-testid="dispute-id">{id}</code>
-            </p>
-            {!dispute.demo && dispute.phase !== "Draft" && myRole !== undefined && (
-              <Steps
-                label="Dispute progress"
-                steps={disputeSteps(dispute, myRole === "respondent" ? "Respondent" : "Claimant")}
-              />
-            )}
-            <p>
-              Stage: <strong data-testid="stage">{stage(dispute)}</strong> (phase <code data-testid="phase">{dispute.phase}</code>)
-            </p>
-            <p>
-              Fee per party: {dispute.fee === QUOTED ? "quoted (over $5M)" : dispute.fee}; proposal version: {dispute.current.version}; signatures:{" "}
-              {dispute.signatures.join(", ") || "none"}
-            </p>
-            {dispute.demo && (
-              <Badge variant="warn" data-testid="demo-stamp">
-                <strong>Demo, not a proposal.</strong> Nothing in this demo can bind anyone, and signing is not offered in a demo dispute.
-              </Badge>
-            )}
-          </Section>
+          {!(dispute.demo && demoRun !== undefined) && (
+            <Section label="State" id="dispute-state" className={panel}>
+              <p className="flex flex-wrap items-baseline gap-2">
+                <Eyebrow>Dispute</Eyebrow> <code className="text-[13px] break-all text-ink-2" data-testid="dispute-id">{id}</code>
+              </p>
+              {!dispute.demo && dispute.phase !== "Draft" && myRole !== undefined && (
+                <Steps
+                  label="Dispute progress"
+                  steps={disputeSteps(dispute, myRole === "respondent" ? "Respondent" : "Claimant")}
+                />
+              )}
+              <p>
+                Stage: <strong data-testid="stage">{stage(dispute)}</strong> (phase <code data-testid="phase">{dispute.phase}</code>)
+              </p>
+              <p>
+                Fee per party: {dispute.fee === QUOTED ? "quoted (over $5M)" : dispute.fee}; proposal version: {dispute.current.version}; signatures:{" "}
+                {dispute.signatures.join(", ") || "none"}
+              </p>
+              {dispute.demo && (
+                <Badge variant="warn" data-testid="demo-stamp">
+                  <strong>Demo, not a proposal.</strong> Nothing in this demo can bind anyone, and signing is not offered in a demo dispute.
+                </Badge>
+              )}
+            </Section>
+          )}
           {!dispute.demo && dispute.phase !== "Draft" && signedIn === undefined && (
             <Section label="Sign in" className={panel}>
               <p>Sign in to act on this dispute.</p>
@@ -2098,20 +2147,33 @@ export function App() {
           <SigningScreen context={screenContext} />
           <NeutralChoiceScreen context={screenContext} />
           <ReviewQueueScreen context={screenContext} />
-          <DemoRunScreen context={screenContext} />
-          <Section label="Events" className="flex flex-row flex-wrap gap-2 rounded-card border border-line bg-card p-6 shadow-card sm:p-8">
-            {shownSteps.map((step) => (
-              <Button
-                key={step.label}
-                type="button"
-                disabled={busy || !enabled(dispute, step.event, step.by)}
-                onClick={() => void take(step)}
-              >
-                {step.label} ({step.by.toLowerCase()})
-              </Button>
-            ))}
-          </Section>
-          <AuditLogScreen context={screenContext} />
+          <DemoRunScreen context={screenContext} onNavigate={navigateTo} />
+          {!dispute.demo && (
+            <Section label="Events" className="flex flex-row flex-wrap gap-2 rounded-card border border-line bg-card p-6 shadow-card sm:p-8">
+              {shownSteps.map((step) => (
+                <Button
+                  key={step.label}
+                  type="button"
+                  disabled={busy || !enabled(dispute, step.event, step.by)}
+                  onClick={() => void take(step)}
+                >
+                  {step.label} ({step.by.toLowerCase()})
+                </Button>
+              ))}
+            </Section>
+          )}
+          {dispute.demo ? (
+            <details className="rounded-card border border-line bg-card p-5 shadow-card">
+              <summary className="cursor-pointer text-sm font-semibold text-ink">
+                View audit log ({dispute.log.length} {dispute.log.length === 1 ? "entry" : "entries"})
+              </summary>
+              <div className="mt-4">
+                <AuditLogScreen context={screenContext} />
+              </div>
+            </details>
+          ) : (
+            <AuditLogScreen context={screenContext} />
+          )}
             </>
           )}
         </>
