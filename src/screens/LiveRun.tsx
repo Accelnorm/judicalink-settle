@@ -16,16 +16,15 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
             <Section label="Live proposal run" className={panel} title="Live proposal run on the real submissions">
               <p>
                 Once this dispute is open, the required fee shares are paid and both sides have submitted, the merits
-                advocates and the neutral step run on tier 1 and advocate output built from tier 1 alone. A later deal-terms
-                step may use each side&apos;s own tier 2 and cannot change the merits number. In this build the model calls are
-                the recorded fake provider at the model boundary (deterministic, in-process; nothing leaves this machine and
-                a live model is blocked on the owner), and every citation is checked before it is shown.
+                advocates and the neutral step run on the shared record and advocate output built from it alone. A later deal-terms
+                step may use each side&apos;s confidential material and cannot change the merits number. In preview mode, model responses are
+                simulated deterministically without calling an external AI provider, and every citation is checked before it is shown.
               </p>
               <p data-testid="live-leak-note">
-                Before delivery, a leak check compares the proposal text and reasoning with each party&apos;s tier 2 text:
-                normalised passages of 5 or more tokens flag verbatim, 30% or more of a tier 2 text&apos;s normalised
-                3-token passages flags near-verbatim, and a tier 2 text shorter than 5 tokens flags when its whole
-                normalised text appears verbatim. A flagged candidate is regenerated once with tier-2-free inputs, or held
+                Before delivery, a leak check compares the proposal text and reasoning with each party&apos;s confidential material:
+                normalised passages of 5 or more tokens flag verbatim, 30% or more of a confidential text&apos;s normalised
+                3-token passages flags near-verbatim, and a confidential text shorter than 5 tokens flags when its whole
+                normalised text appears verbatim. A flagged candidate is regenerated once without confidential inputs, or held
                 for a human reviewer and not delivered. This is a check, not a proof: it cannot catch every paraphrase,
                 partial short phrase or other leak.
               </p>
@@ -148,21 +147,21 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
               )}
               {liveRun?.stage === "held-for-reviewer" && (
                 <p data-testid="live-held">
-                  Held for a human reviewer (visible here as a flag only, with no tier 2 text or passage): no proposal was
+                  Held for a human reviewer (visible here as a flag only, with no confidential text or passage): no proposal was
                   drafted from the flagged candidate and nothing was delivered.
                 </p>
               )}
               {liveRun?.leakStatus !== undefined && liveRun.stage !== "held-for-reviewer" && (
                 <p data-testid="live-leak-status">
-                  Leak check: {liveRun.leakStatus === "passed" ? "passed on the first candidate." : "flagged the first candidate; the regenerated tier-2-free candidate passed."}{" "}
-                  The check is not a proof that no tier 2 text leaked.
+                  Leak check: {liveRun.leakStatus === "passed" ? "passed on the first candidate." : "flagged the first candidate; the regenerated candidate without confidential inputs passed."}{" "}
+                  The check is not a proof that no confidential text leaked.
                 </p>
               )}
               <BothSides
                 claimant={liveRun?.claimantCase}
                 respondent={liveRun?.respondentCase}
-                claimantHeading="Claimant merits case (built from tier 1 only)"
-                respondentHeading="Respondent merits case (built from tier 1 only)"
+                claimantHeading="Claimant merits case (built from the shared record only)"
+                respondentHeading="Respondent merits case (built from the shared record only)"
               />
               {liveProposal?.proposal !== null && liveProposal?.proposal !== undefined && (
                 <ProposalDoc testId="live-proposal">

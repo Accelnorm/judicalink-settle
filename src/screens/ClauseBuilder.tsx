@@ -102,18 +102,18 @@ export function ClauseBuilderScreen({ context }: { readonly context: ScreenConte
             />
             <Options
               id="clause-mode"
-              label="Mode"
+              label="Resolution type"
               value={builderMode}
               onChange={setBuilderMode}
-              help="How does a result become binding? Default: Mode B."
-              meaningsLabel="What each Mode choice means"
+              help="How does a result become binding? Default: Settlement proposal."
+              meaningsLabel="What each resolution type means"
               explain={{
-                ModeB: "The platform proposes a settlement, and it binds only when every party has signed the same version. Pick Mode B when both sides signing the same proposal is the way you want a settlement to become binding.",
-                ModeD: "A named human arbitrator reviews the AI-drafted award, adopts it as their own reasoned award, and signs it; the award binds as that arbitrator's award. Pick Mode D when you want a named human arbitrator to decide. Mode D also adds a fixed arbitrator fee for the tier of the dispute, on top of the platform fee.",
+                ModeB: "The platform proposes a settlement, and it binds only when every party has signed the same version. Pick this when both sides signing the same proposal is the way you want a settlement to become binding.",
+                ModeD: "A named human arbitrator reviews the AI-drafted award, adopts it as their own reasoned award, and signs it; the award binds as that arbitrator's award. Pick this when you want a named human arbitrator to decide. An arbitrator award also adds a fixed arbitrator fee for the tier of the dispute, on top of the platform fee.",
               }}
               options={[
-                ["ModeB", "Mode B: a proposal, binding when both parties sign"],
-                ["ModeD", "Mode D: an award adopted and signed by a human arbitrator"],
+                ["ModeB", "Settlement proposal: binding when both parties sign"],
+                ["ModeD", "Arbitrator award: adopted and signed by a human arbitrator"],
               ]}
             />
             <Options

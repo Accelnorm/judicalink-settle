@@ -154,7 +154,7 @@ const titleFor = (route: Route): string =>
     : route.kind === "clause"
       ? "Clause builder — Judicalink Settle"
       : route.kind === "file"
-        ? "File a dispute — Judicalink Settle"
+        ? "Settle with AI — Judicalink Settle"
         : route.kind === "review"
           ? "Neutral review — Judicalink Settle"
           : route.kind === "dispute"
@@ -638,7 +638,7 @@ export function App() {
     run(async () => {
       const answer = await signUp(accountEmail, accountPassword);
       setAccount(answer.user);
-      setAccountMessage("Account created, not verified yet. Open the local dev inbox below, follow its verification link, then sign in.");
+      setAccountMessage("Account created, not verified yet. Open the preview inbox below, follow its verification link, then sign in.");
     });
 
   const doLogIn = () =>
@@ -646,7 +646,7 @@ export function App() {
       const answer = await logIn(accountEmail, accountPassword);
       setAccount(answer.user);
       setSignedIn(answer.user);
-      setAccountMessage(answer.user.emailVerified ? "Signed in." : "Signed in, but your email is not verified yet: follow the dev-inbox link, then sign in again.");
+      setAccountMessage(answer.user.emailVerified ? "Signed in." : "Signed in, but your email is not verified yet: follow the verification link in the preview inbox, then sign in again.");
       await refreshDashboard();
     });
 
@@ -685,9 +685,9 @@ export function App() {
   const copyModelClause = async () => {
     try {
       await navigator.clipboard.writeText(modelClause);
-      setClauseCopied("Copied: paste the clause into your contract. It is marked DRAFT until a lawyer approves the wording (ticket 26).");
+      setClauseCopied("Copied: paste the clause into your contract. It is marked DRAFT until legal review is complete.");
     } catch {
-      setClauseCopied("Copying was blocked in this browser: select the clause text and copy it yourself. It is marked DRAFT until a lawyer approves the wording (ticket 26).");
+      setClauseCopied("Copying was blocked in this browser: select the clause text and copy it yourself. It is marked DRAFT until legal review is complete.");
     }
   };
 
@@ -743,7 +743,7 @@ export function App() {
         filedTerms.review === "ReviewAlways" ? "human review always" : filedTerms.review === "ReviewOff" ? "human review off under the clause" : "human review as the Rules require";
       setFilingMessage(
         filingBasis === "clause"
-          ? `Filed under the clause in ${filingMode === "ModeD" ? "Mode D (a named human arbitrator adopts and signs the award)" : "Mode B (bound when both parties sign)"}, seat ${filingSeat}${filingSeat === "California" ? " (restricted under SB 574)" : " (the default seat)"}, with the clause's settings applied: ${filedTerms.costPenalty ? "cost penalty on" : "no cost penalty"}, ${clauseModelLabel}, ${clauseReviewLabel}. Fee ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `shares fixed at filing — claimant $${claimantShare(filed.fee, filedTerms.claimantPercent)}, respondent $${respondentShare(filed.fee, filedTerms.claimantPercent)} (${filedTerms.claimantPercent}%/${100 - filedTerms.claimantPercent} of the total $${2 * filed.fee})`}${filingMode === "ModeD" ? ", including the fixed arbitrator fee for this tier" : ""} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
+          ? `Filed under the clause as ${filingMode === "ModeD" ? "an arbitrator award (a named human arbitrator adopts and signs the award)" : "a settlement proposal (binding when both parties sign)"}, seat ${filingSeat}${filingSeat === "California" ? " (restricted under SB 574)" : " (the default seat)"}, with the clause's settings applied: ${filedTerms.costPenalty ? "cost penalty on" : "no cost penalty"}, ${clauseModelLabel}, ${clauseReviewLabel}. Fee ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `shares fixed at filing — claimant $${claimantShare(filed.fee, filedTerms.claimantPercent)}, respondent $${respondentShare(filed.fee, filedTerms.claimantPercent)} (${filedTerms.claimantPercent}%/${100 - filedTerms.claimantPercent} of the total $${2 * filed.fee})`}${filingMode === "ModeD" ? ", including the fixed arbitrator fee for this tier" : ""} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`
           : `Filed as an invitation: nothing proceeds until the respondent records agreement. Fee per party ${filed.fee === QUOTED ? "quoted (over $5M; the operator sets it before anyone pays)" : `$${filed.fee}`} (tier ${filed.tier}), Platform Rules v${filed.rulesVersion} pinned, phase ${filed.phase}.`,
       );
       navigateTo(`/disputes/${filed.id}`);
@@ -777,7 +777,7 @@ export function App() {
       setSubMessage(
         isLimit
           ? "Private limit stored for code alone. You see only that a limit was given; no amount is shown to you here or to the other side."
-          : "Submitted. The other side sees only tier 1 material; your tier 2 submission is shown to you, your own advocate for deal terms, the neutral step and the reviewer only.",
+          : "Submitted. The other side sees only shared-record material; your confidential submission is shown only to you, your own advocate for deal terms, the neutral step and the reviewer.",
       );
     });
 
@@ -788,7 +788,7 @@ export function App() {
       changes.current += 1;
       setDispute(progress.state);
       setLiveRun(progress.run);
-      setLiveMessage("Live run started. Run the next step to build the claimant's merits case from tier 1 only.");
+      setLiveMessage("Live run started. Run the next step to build the claimant's merits case from the shared record only.");
     });
 
   const doStepLive = () =>
@@ -800,7 +800,7 @@ export function App() {
       setLiveRun(progress.run);
       setLiveMessage(
         progress.run.stage === "held-for-reviewer"
-          ? "Held for a human reviewer: the leak check flagged the candidate, regeneration with tier-2-free inputs still flagged, and nothing was drafted or delivered."
+          ? "Held for a human reviewer: the leak check flagged the candidate, regeneration without confidential inputs still flagged, and nothing was drafted or delivered."
           : progress.run.stage === "awaiting-review"
             ? "Proposal drafted. It is not delivered yet: delivery follows only when the rules allow it, which may mean a human reviewer must approve first."
             : progress.run.stage === "done"
@@ -943,7 +943,7 @@ export function App() {
       const provider = (window as Window & { ethereum?: EthereumInjectedProvider }).ethereum;
       if (provider === undefined) {
         throw new Error(
-          "No injected Ethereum wallet was found in this browser. A WalletConnect wallet used inside its own browser appears here as the injected provider; WalletConnect pairing from this page needs the WalletConnect SDK bundled with a configured project id, which is an owner setup step (see the ticket's Blocked on owner). Sign the built transaction in your own wallet app and paste its transaction id below. Nothing was sent.",
+          "No injected Ethereum wallet was found in this browser. Open this page in a wallet browser, or sign the built transaction in your own wallet app and paste its transaction id below. Nothing was sent.",
         );
       }
       const wallet = new BrowserInjectedWallet(provider);
@@ -1221,7 +1221,7 @@ export function App() {
   const doCheckRosterProfile = (neutral: number) =>
     run(async () => {
       if (id === undefined) return;
-      applyRosterAnswer(await checkRosterProfile(id, neutral), "Profile checked by the operator (local dev step) and recorded for this dispute.");
+      applyRosterAnswer(await checkRosterProfile(id, neutral), "Profile checked and recorded for this dispute.");
       try {
         setRoster(await loadRoster(id));
       } catch {
@@ -1278,7 +1278,7 @@ export function App() {
       }
       setPaymentCheckout(checkout);
       setPaymentMessage(
-        `Checkout started for your share: $${checkout.amountCents / 100} (${checkout.currency}). Confirm the test payment at the local fake checkout to record it; no real charge is made anywhere.`,
+        `Checkout started for your share: $${checkout.amountCents / 100} (${checkout.currency}). Confirm the preview payment below to record it; no real charge is made.`,
       );
     });
 
@@ -1304,7 +1304,7 @@ export function App() {
       setDispute(served.state);
       setRespondentNotices([served.notice]);
       setServeMessage(
-        `Served on the respondent by ${served.notice.method} through the local dev inbox (no email was sent anywhere): ${served.notice.deliveryEvidence}. Proof of service is in the audit log below before the joining deadline starts: join by day ${served.state.joinBy}. The notice links Platform Rules v${served.notice.rulesVersion}, pinned at filing.`,
+        `Served on the respondent by ${served.notice.method} (preview mode — no external email was sent): ${served.notice.deliveryEvidence}. Proof of service is in the audit log below before the joining deadline starts: join by day ${served.state.joinBy}. The notice links Platform Rules v${served.notice.rulesVersion}, pinned at filing.`,
       );
       await refreshDashboard();
     });
@@ -1477,7 +1477,7 @@ export function App() {
               : humanStepKind === "sign"
                 ? "Sign the delivered proposal"
                 : humanStepKind === "adopt-award" || humanStepKind === "consent-mode-d"
-                  ? "Adopt the Mode D award"
+                  ? "Adopt the arbitrator award"
                   : "Continue in the web app";
   const refreshTokens = async (): Promise<void> => {
     try {
@@ -1928,7 +1928,7 @@ export function App() {
             <a className={navLinkClass(route.kind === "home")} href="/" aria-current={route.kind === "home" ? "page" : undefined} onClick={go("/")}>Home</a>
             <a className={navLinkClass(route.kind === "demo")} href="/demo" aria-current={route.kind === "demo" ? "page" : undefined} onClick={go("/demo")}>Demo</a>
             <a className={navLinkClass(route.kind === "clause")} href="/clause" aria-current={route.kind === "clause" ? "page" : undefined} onClick={go("/clause")}>Clause builder</a>
-            <a className={navLinkClass(route.kind === "file")} href="/file" aria-current={route.kind === "file" ? "page" : undefined} onClick={go("/file")}>File a dispute</a>
+            <a className={navLinkClass(route.kind === "file")} href="/file" aria-current={route.kind === "file" ? "page" : undefined} onClick={go("/file")}>Settle with AI</a>
             {signedIn?.role === "reviewer" && (
               <a className={navLinkClass(route.kind === "review")} href="/review" aria-current={route.kind === "review" ? "page" : undefined} onClick={go("/review")}>Neutral review</a>
             )}
@@ -1992,7 +1992,7 @@ export function App() {
             <Section label="Neutral review" className={panel}>
               <p>The review queue is for a signed-in reviewer.</p>
               <p>
-                <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">Sign in on the File a dispute page</a>{" "}
+                <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">Sign in on the Settle with AI page</a>{" "}
                 <span className="text-ink-2">if you have a reviewer account, or</span>{" "}
                 <a href="/" onClick={go("/")} className="font-semibold underline underline-offset-4">go to the home page</a>.
               </p>
@@ -2012,7 +2012,7 @@ export function App() {
                   <p>
                     <a href="/" onClick={go("/")} className="font-semibold underline underline-offset-4">Go to the home page</a>{" "}
                     <span className="text-ink-2">or</span>{" "}
-                    <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">sign in on the File a dispute page</a>.
+                    <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">sign in on the Settle with AI page</a>.
                   </p>
                 </>
               )}
@@ -2046,7 +2046,7 @@ export function App() {
             <Section label="Sign in" className={panel}>
               <p>Sign in to act on this dispute.</p>
               <p>
-                <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">Sign in on the File a dispute page</a>{" "}
+                <a href="/file" onClick={go("/file")} className="font-semibold underline underline-offset-4">Sign in on the Settle with AI page</a>{" "}
                 <span className="text-ink-2">— then open this dispute from your list there.</span>
               </p>
             </Section>

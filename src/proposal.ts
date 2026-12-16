@@ -51,7 +51,7 @@ export function liveRunStartGate(
   const crossCheckGate = crossCheckRunGate(state, options?.geminiRealAllowed === true);
   if (!crossCheckGate.ok) return crossCheckGate;
   if (!documents.some((doc) => doc.tier === "Shared")) {
-    return { ok: false, reason: "no-shared-record", message: "A live run needs at least one tier 1 document on the shared record for the merits number to cite. Nothing was started." };
+    return { ok: false, reason: "no-shared-record", message: "A live run needs at least one document on the shared record for the merits number to cite. Nothing was started." };
   }
   const claimantSubmitted = documents.some((doc) => doc.owner === "Claimant") || limitOwners.includes("Claimant");
   const respondentSubmitted = documents.some((doc) => doc.owner === "Respondent") || limitOwners.includes("Respondent");
@@ -59,7 +59,7 @@ export function liveRunStartGate(
     return {
       ok: false,
       reason: "not-both-submitted",
-      message: "A live run starts once both sides have submitted. One side has submitted nothing yet (no tier 1 or tier 2 document and no private limit). Nothing was started.",
+      message: "A live run starts once both sides have submitted. One side has submitted nothing yet (no shared or confidential document and no private limit). Nothing was started.",
     };
   }
   return { ok: true };
@@ -77,7 +77,7 @@ export function providerRunGate(state: Dispute, geminiRealAllowed: boolean): Liv
       ok: false,
       reason: "provider-off",
       message:
-        "Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). This dispute chooses Gemini, so nothing ran.",
+        "Gemini is switched off for real disputes until its data terms are confirmed and the provider is switched on. This dispute chooses Gemini, so nothing ran.",
     };
   }
   return { ok: true };
@@ -102,8 +102,8 @@ export function crossCheckRunGate(state: Dispute, geminiRealAllowed: boolean): L
       ok: false,
       reason: "cross-check-provider-off",
       message: state.terms.crossCheck
-        ? "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. The clause turned the cross-check on, so it runs once Gemini is switched on."
-        : "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the operator switches it on (ticket 28). Nothing ran. The party who asked may withdraw the cross-check ask before the first run so this dispute can run on its first model alone.",
+        ? "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the provider is switched on. Nothing ran. The clause turned the cross-check on, so it runs once Gemini is switched on."
+        : "The cross-check needs Gemini as the second model, and Gemini is switched off for real disputes until its data terms are confirmed and the provider is switched on. Nothing ran. The party who asked may withdraw the cross-check ask before the first run so this dispute can run on its first model alone.",
     };
   }
   return { ok: true };

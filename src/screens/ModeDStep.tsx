@@ -8,7 +8,7 @@ export function ModeDStepScreen({ context }: { readonly context: ScreenContext }
                   {dispute?.terms.mode === "ModeD" && (
                     <div className="flex flex-col gap-2" data-testid="mode-d-arbitrator">
                       <p>
-                        Mode D: this AI draft becomes an award only when you, the assigned arbitrator, adopt it as your own reasoned award and sign it.
+                        Arbitrator award: this AI draft becomes an award only when you, the assigned arbitrator, adopt it as your own reasoned award and sign it.
                         No award issues without your named adoption — and a missing party never makes it a default award.
                       </p>
                       <p data-testid="mode-d-status">

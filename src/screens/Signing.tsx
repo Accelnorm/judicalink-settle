@@ -22,7 +22,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
               {dispute.respondentAbsent && dispute.phase !== "Settled" && (
                 <p>
                   Respondent did not participate: this proposal is labelled accordingly
-                  {dispute.terms.mode === "ModeD" ? ", and the arbitrator decides on the evidence — never a default award." : ", binds nobody in Mode B, and cannot be signed into a settlement."}
+                  {dispute.terms.mode === "ModeD" ? ", and the arbitrator decides on the evidence — never a default award." : ", binds nobody under a settlement proposal, and cannot be signed into a settlement."}
                 </p>
               )}
               {dispute.terms.mode === "ModeD" && dispute.outsideMaterialDisclosed && (
@@ -64,9 +64,8 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                   </div>
                   <Emulated>e-signature provider</Emulated>
                   <p className="text-sm text-ink-2">
-                    Signing completes at the local fake e-signature provider in this dev build: an envelope bound to these exact proposal bytes, with
-                    your statement stored in the audit log. No real signature is made and nothing is sent anywhere; the real provider account is an owner
-                    step.
+                    In preview mode, signing uses a simulated e-signature envelope bound to these exact proposal bytes, with your authority statement
+                    recorded in the audit log. No binding e-signature is executed and no external document is sent.
                   </p>
                 </div>
               )}

@@ -55,7 +55,7 @@ describe("three-tier submissions", () => {
   // spec/submissions.md, "Story: Submit material in three tiers"
   it("refuses any submission before the privilege warning is acknowledged, storing nothing", async () => {
     expect(PRIVILEGE_WARNING_TEXT).toContain("waive privilege");
-    expect(PRIVILEGE_WARNING_TEXT).toContain("tier 2");
+    expect(PRIVILEGE_WARNING_TEXT).toContain("confidential to the neutral");
     for (const raw of [
       { tier: "Tier1Shared", kind: "document", title: "Contract", text: SHARED_TEXT, privilegeWarningSeen: false },
       { tier: "Tier2Confidential", kind: "document", title: CLAIMANT_T2_TITLE, text: CLAIMANT_T2_TEXT },

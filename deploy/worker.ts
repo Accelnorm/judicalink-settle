@@ -910,7 +910,7 @@ const partyForRecord = (user: SessionUser | undefined, record: FiledRecord | und
   if (user === undefined) return { response: json({ error: "sign in required" }, 401) };
   if (record === undefined) return { response: json({ error: "no such filed dispute" }, 404) };
   if (!user.emailVerified) {
-    return { response: json({ error: "Verify your email before submitting or viewing submissions: use the verification link in the local dev inbox, then sign in again. Nothing was stored or revealed." }, 403) };
+    return { response: json({ error: "Verify your email before submitting or viewing submissions, then sign in again. Nothing was stored or revealed." }, 403) };
   }
   if (record.claimantUserId === user.id) return { party: "Claimant" };
   if (record.respondentEmail !== undefined && record.respondentEmail.toLowerCase() === user.email.toLowerCase()) return { party: "Respondent" };
@@ -923,7 +923,7 @@ type ReviewerGate = { user: SessionUser } | { response: Response };
 const reviewerGate = async (request: Request, env: AppEnv): Promise<ReviewerGate> => {
   const user = await sessionUserFor(request, env);
   if (user === undefined) return { response: json({ error: "sign in required" }, 401) };
-  if (!user.emailVerified) return { response: json({ error: "Verify your email before reviewing: use the verification link in the local dev inbox, then sign in again. Nothing was revealed or changed." }, 403) };
+  if (!user.emailVerified) return { response: json({ error: "Verify your email before reviewing, then sign in again. Nothing was revealed or changed." }, 403) };
   if (user.role !== "reviewer") {
     return { response: json({ error: "the review queue is for a signed-in reviewer, not for a party or another account; nothing was revealed or changed" }, 403) };
   }
@@ -1874,7 +1874,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const local = host === "localhost" || host === "127.0.0.1" || request.headers.get(LOCAL_HEADER) === "1";
     const disputeId = this.ctx.id.toString();
     if (action === "webhook") {
-      if (!local) return json({ error: "the fake payment webhook is a local dev endpoint; live Stripe webhooks are blocked on the owner" }, 403);
+      if (!local) return json({ error: "Simulated payment webhooks are only available in local preview mode; live payment processing is not enabled on this deployment." }, 403);
       const rawBody = await request.text();
       if (rawBody.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
       const outcome = await handlePaymentWebhook(store, {
@@ -1927,7 +1927,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (!verdict.ok) return json({ accepted: false, error: verdict.message, state: this.partyStateView(state) }, verdict.status);
       return json({ accepted: true, payment: verdict.checkout, state: this.partyStateView(state) });
     }
-    if (!local) return json({ error: "confirming a test payment at the fake checkout is a local dev step; no charge is made anywhere" }, 403);
+    if (!local) return json({ error: "Simulated payment confirmation is only available in local preview mode; no charge is made." }, 403);
     const intentId = body.intentId;
     if (typeof intentId !== "string" || intentId === "") return json({ error: "start the payment checkout first, then confirm its intent" }, 400);
     const intent = await paymentIntentOf(store, intentId);
@@ -1949,7 +1949,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
   private async quote(request: Request): Promise<Response> {
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const host = new URL(request.url).hostname;
-    if (host !== "localhost" && host !== "127.0.0.1") return json({ error: "setting a quoted fee is a local operator step in this emulator" }, 403);
+    if (host !== "localhost" && host !== "127.0.0.1") return json({ error: "Setting a quoted fee is restricted to platform administration." }, 403);
     const by = actingAs(request.headers.get(ACTING_AS));
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
     if ((by as string) !== "Operator") return json({ error: "only the operator sets a quoted fee" }, 403);
@@ -2430,7 +2430,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
     const neutralSender = actingAs(request.headers.get(ACTING_AS));
     if (neutralSender === undefined || (neutralSender as string) !== "Neutral") {
-      return json({ error: "a Mode D award step is taken by the assigned arbitrator" }, 403);
+      return json({ error: "An arbitrator award step can only be taken by the assigned arbitrator." }, 403);
     }
     const reviewerEmail = request.headers.get(REVIEWER_EMAIL_HEADER) ?? "";
     const state = await this.stateNow();
@@ -2440,9 +2440,9 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (readRefusal !== undefined) return json({ error: readRefusal }, 403);
     const modeDRefusal =
       state.terms.mode !== "ModeD"
-        ? "This dispute is not Mode D, so it has no arbitrator's award: a Mode B result binds only when both parties sign the same version. Nothing was changed."
+        ? "This dispute uses a settlement proposal rather than an arbitrator award: it binds only when both parties sign the same version. Nothing was changed."
         : state.neutral < 0
-          ? "No arbitrator is assigned yet: a Mode D award needs a named arbitrator from roster selection (a checked profile, a passed conflict check and disclosures shown to both parties). Nothing was changed."
+          ? "No arbitrator is assigned yet: an arbitrator award needs a named arbitrator from roster selection (a checked profile, a passed conflict check and disclosures shown to both parties). Nothing was changed."
           : undefined;
     if (action === "adopt" && state.phase === "Awarded") {
       if (modeDRefusal !== undefined) return refused(modeDRefusal);
@@ -2507,10 +2507,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return refused("The outside-material disclosure on record is not for this award version: disclose this version's material to the parties first, then adopt. No award was issued.");
     }
     if (state.california && !state.personalDecisionConfirmed) {
-      return refused("California SB 574: a California Mode D award needs the arbitrator's own confirmation that they decide personally before adoption. Confirm first; no award was issued.");
+      return refused("California SB 574: a California arbitrator award needs the arbitrator's own confirmation that they decide personally before adoption. Confirm first; no award was issued.");
     }
     if (!(state.verified.includes("Claimant") && state.verified.includes("Respondent")) && !state.verificationDecided) {
-      return refused("A Mode D award waits for both companies' verification or the arbitrator's recorded decision on it: record the verification decision first. No award was issued.");
+      return refused("An arbitrator award waits for both companies' verification or the arbitrator's recorded decision on it: record the verification decision first. No award was issued.");
     }
     if (!canAdopt(state, "Neutral", "PersonSession")) return refused("The rules do not allow adopting this award now; no award was issued.");
     const stored = await this.readLiveProposal();
@@ -3197,7 +3197,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       return await this.reviewAnswer(state, run, 409, {
         error:
           state.terms.mode === "ModeD"
-            ? "In Mode D this draft is not approved for delivery: the arbitrator adopts it as their own award through the award steps below, and only adoption issues an award. Nothing was changed and nothing was delivered."
+            ? "For an arbitrator award, this draft is not approved for delivery: the arbitrator adopts it as their own award through the award steps below, and only adoption issues an award. Nothing was changed and nothing was delivered."
             : state.neutral < 0
               ? "No neutral is assigned yet: assign a neutral first (through roster selection), then approve. Nothing was changed and nothing was delivered."
               : state.approved
@@ -4089,7 +4089,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
         return apiError("token_scope", "A token scoped to chosen disputes cannot file a new dispute; create an all-disputes token to file. Nothing was filed.", 403, undefined, rate);
       }
       const account = await accountOf(env, auth.email);
-      if (account === undefined || !account.emailVerified) return apiError("email_not_verified", "Verify your email before filing: use the verification link in the local dev inbox, then sign in again. Nothing was filed.", 403, undefined, rate);
+      if (account === undefined || !account.emailVerified) return apiError("email_not_verified", "Verify your email before filing, then sign in again. Nothing was filed.", 403, undefined, rate);
       const rulesAnswer = await registryCall(env, "/rules");
       const rulesVersion = ((await rulesAnswer.json()) as { version?: number }).version ?? 0;
       const verdict = parseFiling(read.value, { emailVerified: true, rulesVersion, viaToken: true });
@@ -4487,7 +4487,7 @@ export default {
     }
     if (url.pathname === "/api/dev-reviewer") {
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-      if (!localOnly) return json({ error: "promoting a local dev reviewer is a localhost step in this emulator; production reviewer accounts are blocked on the owner" }, 403);
+      if (!localOnly) return json({ error: "Reviewer role switching is only available in local preview mode." }, 403);
       const raw = await request.text();
       if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
       return registryOf(env).fetch(new Request("http://registry/dev-reviewer", { method: "POST", headers: { "content-type": "application/json" }, body: raw }));
@@ -4518,7 +4518,7 @@ export default {
     }
     if (url.pathname === "/api/dev-inbox") {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
-      if (!localOnly) return json({ error: "the dev inbox is local only, on this machine; no email is sent anywhere" }, 403);
+      if (!localOnly) return json({ error: "The preview inbox is only available in local preview mode." }, 403);
       return registryOf(env).fetch(request);
     }
     if (url.pathname === "/api/roster") {
@@ -4535,7 +4535,7 @@ export default {
     }
     if (url.pathname === "/api/rules/publish") {
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-      if (!localOnly) return json({ error: "publishing Rules is a local operator step in this emulator" }, 403);
+      if (!localOnly) return json({ error: "Publishing Platform Rules is restricted to platform administration." }, 403);
       return registryOf(env).fetch(request);
     }
     if (url.pathname === "/api/dashboard") {
@@ -4563,7 +4563,7 @@ export default {
         return answer;
       }
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-      if (!user.emailVerified) return json({ error: "Verify your email before creating a token: use the verification link in the local dev inbox, then sign in again. Nothing was created." }, 403);
+      if (!user.emailVerified) return json({ error: "Verify your email before creating a token, then sign in again. Nothing was created." }, 403);
       const raw = await request.text();
       if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
       let input: unknown;
@@ -4824,7 +4824,7 @@ export default {
       if (user === undefined) return json({ error: "sign in required" }, 401);
       const by = claimantSender(user);
       if (by === undefined) {
-        return json({ error: "Verify your email before filing: use the verification link in the local dev inbox, then sign in again. Nothing was filed." }, 403);
+        return json({ error: "Verify your email before filing, then sign in again. Nothing was filed." }, 403);
       }
       const raw = await request.text();
       if (raw.length > MAX_UPLOAD_BYTES + MAX_BODY_BYTES) return json({ error: "too large" }, 413);
@@ -4957,7 +4957,7 @@ export default {
         return json({ error: "no such dispute" }, 404);
       }
       if (action === "webhook") {
-        if (!localOnly) return json({ error: "the fake payment webhook is a local dev endpoint; live Stripe webhooks are blocked on the owner" }, 403);
+        if (!localOnly) return json({ error: "Simulated payment webhooks are only available in local preview mode; live payment processing is not enabled on this deployment." }, 403);
         const answer = await stub.fetch(request);
         if (answer.ok) {
           try {
@@ -4972,7 +4972,7 @@ export default {
       const user = await sessionUserFor(request, env);
       if (user === undefined) return json({ error: "sign in required" }, 401);
       if (!user.emailVerified) {
-        return json({ error: "Verify your email before paying: use the verification link in the local dev inbox, then sign in again. Nothing was charged." }, 403);
+        return json({ error: "Verify your email before paying, then sign in again. Nothing was charged." }, 403);
       }
       if (action === "fake-confirm" && !localOnly) {
         return json({ error: "confirming a test payment at the fake checkout is a local dev step; no charge is made anywhere" }, 403);
@@ -5023,7 +5023,7 @@ export default {
       const id = quoteMatch[1] ?? "";
       if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
-      if (!localOnly) return json({ error: "setting a quoted fee is a local operator step in this emulator" }, 403);
+      if (!localOnly) return json({ error: "Setting a quoted fee is restricted to platform administration." }, 403);
       let stub: DurableObjectStub;
       try {
         stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
@@ -5047,7 +5047,7 @@ export default {
       if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
       if (!localOnly) {
-        return json({ error: "serving the respondent is a local dev step in this build: the notice goes to the localhost dev inbox and no email is sent anywhere; a production sending domain is blocked on the owner" }, 403);
+        return json({ error: "Serving notices is currently only available in local preview mode; live email delivery is not enabled on this deployment." }, 403);
       }
       const record = await registryLookup(env, id);
       if (record === undefined) return json({ error: "no such filed dispute to serve on" }, 404);
@@ -5107,7 +5107,7 @@ export default {
         rulesVersion: preState.rulesVersion,
         servedDay: preState.today,
         respondentShare: preState.fee === QUOTED ? undefined : shareFor(preState, "Respondent"),
-        clauseSettings: `${preState.terms.mode === "ModeD" ? "Mode D" : "Mode B"}, ${preState.terms.costPenalty ? "cost penalty on" : "no cost penalty"}, fee allocation ${preState.terms.claimantPercent}% claimant / ${100 - preState.terms.claimantPercent}% respondent, model ${preState.terms.model.tag === "Pick" ? preState.terms.model.provider : "the default model (none named)"}, human review ${preState.terms.review === "ReviewAlways" ? "always required" : preState.terms.review === "ReviewOff" ? "off under the clause" : "as the Platform Rules require"}`,
+        clauseSettings: `${preState.terms.mode === "ModeD" ? "Arbitrator award" : "Settlement proposal"}, ${preState.terms.costPenalty ? "cost penalty on" : "no cost penalty"}, fee allocation ${preState.terms.claimantPercent}% claimant / ${100 - preState.terms.claimantPercent}% respondent, model ${preState.terms.model.tag === "Pick" ? preState.terms.model.provider : "the default model (none named)"}, human review ${preState.terms.review === "ReviewAlways" ? "always required" : preState.terms.review === "ReviewOff" ? "off under the clause" : "as the Platform Rules require"}`,
         servedAtMs: Date.now(),
       });
       await registryRecordNotice(env, entry);
@@ -5121,7 +5121,7 @@ export default {
       const recordedBody = (await recorded.json()) as { state?: Dispute; error?: string };
       if (!recorded.ok || recordedBody.state === undefined) {
         return json(
-          { accepted: false, error: "the notice reached the local dev inbox but proof of service could not be recorded, so no joining deadline has started; keep the dev notice entry for the operator", notice: entry },
+          { accepted: false, error: "The notice was recorded, but proof of service could not be logged, so no joining deadline has started.", notice: entry },
           recorded.status === 200 ? 409 : recorded.status,
         );
       }
@@ -5139,8 +5139,8 @@ export default {
           {
             error:
               action === "clock"
-                ? "advancing a filed dispute's clock is a local operator step in this build; the clock is never advanced on the public events route, where any caller could expire the joining deadline"
-                : "going ahead without a respondent is a local operator step in this build, taken only after the joining deadline has passed on proof of service; it is never taken on the public events route",
+                ? "Advancing a filed dispute's clock is restricted to operator administration."
+                : "Proceeding without a respondent is restricted to platform administration once the joining deadline has passed on proof of service.",
           },
           403,
         );
@@ -5344,8 +5344,8 @@ export default {
           return json(
             {
               error: operatorActions
-                ? "checking a roster profile is a local operator-dev step in this emulator; production admin authentication is blocked on the owner"
-                : "platform roster steps are local dev steps in this emulator; production platform automation is blocked on the owner",
+                ? "Checking a neutral's profile is restricted to platform administration and is only available in local preview mode."
+                : "Platform neutral assignment is restricted to platform administration and is only available in local preview mode.",
             },
             403,
           );
@@ -5512,7 +5512,7 @@ export default {
         return json({ error: "method not allowed" }, 405);
       }
       const record = await registryLookup(env, id);
-      if (record === undefined) return json({ error: "no such filed dispute; a Mode D award is for a filed dispute's parties and its arbitrator" }, 404);
+      if (record === undefined) return json({ error: "No such filed dispute; an arbitrator award is for a filed dispute's parties and its arbitrator." }, 404);
       let stub: DurableObjectStub;
       try {
         stub = env.DISPUTES.get(env.DISPUTES.idFromString(id));
@@ -5698,7 +5698,7 @@ export default {
           {
             accepted: false,
             error:
-              "Gemini is not offered for real disputes until its data terms are confirmed and the operator switches it on (ticket 28); nothing was recorded. Claude is the default model.",
+              "Gemini is not offered for real disputes until its data terms are confirmed and the provider is switched on; nothing was recorded. Claude is the default model.",
           },
           409,
         );
@@ -5781,7 +5781,7 @@ export default {
       if (action === "unseal-by-order") {
         if (!localOnly) {
           return json(
-            { error: "recording a tribunal's order is a local operator-dev step in this emulator; production tribunal-order intake is blocked on the owner" },
+            { error: "Recording a tribunal order is restricted to platform administration and is only available in local preview mode." },
             403,
           );
         }
@@ -5800,7 +5800,7 @@ export default {
         );
       }
       if (action === "fake-wallet" && !localOnly) {
-        return json({ error: "the fake wallet is a local dev step in this emulator; in production the party signs the built anchor transaction in its own wallet" }, 403);
+        return json({ error: "Simulated wallet anchoring is only available in local preview mode; sign the built anchor transaction in your own wallet." }, 403);
       }
       const gate = partyForRecord(await sessionUserFor(request, env), record);
       if ("response" in gate) return gate.response;
@@ -5974,9 +5974,9 @@ export default {
           join: "a filed dispute's respondent joins through their verified-account session route, after acknowledging the notice and paying their share; a direct join event records nothing",
           agree:
             "a filed dispute's respondent agrees through their verified-account session route; a direct agree event records nothing, and without their agreement nothing proceeds",
-          serve: "a filed dispute's respondent is served through the local dev serve route, which records the notice before proof of service starts the joining deadline; a direct serve event records nothing",
+          serve: "A filed dispute's respondent must be served through the service route, which records the notice before proof of service starts the joining deadline; a direct serve event records nothing.",
           recordService:
-            "proof of service for a filed dispute is recorded only by the local dev serve route, after the notice itself; a direct recordService event records nothing and starts no deadline",
+            "Proof of service for a filed dispute is recorded only by the service route after the notice is sent; a direct recordService event records nothing and starts no deadline.",
           approve:
             "a filed dispute's proposal is approved only by the assigned neutral's signed-in reviewer account through the review route, after a neutral is assigned (through roster selection); a direct approve event records nothing and delivers nothing",
           sendBack:
@@ -6022,7 +6022,7 @@ export default {
           sign:
             "a filed dispute's proposal is signed only by each party through their own verified session, stating their authority; a direct sign event records nothing and binds nobody",
           adopt:
-            "a Mode D award for a filed dispute is adopted only by the assigned neutral through their verified session; a direct adopt event records nothing and awards nothing",
+            "An arbitrator award for a filed dispute is adopted only by the assigned neutral through their verified session; a direct adopt event records nothing and awards nothing.",
           discloseOutsideMaterial:
             "outside material for a filed dispute is disclosed only by the assigned neutral through their verified session; a direct discloseOutsideMaterial event records nothing",
           confirmPersonalDecision:

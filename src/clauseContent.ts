@@ -7,7 +7,7 @@ import { modelVersion, providerOf } from "../gen/models.ts";
 export type ClauseVariant = "TermSheetSafe" | "MsaSaasServices";
 
 /** Every generated clause and published Rules text carries this until ticket 26 approves the wording. */
-export const DRAFT_MARKER = "DRAFT — not approved for use yet: lawyer review pending (ticket 26).";
+export const DRAFT_MARKER = "DRAFT — not approved for use yet: legal review pending.";
 
 /** The fixed deadlines the clause states, mirroring the Platform Rules: joining after service, and the round limit. */
 export const CLAUSE_JOIN_DAYS = 14;
@@ -47,8 +47,8 @@ function reviewSentence(terms: ClauseTerms): string {
 export function buildModelClause(variant: ClauseVariant, terms: ClauseTerms): string {
   const modeSentence =
     terms.mode === "ModeD"
-      ? "In Mode D, a named human arbitrator shall adopt the award as their own reasoned award; the award binds as the Platform Rules provide."
-      : "In Mode B, the platform's proposal shall bind only when every party has signed the same version of it.";
+      ? "For an arbitrator award, a named human arbitrator shall adopt the award as their own reasoned award; the award binds as the Platform Rules provide."
+      : "For a settlement proposal, the platform's proposal shall bind only when every party has signed the same version of it.";
   const lines = [
     `Judicalink Settle clause — ${DRAFT_MARKER}`,
     "",
@@ -56,7 +56,7 @@ export function buildModelClause(variant: ClauseVariant, terms: ClauseTerms): st
     "",
     `Judicalink Settle is administered by Judicalink under the Judicalink Platform Rules. The Rules version in force on the day a dispute is filed shall apply to that dispute, and that version shall not change for the dispute afterwards.`,
     "",
-    `${modeSentence} The respondent shall join within ${CLAUSE_JOIN_DAYS} days after service of the notice of the dispute. At most ${CLAUSE_MAX_ROUNDS} rounds shall run. In Mode B the step shall be released ${CLAUSE_ROUND_DAYS} days after the first proposal is delivered unless every party has signed the same version by then or both parties have agreed an extension.`,
+    `${modeSentence} The respondent shall join within ${CLAUSE_JOIN_DAYS} days after service of the notice of the dispute. At most ${CLAUSE_MAX_ROUNDS} rounds shall run. For a settlement proposal, the step shall be released ${CLAUSE_ROUND_DAYS} days after the first proposal is delivered unless every party has signed the same version by then or both parties have agreed an extension.`,
     "",
     "This step ends, and each party is then free to go to arbitration or court, when the deadline passes without a binding settlement or award, or when either party gives written notice that this step has failed. Nothing in this clause prevents either party from seeking urgent or interim relief from a court.",
     "",
@@ -108,17 +108,17 @@ export const PLATFORM_RULES_VERSIONS: readonly PublishedRules[] = [
       "",
       "1. Incorporation and version. The Judicalink Settle clause in a contract incorporates these Rules. A dispute is governed by the version in force on the day it is filed; that version never changes for that dispute, and earlier versions stay readable from Judicalink.",
       "",
-      "2. What can be filed. In v1, a dispute between US parties over a term sheet or SAFE, or under a B2B MSA, SaaS or services agreement. Each party builds its case from the shared record; the platform proposes a settlement on the merits in Mode B, or a named human arbitrator adopts an award in Mode D.",
+      "2. What can be filed. A dispute between US parties over a term sheet or SAFE, or under a B2B MSA, SaaS or services agreement. Each party builds its case from the shared record; the platform proposes a settlement on the merits (binding only when both parties sign), or a named human arbitrator adopts and signs an award.",
       "",
-      `3. Deadlines and the way out. The respondent shall join within ${CLAUSE_JOIN_DAYS} days after proof of service is recorded. At most ${CLAUSE_MAX_ROUNDS} rounds shall run. In Mode B, ${CLAUSE_ROUND_DAYS} days after the first proposal is delivered the dispute is released unless every party has signed the same version or both parties agreed an extension. Either party may end the step earlier by written notice that it has failed. Urgent or interim court relief remains available at any time.`,
+      `3. Deadlines and the way out. The respondent shall join within ${CLAUSE_JOIN_DAYS} days after proof of service is recorded. At most ${CLAUSE_MAX_ROUNDS} rounds shall run. For a settlement proposal, ${CLAUSE_ROUND_DAYS} days after the first proposal is delivered the dispute is released unless every party has signed the same version or both parties agreed an extension. Either party may end the step earlier by written notice that it has failed. Urgent or interim court relief remains available at any time.`,
       "",
-      "4. Fees. The fee is fixed at filing from the amount in dispute, the mode and the allocation in the clause (50/50 by default), and never depends on a proposal or the outcome. No AI run starts on a real dispute until the shares the Rules require are paid.",
+      "4. Fees. The fee is fixed at filing from the amount in dispute, the resolution type and the allocation in the clause (50/50 by default), and never depends on a proposal or the outcome. No AI run starts on a real dispute until the shares the Rules require are paid.",
       "",
       "5. One model. Every run uses the dispute's one model for both advocates and the neutral step: the default model, the model the clause names, or another provider only where both parties chose it together before the first run and it is recorded in the audit log with its version.",
       "",
       "6. Human review. A licensed human reviews a proposal where the amount, the clause, a flag, the random sample or an escalated cross-check requires it, and no proposal is delivered until a reviewer approves it where review is required. Every delivered proposal says whether a person reviewed it.",
       "",
-      "7. Binding outcomes. In Mode B a proposal binds only when every party signs the same version. In Mode D the award binds as the adopted award of the named arbitrator. A demo dispute never binds.",
+      "7. Binding outcomes. A settlement proposal binds only when every party signs the same version. An arbitrator award binds as the adopted award of the named arbitrator. A demo dispute never binds.",
       "",
       "8. Confidentiality and the cost penalty. Proposals are confidential and inadmissible, except that where the clause opted into the cost penalty the Platform Rules seal the rejected proposal for a later tribunal under rule 3's deadlines; it is opened only on a joint request or a tribunal's order after the merits are decided.",
     ].join("\n"),

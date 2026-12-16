@@ -5,9 +5,9 @@ import type { SubmissionKindName, SubmissionTierName } from "../api.ts";
 import { Badge, Button, Section, Field, PartyDot } from "../components.tsx";
 
 const tiers: readonly { readonly tier: SubmissionTierName; readonly eyebrow: string; readonly title: string; readonly who: string }[] = [
-  { tier: "Tier1Shared", eyebrow: "Tier 1", title: "Shared record", who: "Seen by both parties, both advocates, the neutral step and the reviewer." },
-  { tier: "Tier2Confidential", eyebrow: "Tier 2", title: "Confidential to the neutral", who: "Seen by you, your own advocate for deal terms, the neutral step and the reviewer. Never by the other side." },
-  { tier: "Tier3PrivateLimit", eyebrow: "Tier 3", title: "Your private limit", who: "Only code sees it: no person and no AI model sees the amount. Both sides learn only whether a proposal falls within both limits." },
+  { tier: "Tier1Shared", eyebrow: "Shared", title: "Shared record", who: "Seen by both parties, both advocates, the neutral step and the reviewer." },
+  { tier: "Tier2Confidential", eyebrow: "Confidential", title: "Confidential to the neutral", who: "Seen by you, your own advocate for deal terms, the neutral step and the reviewer. Never by the other side." },
+  { tier: "Tier3PrivateLimit", eyebrow: "Private", title: "Your private limit", who: "Only code sees it: no person and no AI model sees the amount. Both sides learn only whether a proposal falls within both limits." },
 ];
 
 const inputClass = "rounded-btn border border-line-2 bg-white px-3 py-2.5 text-sm font-normal text-ink";
@@ -18,12 +18,12 @@ export function SubmissionsScreen({ context }: { readonly context: ScreenContext
   return (
     <>
           {!dispute.demo && isFiledReal && signedIn?.emailVerified === true && myRole !== undefined && (
-            <Section label="Submissions in three tiers" id="submissions" className="flex flex-col gap-5" title="Submissions in three tiers">
+            <Section label="Submissions" id="submissions" className="flex flex-col gap-5" title="Submissions &amp; confidentiality">
               <p className="max-w-[780px] text-base leading-relaxed text-ink-2">
-                Tier 1 is the shared record both sides see. Tier 2 is confidential to the neutral: you, your own advocate
-                when arguing deal terms, the neutral step and the reviewer see it, and the other side never does. Tier 3 is
-                a private limit only code sees: no model and no person sees the amount, and the only output is the boolean
-                signal whether a proposal falls within both limits. This list is scoped to you as the signed-in party.
+                Choose who can see each submission. The shared record is visible to both sides. Confidential-to-neutral
+                material is seen only by you, your own advocate when arguing deal terms, the neutral step and the reviewer —
+                never the other side. Your private settlement limit is seen only by code: no model and no person sees the
+                amount, and the only output is whether a proposal falls within both limits.
               </p>
               <p data-testid="submission-privilege-warning" className="rounded-xl bg-warn-bg px-[18px] py-3.5 text-sm leading-relaxed text-warn-ink">
                 {scoped?.privilegeWarning ?? PRIVILEGE_WARNING_TEXT}
@@ -48,7 +48,7 @@ export function SubmissionsScreen({ context }: { readonly context: ScreenContext
                       {scoped !== undefined && (
                         <ul className="flex flex-col gap-2">
                           {items.length === 0 ? (
-                            <li className={`text-[13px] ${night ? "text-soft" : "text-muted"}`}>Nothing in this tier from you yet.</li>
+                            <li className={`text-[13px] ${night ? "text-soft" : "text-muted"}`}>Nothing submitted here from you yet.</li>
                           ) : (
                             items.map((item) => (
                               <li
@@ -74,15 +74,15 @@ export function SubmissionsScreen({ context }: { readonly context: ScreenContext
               >
                 <h3 className="font-display text-[26px] leading-tight font-normal">Add to {tiers.find((tier) => tier.tier === subTier)?.title.toLowerCase()}</h3>
                 <div className="flex flex-wrap items-end gap-3">
-                  <Field htmlFor="submission-tier" label="Tier"><select
+                  <Field htmlFor="submission-tier" label="Visibility"><select
                       id="submission-tier"
                       className={inputClass}
                       value={subTier}
                       onChange={(e) => setSubTier(e.target.value as SubmissionTierName)}
                     >
-                      <option value="Tier1Shared">Tier 1: shared record</option>
-                      <option value="Tier2Confidential">Tier 2: confidential to the neutral</option>
-                      <option value="Tier3PrivateLimit">Tier 3: private limit</option>
+                      <option value="Tier1Shared">Shared record (visible to both parties)</option>
+                      <option value="Tier2Confidential">Confidential to the neutral (never shown to the other side)</option>
+                      <option value="Tier3PrivateLimit">Private settlement limit (code-only, amount hidden)</option>
                     </select>
                   </Field>
                   {subTier !== "Tier3PrivateLimit" && (

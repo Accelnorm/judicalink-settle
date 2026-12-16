@@ -13,7 +13,7 @@ export function describe(entry: Entry): string {
 }
 
 export const tierLabel = (tier: string): string =>
-  tier === "Tier1Shared" ? "Tier 1, shared record" : tier === "Tier2Confidential" ? "Tier 2, confidential to the neutral" : "Tier 3, private limit";
+  tier === "Tier1Shared" ? "Shared record" : tier === "Tier2Confidential" ? "Confidential to the neutral" : "Private settlement limit";
 
 /** What the page calls the phase: filed, proposal pending or closed, with the spec's own phase beside it. */
 export function stage(d: Dispute): string {
@@ -44,10 +44,10 @@ export function runLabel(run: DemoRun): string {
 
 /** What the page says while a live run works through its steps, one step at a time. */
 export function liveRunLabel(run: LiveRun): string {
-  if (run.stage === "claimant-merits") return "Next step: build the claimant's merits case from tier 1 only.";
-  if (run.stage === "respondent-merits") return "Next step: build the respondent's merits case from tier 1 only.";
-  if (run.stage === "neutral-merits") return "Next step: run the neutral merits step from tier 1 and both merits cases.";
-  if (run.stage === "deal-terms") return "Next step: deal terms from each side's own tier 2, then the leak check before anything is drafted.";
+  if (run.stage === "claimant-merits") return "Next step: build the claimant's merits case from the shared record only.";
+  if (run.stage === "respondent-merits") return "Next step: build the respondent's merits case from the shared record only.";
+  if (run.stage === "neutral-merits") return "Next step: run the neutral merits step from the shared record and both merits cases.";
+  if (run.stage === "deal-terms") return "Next step: draft deal terms using each side's confidential material, then run the leak check before anything is drafted.";
   if (run.stage === "delivery") return "Next step: deliver the proposal if the rules allow delivery now.";
   if (run.stage === "awaiting-review") return "Proposal drafted and waiting: delivery follows only when the rules allow it (human review may be required).";
   if (run.stage === "held-for-reviewer") return "Held for a human reviewer and not delivered: the leak check flagged the candidate twice.";

@@ -109,7 +109,7 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                         <div className="flex flex-col gap-2">
                           <p data-testid="sealed-record-hash" className="break-all">
                             Salted seal hash: {sealedView.hashHex}. Timestamped by {sealedView.tsaAuthorities.join(" and ")}
-                            {sealedView.devFakeTsa ? " (local dev fake authorities in this build; the real public timestamping authorities are an owner setup step)" : ""}.
+                            {sealedView.devFakeTsa ? " (simulated timestamping authorities in preview mode)" : ""}.
                           </p>
                           {sealedView.anchors.length > 0 ? (
                             <ul className="list-disc pl-6" data-testid="sealed-anchors">
@@ -160,10 +160,10 @@ export function RoundsScreen({ context }: { readonly context: ScreenContext }) {
                           </p>
                           <div className="flex flex-row flex-wrap gap-2">
                             <Button type="button" data-testid="fake-wallet-ethereum" disabled={busy} onClick={() => void doFakeWalletAnchor("Ethereum")}>
-                              Dev only: fake-wallet Ethereum anchor
+                              Preview: simulated Ethereum anchor
                             </Button>
                             <Button type="button" data-testid="fake-wallet-solana" disabled={busy} onClick={() => void doFakeWalletAnchor("Solana")}>
-                              Dev only: fake-wallet Solana anchor
+                              Preview: simulated Solana anchor
                             </Button>
                           </div>
                           {anchorBuildText !== undefined && <pre style={{ whiteSpace: "pre-wrap" }} className="break-all" data-testid="anchor-build">{anchorBuildText}</pre>}

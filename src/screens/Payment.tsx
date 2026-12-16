@@ -51,17 +51,17 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
                       <>
                         {paymentCheckout === undefined ? (
                           <Button variant="primary" className="self-start" type="button" disabled={busy} onClick={() => void doStartPayment()}>
-                            Start paying your share (local fake checkout)
+                            Start paying your share
                           </Button>
                         ) : (
                           <Button className="self-start" type="button" disabled={busy} onClick={() => void doConfirmPayment()}>
-                            Confirm the test payment at the fake checkout
+                            Confirm preview payment
                           </Button>
                         )}
                         <Emulated>payment checkout</Emulated>
                         <p className="text-sm text-ink-2">
-                          Local fake only in this build: the checkout above makes no real charge anywhere, and confirming sends a signed webhook that
-                          is verified against your fixed share before the payment is recorded. Live card payments are not wired up yet.
+                          Preview mode: no real charge is made. Confirming simulates a verified payment webhook against your fixed share before
+                          recording payment. Live card payments are not enabled yet.
                         </p>
                       </>
                     ) : (

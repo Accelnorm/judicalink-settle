@@ -76,10 +76,10 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
                         </div>
                         <div className="mt-2 flex flex-wrap gap-2">
                           <Button type="button" disabled={busy} onClick={() => void doCheckRosterProfile(neutral.id)}>
-                            Operator: check this profile (local dev)
+                            Check neutral profile (preview)
                           </Button>
                           <Button type="button" disabled={busy} onClick={() => void doRunConflictCheck(neutral.id)}>
-                            Run conflict check (local dev)
+                            Run conflict check (preview)
                           </Button>
                         </div>
                       </Card>
@@ -94,16 +94,16 @@ export function NeutralChoiceScreen({ context }: { readonly context: ScreenConte
                       Done striking
                     </Button>
                     <Button type="button" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterByPlatform()}>
-                      Platform assigns the first eligible neutral (local dev step)
+                      Assign first eligible neutral (preview)
                     </Button>
                     <Button type="button" disabled={busy || roster.assigned !== null} onClick={() => void doAssignRosterAfterStrikes()}>
-                      Assign after strikes (local dev step)
+                      Assign after strikes (preview)
                     </Button>
                   </div>
                   <p className="text-sm">
-                    The operator and platform buttons are local dev steps on this machine only; production admin
-                    authentication and a real recruited roster are blocked on the owner. A party sees only conflict
-                    pass/fail and disclosures here, never a neutral&apos;s affiliations.
+                    The profile-check, conflict-check, and platform assignment controls are preview actions representing
+                    platform administration steps. A party sees only conflict pass/fail and disclosures here, never a
+                    neutral&apos;s affiliations.
                   </p>
                 </>
               )}

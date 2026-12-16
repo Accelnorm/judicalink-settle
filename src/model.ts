@@ -274,7 +274,7 @@ export function recordedModel(provider: Provider = MODEL_PROVIDER, termsConfirme
           `Merits number: ${money(merits)}.`,
           `Evidence relied on: ${cited.map((id) => `Evidence ${id}`).join(", ")}.`,
           realSubmission === true
-            ? "Computed by the recorded fake provider at the model boundary over the shared record above; a live model is not called in this build. The arithmetic is shown so it can be checked."
+            ? "Computed over the shared record above using simulated preview responses; live model calls are not enabled yet. The arithmetic is shown so it can be checked."
             : "This is a demo figure from a recorded response over the uploaded documents, shown so the arithmetic can be checked; it is not a proposal and binds nobody.",
         ].join("\n");
         return {

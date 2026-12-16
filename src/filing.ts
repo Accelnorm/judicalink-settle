@@ -34,7 +34,7 @@ export const SEAT_LABELS = { newYork: "New York", california: "California" } as 
 
 /** The refusal a California Mode D filing without the safeguards meets at filing (California SB 574). */
 export const CALIFORNIA_MODE_D_MESSAGE =
-  "Mode D with a California seat or California governing law is restricted under California SB 574: it is allowed only where the arbitrator confirms they decide personally and AI use is disclosed to the parties. Declare the California safeguards, or file in Mode B or with a New York seat or governing law. Nothing was filed.";
+  "An arbitrator award with a California seat or California governing law is restricted under California SB 574: it is allowed only where the arbitrator confirms they decide personally and AI use is disclosed to the parties. Declare the California safeguards, or file for a settlement proposal or with a New York seat or governing law. Nothing was filed.";
 
 const KINDS: readonly DisputeKind[] = ["Safe", "TermSheet", "Msa", "Saas", "Services", "Consumer", "Employment", "OtherKind"];
 
@@ -187,10 +187,10 @@ export function parseFiling(
   const modeRaw = body.mode;
   const mode: Mode = modeRaw === undefined || modeRaw === "ModeB" ? "ModeB" : modeRaw === "ModeD" ? "ModeD" : "ModeB";
   if (modeRaw !== undefined && modeRaw !== "ModeB" && modeRaw !== "ModeD") {
-    return { ok: false, message: "The clause's mode must be Mode B (a proposal binding on signature) or Mode D (an award adopted by a human arbitrator). Nothing was filed." };
+    return { ok: false, message: "The clause's resolution type must be a settlement proposal (binding on signature) or an arbitrator award (adopted by a human arbitrator). Nothing was filed." };
   }
   if (!underClause && mode === "ModeD") {
-    return { ok: false, message: "Mode D is an option of the clause in the contract; a filing with no clause is an invitation and stays in Mode B. Nothing was filed." };
+    return { ok: false, message: "An arbitrator award is an option of the clause in the contract; a filing with no clause is an invitation for a settlement proposal. Nothing was filed." };
   }
   const costPenaltyRaw = body.costPenalty;
   if (costPenaltyRaw !== undefined && typeof costPenaltyRaw !== "boolean") {
@@ -243,7 +243,7 @@ export function parseFiling(
     return {
       ok: false,
       message:
-        "A filing with no clause is an invitation under the defaults (Mode B, no cost penalty, a 50/50 fee, the default model, review as the Rules require): omit the clause options, or file under a clause. Nothing was filed.",
+        "A filing with no clause is an invitation under the defaults (settlement proposal, no cost penalty, a 50/50 fee, the default model, review as the Rules require): omit the clause options, or file under a clause. Nothing was filed.",
     };
   }
   const seatOf = (field: string, label: string): string | { message: string } | undefined => {

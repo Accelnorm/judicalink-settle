@@ -99,17 +99,17 @@ const tierOf = (raw: unknown): SubmissionTier | undefined => {
 export function parseSubmissionInput(raw: unknown): { ok: true; input: SubmissionInput } | { ok: false; message: string } {
   if (!isRecord(raw)) return { ok: false, message: "The submission was not readable. Nothing was stored." };
   const tier = tierOf(raw.tier);
-  if (tier === undefined) return { ok: false, message: "Choose a tier: tier 1 shared record, tier 2 confidential to the neutral, or tier 3 private limit. Nothing was stored." };
+  if (tier === undefined) return { ok: false, message: "Choose a visibility level: shared record, confidential to the neutral, or private settlement limit. Nothing was stored." };
   const owner = raw.owner === "Claimant" || raw.owner === "Respondent" ? (raw.owner as Party) : undefined;
   if (raw.owner !== undefined && owner === undefined) return { ok: false, message: "The submission names no party. Nothing was stored." };
   const privilegeWarningSeen = raw.privilegeWarningSeen === true;
   const language = typeof raw.language === "string" && raw.language.trim() !== "" ? raw.language.trim().slice(0, 100) : undefined;
   if (tier === "Tier3PrivateLimit") {
     if (raw.kind !== undefined && raw.kind !== "private-limit" && raw.kind !== "PrivateLimit") {
-      return { ok: false, message: "Tier 3 is a private limit amount only, not a document. Nothing was stored." };
+      return { ok: false, message: "A private settlement limit takes an amount only, not a document. Nothing was stored." };
     }
     if (typeof raw.text === "string" || typeof raw.contentBase64 === "string") {
-      return { ok: false, message: "Tier 3 takes only the limit amount, no document text. Nothing was stored." };
+      return { ok: false, message: "A private settlement limit takes only the limit amount, no document text. Nothing was stored." };
     }
     if (raw.amount !== undefined && (typeof raw.amount !== "number" || !Number.isSafeInteger(raw.amount) || (raw.amount as number) < 0)) {
       return { ok: false, message: "Enter the private limit amount as a whole number of dollars, or leave it out for no limit. Nothing was stored." };
@@ -127,10 +127,10 @@ export function parseSubmissionInput(raw: unknown): { ok: true; input: Submissio
     };
   }
   const kind: SubmissionKind = raw.kind === "argument" ? "argument" : raw.kind === "document" || raw.kind === undefined ? "document" : "private-limit";
-  if (kind === "private-limit") return { ok: false, message: "A private limit is tier 3; tiers 1 and 2 take a document or an argument. Nothing was stored." };
+  if (kind === "private-limit") return { ok: false, message: "A private limit must use the private settlement limit option; shared and confidential submissions take a document or an argument. Nothing was stored." };
   const hasText = typeof raw.text === "string" && raw.text !== "";
   const hasBytes = typeof raw.contentBase64 === "string" && raw.contentBase64 !== "";
-  if (!hasText && !hasBytes) return { ok: false, message: "Each tier 1 or tier 2 submission needs its text or its file content. Nothing was stored." };
+  if (!hasText && !hasBytes) return { ok: false, message: "Each shared or confidential submission needs its text or file content. Nothing was stored." };
   const title =
     typeof raw.title === "string" && raw.title.trim() !== ""
       ? raw.title.trim().slice(0, 300)

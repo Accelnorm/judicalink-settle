@@ -134,7 +134,7 @@ describe("Mode D award adoption", () => {
     expect(awarded.log).toContainEqual({ tag: "ClosedEntry", phase: "Awarded", day: awarded.closedOn });
     expect(alwaysAwardAdoptedByANamedArbitrator(awarded)).toBe(true);
     expect(alwaysAwardRestsOnEvidence(awarded)).toBe(true);
-    expect(reviewQueueEntry({ disputeId: "d-gate", state: disclosed, stage: "awaiting-review", sampleDrawn: false })?.reason).toBe("Mode D: awaiting the arbitrator's adoption");
+    expect(reviewQueueEntry({ disputeId: "d-gate", state: disclosed, stage: "awaiting-review", sampleDrawn: false })?.reason).toBe("Arbitrator award: awaiting the arbitrator's adoption");
     expect(canApprove(disclosed, "Neutral", false)).toBe(false);
     const redrafted = draft(sendBack(disclosed, "Neutral"), "Platform", 6000, [1], 6000);
     expect(redrafted.current.version).toBe(2);
@@ -197,7 +197,7 @@ describe("Mode D award adoption", () => {
     expect(awarded.signatures).toEqual([]);
     expect(alwaysAwardRestsOnEvidence(awarded)).toBe(true);
     expect(reviewStatusOf(state, "awaiting-review", false)).toBe("awaiting-review");
-    expect(reviewQueueEntry({ disputeId: "d-absent", state, stage: "awaiting-review", sampleDrawn: false })?.reason).toBe("Mode D: awaiting the arbitrator's adoption");
+    expect(reviewQueueEntry({ disputeId: "d-absent", state, stage: "awaiting-review", sampleDrawn: false })?.reason).toBe("Arbitrator award: awaiting the arbitrator's adoption");
     expect(reviewStatusOf(awarded, "done", false)).toBe("approved");
   });
 
@@ -206,7 +206,7 @@ describe("Mode D award adoption", () => {
     const proposed = proposedModeD(20000);
     expect(awaitingAdoption(proposed)).toBe(true);
     const entry = reviewQueueEntry({ disputeId: "d-mode-d", state: proposed, stage: "awaiting-review", sampleDrawn: false });
-    expect(entry?.reason).toBe("Mode D: awaiting the arbitrator's adoption");
+    expect(entry?.reason).toBe("Arbitrator award: awaiting the arbitrator's adoption");
     expect(entry?.neutral).toBe(1);
     expect(reviewStatusOf(proposed, "awaiting-review", false)).toBe("awaiting-review");
     const awarded = adopt(verifiedBoth(discloseOutsideMaterial(proposed, "Neutral")), "Neutral", "PersonSession");

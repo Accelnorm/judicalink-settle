@@ -17,11 +17,11 @@ export function ReviewQueueScreen({ context, queueOnly = false }: { readonly con
   return (
     <>
           {signedIn?.role === "reviewer" && (
-            <Section label="Reviewer queue" id="review-queue" className="flex flex-col gap-5" title="Human review queue (local dev reviewer)">
+            <Section label="Reviewer queue" id="review-queue" className="flex flex-col gap-5" title="Human review queue">
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div className="flex max-w-[780px] flex-col gap-3">
                   <Badge variant="warn" data-testid="local-dev-reviewer" className="self-start px-3 py-1.5 text-[13px]">
-                    Local dev reviewer · emulated sign-in, not production
+                    Preview mode · simulated reviewer sign-in
                   </Badge>
                   <p className="text-base leading-relaxed text-ink-2">
                     Proposals that need review wait here — $50k and over unless both parties or the clause turned review off, a
@@ -141,7 +141,7 @@ export function ReviewQueueScreen({ context, queueOnly = false }: { readonly con
                   <div className="flex flex-wrap gap-2">
                     {dispute?.terms.mode === "ModeD" ? (
                       <p data-testid="mode-d-no-approve">
-                        In Mode D this draft is not approved for delivery: adopt it as your own award with the Mode D steps below, or send it back.
+                        For an arbitrator award, this draft is not approved for delivery: adopt it as your own award with the arbitrator steps below, or send it back.
                       </p>
                     ) : (
                       <Button variant="primary" type="button" disabled={busy} onClick={() => void doApproveReview()}>

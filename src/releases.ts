@@ -55,7 +55,7 @@ export function buildReleaseNotices(input: {
       why,
       `The dispute closed on day ${input.closedOn}, recorded in its audit log.`,
       "Each party is free to go to arbitration or court. Any proposal in this dispute is confidential and inadmissible by default.",
-      "In this local dev build no email was sent anywhere: this entry in the dispute's own store is the release notice, and a production sending domain is blocked on the owner.",
+      "In preview mode, no external email was sent: this entry in the dispute record is the release notice.",
     ].join("\n");
   const entryFor = (party: Party): ReleaseNoticeEntry => ({
     id: `dev-release_${randomHex(12)}`,

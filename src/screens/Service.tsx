@@ -10,13 +10,12 @@ export function ServiceScreen({ context }: { readonly context: ScreenContext }) 
             <Section label="Serve the respondent" className={panel} title="Serve the respondent">
               <p>
                 Your share is paid, so the platform now serves notice on the respondent by the method in the contract&apos;s notice clause, by email at
-                minimum. In this local dev build the notice goes to the localhost dev inbox and no email is sent anywhere; proof of service (method,
-                timestamp, recipient and the dev inbox delivery evidence) goes into the audit log before the joining deadline starts. Setting up a
-                production sending domain is blocked on the owner.
+                minimum. In preview mode, notices are recorded in the in-app preview inbox rather than emailed externally; proof of service (method,
+                timestamp, recipient, and delivery record) is logged in the audit log before the joining deadline starts.
               </p>
-              <Emulated>email delivery to the dev inbox</Emulated>
+              <Emulated>email delivery</Emulated>
               <Button variant="primary" className="self-start" type="button" disabled={busy} onClick={() => void doServe()}>
-                Serve the respondent (local dev transport)
+                Serve the respondent
               </Button>
               {serveMessage !== undefined && <p role="status" data-testid="serve-result">{serveMessage}</p>}
             </Section>

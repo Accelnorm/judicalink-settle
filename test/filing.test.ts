@@ -331,10 +331,10 @@ describe("filing a real Mode B dispute", () => {
   it("refuses Mode D without a clause, an unknown mode, and a seat v1 does not offer", () => {
     const noClause = parseFiling({ ...base, underClause: false, contract: undefined, clauseReference: undefined, mode: "ModeD" }, { emailVerified: true, rulesVersion: 1 });
     expect(noClause.ok).toBe(false);
-    if (!noClause.ok) expect(noClause.message).toContain("Mode D is an option of the clause");
+    if (!noClause.ok) expect(noClause.message).toContain("An arbitrator award is an option of the clause");
     const unknownMode = parseFiling({ ...base, mode: "ModeC" }, { emailVerified: true, rulesVersion: 1 });
     expect(unknownMode.ok).toBe(false);
-    if (!unknownMode.ok) expect(unknownMode.message).toContain("Mode B");
+    if (!unknownMode.ok) expect(unknownMode.message).toContain("settlement proposal");
     const delaware = parseFiling({ ...base, mode: "ModeD", seat: "Delaware" }, { emailVerified: true, rulesVersion: 1 });
     expect(delaware.ok).toBe(false);
     if (!delaware.ok) expect(delaware.message).toContain("New York by default");

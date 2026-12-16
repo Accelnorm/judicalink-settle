@@ -86,8 +86,8 @@ export function buildDevNotice(input: NoticeBuildInput): DevNoticeEntry {
     `The Platform Rules version pinned when this dispute was filed is v${input.rulesVersion}: /api/rules?version=${input.rulesVersion}. That version never changes for this dispute, and that version stays readable there.`,
     "",
     manualCompletion
-      ? `Served by ${input.method} at the contract notice address: in this local dev build the delivery is completed manually, and this dev inbox entry is its record.`
-      : "Served by email. In this local dev build no email was sent anywhere: this entry in the localhost dev inbox is the delivery evidence, and a production sending domain is blocked on the owner.",
+      ? `Served by ${input.method} at the contract notice address: in preview mode, delivery is completed manually and recorded in the preview inbox.`
+      : "Served by email. In preview mode, no email was sent anywhere; this preview inbox entry is the delivery record.",
   ];
   return {
     id,

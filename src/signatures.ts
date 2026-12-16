@@ -302,8 +302,8 @@ export async function buildSettlementAgreement(input: {
     `Cross-check: ${proposal.crossCheckRan ? (proposal.escalated ? "a second model checked this proposal and the gap between the two merits numbers escalated it to a human reviewer" : "a second model checked this proposal without escalating it") : "no second-model cross-check ran on this proposal"}.`,
     "",
     "Signatures:",
-    `Claimant signed at ${new Date(claimant.signedAtMs ?? 0).toISOString()} (envelope ${claimant.id}, provider ${claimant.provider}, dev only: no real signature was made in this local build), stating: "${claimant.authorityStatement}"`,
-    `Respondent signed at ${new Date(respondent.signedAtMs ?? 0).toISOString()} (envelope ${respondent.id}, provider ${respondent.provider}, dev only: no real signature was made in this local build), stating: "${respondent.authorityStatement}"`,
+    `Claimant signed at ${new Date(claimant.signedAtMs ?? 0).toISOString()} (envelope ${claimant.id}, preview mode — no binding e-signature was executed), stating: "${claimant.authorityStatement}"`,
+    `Respondent signed at ${new Date(respondent.signedAtMs ?? 0).toISOString()} (envelope ${respondent.id}, preview mode — no binding e-signature was executed), stating: "${respondent.authorityStatement}"`,
     "",
     ...(input.companyNames?.claimant && input.companyNames?.respondent
       ? [`Company verification: the companies checked were the claimant's ${input.companyNames.claimant} and the respondent's ${input.companyNames.respondent}.`]
@@ -396,7 +396,7 @@ export async function buildAwardDocument(input: {
     `Company verification: ${state.verified.includes("Claimant") && state.verified.includes("Respondent") ? "both parties' companies were verified" : "resolved by the arbitrator's recorded decision"}.${input.companyNames?.claimant && input.companyNames?.respondent ? ` The companies checked were the claimant's ${input.companyNames.claimant} and the respondent's ${input.companyNames.respondent}.` : ""}`,
     "",
     "Adoption and signature:",
-    `${input.arbitratorName} (${signature.arbitratorEmail}), the assigned arbitrator (neutral ${state.neutral}), adopted this AI-drafted award as their own reasoned award and signed it at ${new Date(signature.signedAtMs).toISOString()} (envelope ${signature.id}, provider ${signature.provider}, dev only: no real signature was made in this local build), stating: "${signature.statement}"`,
+    `${input.arbitratorName} (${signature.arbitratorEmail}), the assigned arbitrator (neutral ${state.neutral}), adopted this AI-drafted award as their own reasoned award and signed it at ${new Date(signature.signedAtMs).toISOString()} (envelope ${signature.id}, preview mode — no binding e-signature was executed), stating: "${signature.statement}"`,
   ];
   const text = `${lines.join("\n")}\n`;
   return {

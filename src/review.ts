@@ -30,7 +30,7 @@ export function awaitingAdoption(state: Dispute): boolean {
 /** Why a proposal waits for a reviewer, in the spec's own terms, or undefined when no review is required. */
 export function reviewReason(state: Dispute): string | undefined {
   if (state.demo) return undefined;
-  if (awaitingAdoption(state)) return "Mode D: awaiting the arbitrator's adoption";
+  if (awaitingAdoption(state)) return "Arbitrator award: awaiting the arbitrator's adoption";
   if (state.current.escalated) return "cross-check escalated";
   if (state.flagged) return "flagged by a party";
   if (state.sampled) return "random sample";

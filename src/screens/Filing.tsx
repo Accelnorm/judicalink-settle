@@ -103,9 +103,9 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
         <Card className="flex flex-col gap-3 p-6">
           <Emulated>email inbox</Emulated>
           <Button className="self-start" type="button" disabled={busy} onClick={() => void showInbox()}>
-            Show the local dev inbox
+            Show preview inbox
           </Button>
-          <p className="text-sm text-ink-2">Local emulator only, on this machine: verification links are shown here and no email is sent anywhere.</p>
+          <p className="text-sm text-ink-2">Preview mode: verification links appear here instead of being sent by email.</p>
           {inbox.length > 0 && (
             <ul className="flex flex-col gap-2 text-sm" data-testid="dev-inbox">
               {inbox.map((entry) => (
@@ -167,9 +167,9 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
                 </Field>
                 <Field htmlFor="clause-reference" label="Identify the clause (number or words)"><input id="clause-reference" type="text" className={controlClass} value={clauseReference} onChange={(e) => setClauseReference(e.target.value)} />
                 </Field>
-                <Field htmlFor="filing-mode" label="The clause&apos;s mode"><select id="filing-mode" className={controlClass} value={filingMode} onChange={(e) => setFilingMode(e.target.value === "ModeD" ? "ModeD" : "ModeB")}>
-                    <option value="ModeB">Mode B: a proposal, binding when both parties sign</option>
-                    <option value="ModeD">Mode D: an award adopted and signed by a human arbitrator</option>
+                <Field htmlFor="filing-mode" label="Resolution type"><select id="filing-mode" className={controlClass} value={filingMode} onChange={(e) => setFilingMode(e.target.value === "ModeD" ? "ModeD" : "ModeB")}>
+                    <option value="ModeB">Settlement proposal: binding when both parties sign</option>
+                    <option value="ModeD">Arbitrator award: adopted and signed by a human arbitrator</option>
                   </select>
                 </Field>
                 <label className="flex items-start gap-2" htmlFor="filing-cost-penalty">
@@ -203,7 +203,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
                 </Field>
                 <Field htmlFor="filing-seat" label="Seat / governing law"><select id="filing-seat" className={controlClass} value={filingSeat} onChange={(e) => setFilingSeat(e.target.value)}>
                     <option value="New York">New York (the default seat)</option>
-                    <option value="California">California (restricted for Mode D)</option>
+                    <option value="California">California (restricted for arbitrator awards)</option>
                   </select>
                 </Field>
                 {filingSeat === "California" && filingMode === "ModeD" && (
@@ -216,7 +216,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
                       checked={filingCaSafeguards}
                       onChange={(e) => setFilingCaSafeguards(e.target.checked)}
                     />
-                    <span>California safeguards (SB 574): the arbitrator must confirm they decide personally, and AI use is disclosed to the parties. Without this, a California Mode D filing is refused.</span>
+                    <span>California safeguards (SB 574): the arbitrator must confirm they decide personally, and AI use is disclosed to the parties. Without this, a California arbitrator-award filing is refused.</span>
                   </label>
                 )}
               </div>

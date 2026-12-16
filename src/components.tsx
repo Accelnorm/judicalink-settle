@@ -185,7 +185,7 @@ export function Steps({ label, steps }: { readonly label: string; readonly steps
 export function Emulated({ children }: { readonly children: ReactNode }) {
   return (
     <Badge variant="warn" data-emulated="true" className="self-start px-3 py-1.5 text-[13px]">
-      Emulated · local dev: {children}
+      Preview mode · simulated {children}
     </Badge>
   );
 }
