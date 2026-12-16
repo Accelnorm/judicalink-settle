@@ -1,0 +1,128 @@
+{
+  "capturedAt": "2026-12-16T04:21:23.699Z",
+  "disputeUrl": "http://localhost:1337/disputes/7f70310a6b98e862c252dab125b95524ecc7c107ee9614361ba3c7515e18746d",
+  "disputeId": "7f70310a6b98e862c252dab125b95524ecc7c107ee9614361ba3c7515e18746d",
+  "elapsedMs": 30628,
+  "sandboxStatus": {
+    "liveModel": true,
+    "modelName": "meta/muse-ember-1.1:free",
+    "liveCitations": true,
+    "citationsProvider": "CourtListener v4"
+  },
+  "merits": 37500,
+  "neutral": {
+    "merits": 37500,
+    "chancePercent": 40,
+    "damages": 150000,
+    "claimantCosts": 20000,
+    "respondentCosts": 20000,
+    "timeAdjustment": -2500,
+    "reasoning": "Merits: SPA Section 2.4 in Evidence 3 expressly requires $2.0M ARR by month 12 and covenants Buyer not to act in bad faith with primary purpose of avoiding the earn-out. Evidence 1 admits ARR was $1.92M, $80,000 short, but alleges a pretextual month-11 pause of two enterprise pilots caused the miss. Evidence 2 asserts a bona fide company-wide security compliance pause. Delaware law in Winshall and Airborne Health requires proof of bad-faith primary purpose and does not imply a duty to maximize an earn-out, while Nemec and Dunlap limit the implied covenant; the express covenant helps Claimant but the record is a bare allegation of pretext against a legitimate company-wide justification, with timing in month 11 supporting an inference but not proving primary purpose. Chance of Claimant prevailing assessed at 40%. Damages if prevailing: full $150,000 earn-out. Probability-weighted merits: 0.40 x $150,000 = $60,000. Costs adjustment: estimated $20,000 costs per side; expected cost shift 0.40 x $20,000 claimant costs minus 0.60 x $20,000 respondent costs = $8,000 - $12,000 = -$4,000. Time adjustment: -$2,500 discount for time to resolution. Implied settlement: $60,000 - $4,000 - $2,500 = $53,500.",
+    "evidence": [
+      1,
+      2,
+      3
+    ],
+    "citations": [
+      "Winshall v. Viacom Int'l, Inc., 76 A.3d 808 (Del. 2013)",
+      "Nemec v. Shrader, 991 A.2d 1120 (Del. 2010)",
+      "Airborne Health, Inc. v. Squid Soap, LP, 984 A.2d 126 (Del. Ch. 2009)",
+      "Chamison v. HealthTrust, Inc., 735 A.2d 912 (Del. Ch. 1999)",
+      "Dunlap v. State Farm Fire & Cas. Co., 878 A.2d 434 (Del. 2005)"
+    ]
+  },
+  "citationLog": [
+    {
+      "citation": "Nemec v. Shrader, 991 A.2d 1120 (Del. 2010)",
+      "source": "claimant",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Winshall v. Viacom Int'l, Inc., 76 A.3d 808 (Del. 2013)",
+      "source": "claimant",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Dunlap v. State Farm Fire & Cas. Co., 878 A.2d 434 (Del. 2005)",
+      "source": "claimant",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Chamison v. HealthTrust, Inc., 735 A.2d 912 (Del. Ch. 1999)",
+      "source": "claimant",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Airborne Health, Inc. v. Squid Soap, LP, 984 A.2d 126 (Del. Ch. 2009)",
+      "source": "claimant",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Katz v. Oak Industries, Inc., 508 A.2d 873 (Del. Ch. 1986)",
+      "source": "claimant",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Winshall v. Viacom International, Inc., 76 A.3d 808 (Del. 2013)",
+      "source": "respondent",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Airborne Health, Inc. v. Squid Soap, LP, 984 A.2d 126 (Del. Ch. 2009)",
+      "source": "respondent",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Nemec v. Shrader, 991 A.2d 1120 (Del. 2010)",
+      "source": "respondent",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Dunlap v. State Farm Fire & Casualty Co., 878 A.2d 434 (Del. 2005)",
+      "source": "respondent",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Winshall v. Viacom Int'l, Inc., 76 A.3d 808 (Del. 2013)",
+      "source": "neutral",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Nemec v. Shrader, 991 A.2d 1120 (Del. 2010)",
+      "source": "neutral",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Airborne Health, Inc. v. Squid Soap, LP, 984 A.2d 126 (Del. Ch. 2009)",
+      "source": "neutral",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Chamison v. HealthTrust, Inc., 735 A.2d 912 (Del. Ch. 1999)",
+      "source": "neutral",
+      "result": "Verified",
+      "shown": "Established"
+    },
+    {
+      "citation": "Dunlap v. State Farm Fire & Cas. Co., 878 A.2d 434 (Del. 2005)",
+      "source": "neutral",
+      "result": "Verified",
+      "shown": "Established"
+    }
+  ],
+  "claimantSummary": "Claimant Northstar Sellers LLC is entitled to the $150,000 earn-out under SPA Section 2.4. The parties expressly agreed Buyer would pay $150,000 if Product ARR reached $2.0M within 12 months, and Buyer expressly covenanted not to take any action in bad faith with the primary purpose of avoiding the earn-out. Evidence 3. That express protection distinguishes this case from disputes where sellers seek to imply affirmative efforts obligations the parties never bargained for. See Winshall v. Viacom Int'l, Inc., 76 A.3d 808 (Del. 2013); Nemec v. Shrader, 991 A.2d 1120 (Del. 2010). Here the protecti",
+  "respondentSummary": "Respondent Apex Acquirer Corp. is entitled to judgment on the merits under Delaware law because the express condition precedent to the $150,000 earn-out was not satisfied and Claimant cannot prove the sole contractual exception on which it relies. SPA Section 2.4, Evidence 3, requires Product ARR to reach $2.0M within 12 months of closing. Claimant's own submission, Evidence 1, admits ARR reached only $1.92M at month 12 - $80,000 short of the bargained threshold. Delaware courts enforce earn-out milestones as written and do not rewrite a missed target. The payment obligation therefore never tr"
+}
