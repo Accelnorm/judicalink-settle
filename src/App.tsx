@@ -1933,22 +1933,31 @@ export function App() {
               <a className={navLinkClass(route.kind === "review")} href="/review" aria-current={route.kind === "review" ? "page" : undefined} onClick={go("/review")}>Neutral review</a>
             )}
           </nav>
-          {signedIn?.role === "reviewer" ? (
-            <p className="flex items-center gap-2 text-[13px] text-soft">
-              <PartyDot party="neutral" />
-              Reviewer
-            </p>
-          ) : myRole === "claimant" ? (
-            <p className="flex items-center gap-2 text-[13px] text-soft">
-              <PartyDot party="claimant" />
-              Claimant
-            </p>
-          ) : myRole === "respondent" ? (
-            <p className="flex items-center gap-2 text-[13px] text-soft">
-              <PartyDot party="respondent" />
-              Respondent
-            </p>
-          ) : null}
+          {signedIn !== undefined ? (
+            <a
+              href="/file"
+              onClick={go("/file")}
+              className="flex items-center gap-2 rounded-sm text-[13px] text-soft no-underline hover:text-white"
+              title="Open your account and dashboard"
+            >
+              {signedIn.role === "reviewer" ? (
+                <PartyDot party="neutral" />
+              ) : myRole === "claimant" ? (
+                <PartyDot party="claimant" />
+              ) : myRole === "respondent" ? (
+                <PartyDot party="respondent" />
+              ) : null}
+              <span>{signedIn.email}</span>
+            </a>
+          ) : (
+            <a
+              href="/file"
+              onClick={go("/file")}
+              className="rounded-sm text-sm text-soft no-underline hover:text-white"
+            >
+              Sign in
+            </a>
+          )}
           <Button variant="secondary" onClick={() => void open()}>
             New dispute
           </Button>

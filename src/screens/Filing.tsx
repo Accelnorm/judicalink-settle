@@ -11,7 +11,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
         <Eyebrow>Real dispute</Eyebrow>
         <p>
           {rulesVersion !== undefined ? `Platform Rules v${rulesVersion} are in force; a filing pins the version in force and it never changes. ` : ""}
-          v1 covers only term sheet and SAFE disputes and B2B commercial contracts (MSA, SaaS, services), between US parties.
+          Covers term sheet and SAFE disputes as well as B2B commercial contracts (MSA, SaaS, services) between US parties.
         </p>
         <Steps
           label="Filing progress"
@@ -46,79 +46,54 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
         {account !== undefined && signedIn === undefined && (
           <p>
             Account for {account.email}
-            {account.emailVerified ? " (email verified — sign in to file)" : " (email not verified yet — follow the dev-inbox link above, then sign in)"}
+            {account.emailVerified ? " (email verified — sign in to file)" : " (email not verified yet — verify your email in the preview inbox below, then sign in)"}
           </p>
         )}
         {accountMessage !== undefined && <p role="status">{accountMessage}</p>}
-        {signedIn?.emailVerified && (
-          <Card aria-label="Personal access tokens" className="flex flex-col gap-3 p-6">
-            <h3 className="font-display text-[26px] leading-tight font-normal">Personal access tokens for your software</h3>
-            <p className="text-sm">
-              A token acts only as you, in your party role, scoped to the disputes you choose (or all of yours), read-only or read-write. It is
-              shown once and stored only as a hash. Acts that bind you, pay, or set your private limit still need you in the web app. Tokens an AI
-              assistant received when you approved it (OAuth) are listed here too and revoked here, in the same place.
-            </p>
-            <div className="flex flex-wrap items-end gap-3">
-              <Field htmlFor="token-name" label="Token name"><input id="token-name" className={controlClass} value={tokenName} onChange={(e) => setTokenName(e.target.value)} />
-              </Field>
-              <Field htmlFor="token-access" label="Access"><select id="token-access" className={controlClass} value={tokenAccess} onChange={(e) => setTokenAccess(e.target.value === "read-only" ? "read-only" : "read-write")}>
-                  <option value="read-write">Read-write</option>
-                  <option value="read-only">Read-only</option>
-                </select>
-              </Field>
-              <Field htmlFor="token-scope" label="Disputes"><select id="token-scope" className={controlClass} value={tokenScope} onChange={(e) => setTokenScope(e.target.value === "chosen" ? "chosen" : "all")}>
-                  <option value="all">All my disputes</option>
-                  <option value="chosen">Chosen disputes</option>
-                </select>
-              </Field>
-              {tokenScope === "chosen" && (
-                <Field htmlFor="token-disputes" label="Dispute ids (comma separated)"><input id="token-disputes" className={controlClass} value={tokenDisputes} onChange={(e) => setTokenDisputes(e.target.value)} />
-                </Field>
-              )}
-              <Button type="button" disabled={busy} onClick={() => void doCreateToken()}>
-                Create token
+        {signedIn?.emailVerified === true ? (
+          <details className="rounded-card border border-line bg-card px-6 py-4 shadow-card">
+            <summary className="cursor-pointer text-sm font-medium text-ink-2">Preview inbox (verification emails)</summary>
+            <div className="mt-4 flex flex-col gap-3">
+              <Emulated>email inbox</Emulated>
+              <Button className="self-start" type="button" disabled={busy} onClick={() => void showInbox()}>
+                Show preview inbox
               </Button>
+              <p className="text-sm text-ink-2">Preview mode: verification links appear here instead of being sent by email.</p>
+              {inbox.length > 0 && (
+                <ul className="flex flex-col gap-2 text-sm" data-testid="dev-inbox">
+                  {inbox.map((entry) => (
+                    <li key={entry.token} className="flex flex-wrap items-center gap-2 break-all">
+                      Verification for {entry.email}: <code>{entry.token}</code>{" "}
+                      <Button className="min-h-9 px-3 py-1 text-[13px]" disabled={busy} onClick={() => void doVerify(entry.token)}>
+                        Verify this email
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
-            {tokenSecretOnce !== undefined && (
-              <p role="status" data-testid="token-secret-once">
-                Your new token (shown once): <code className="break-all">{tokenSecretOnce}</code>
-              </p>
-            )}
-            {tokenMessage !== undefined && <p role="status">{tokenMessage}</p>}
-            <ul className="flex flex-col gap-2 text-sm" data-testid="api-tokens">
-              {apiTokens.map((token) => (
-                <li key={token.id} className="flex flex-wrap items-center gap-2">
-                  {token.name} — {token.access}, {token.scope === "all" ? "all my disputes" : `chosen disputes (${token.disputeIds.length})`}
-                  {token.revoked ? " (revoked)" : ""}{" "}
-                  {!token.revoked && (
-                    <Button className="min-h-9 px-3 py-1 text-[13px]" disabled={busy} onClick={() => void doRevokeToken(token.id)}>
-                      Revoke
+          </details>
+        ) : (
+          <Card className="flex flex-col gap-3 p-6">
+            <Emulated>email inbox</Emulated>
+            <Button className="self-start" type="button" disabled={busy} onClick={() => void showInbox()}>
+              Show preview inbox
+            </Button>
+            <p className="text-sm text-ink-2">Preview mode: verification links appear here instead of being sent by email.</p>
+            {inbox.length > 0 && (
+              <ul className="flex flex-col gap-2 text-sm" data-testid="dev-inbox">
+                {inbox.map((entry) => (
+                  <li key={entry.token} className="flex flex-wrap items-center gap-2 break-all">
+                    Verification for {entry.email}: <code>{entry.token}</code>{" "}
+                    <Button className="min-h-9 px-3 py-1 text-[13px]" disabled={busy} onClick={() => void doVerify(entry.token)}>
+                      Verify this email
                     </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
+                  </li>
+                ))}
+              </ul>
+            )}
           </Card>
         )}
-        <Card className="flex flex-col gap-3 p-6">
-          <Emulated>email inbox</Emulated>
-          <Button className="self-start" type="button" disabled={busy} onClick={() => void showInbox()}>
-            Show preview inbox
-          </Button>
-          <p className="text-sm text-ink-2">Preview mode: verification links appear here instead of being sent by email.</p>
-          {inbox.length > 0 && (
-            <ul className="flex flex-col gap-2 text-sm" data-testid="dev-inbox">
-              {inbox.map((entry) => (
-                <li key={entry.token} className="flex flex-wrap items-center gap-2 break-all">
-                  Verification for {entry.email}: <code>{entry.token}</code>{" "}
-                  <Button className="min-h-9 px-3 py-1 text-[13px]" disabled={busy} onClick={() => void doVerify(entry.token)}>
-                    Verify this email
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
         {signedIn !== undefined && (
           <Card className="flex flex-col gap-5 p-6">
             <h3 className="font-display text-[26px] leading-tight font-normal">The dispute</h3>
@@ -272,6 +247,59 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
               </ul>
             )}
           </div>
+        )}
+        {signedIn?.emailVerified && (
+          <details className="rounded-card border border-line bg-card px-6 py-4 shadow-card">
+            <summary className="cursor-pointer text-sm font-medium text-ink-2">Developer &amp; API access (personal access tokens)</summary>
+            <div aria-label="Personal access tokens" className="mt-4 flex flex-col gap-3">
+              <h3 className="font-display text-[26px] leading-tight font-normal">Personal access tokens for your software</h3>
+              <p className="text-sm">
+                A token acts only as you, in your party role, scoped to the disputes you choose (or all of yours), read-only or read-write. It is
+                shown once and stored only as a hash. Acts that bind you, pay, or set your private limit still need you in the web app. Tokens an AI
+                assistant received when you approved it (OAuth) are listed here too and revoked here, in the same place.
+              </p>
+              <div className="flex flex-wrap items-end gap-3">
+                <Field htmlFor="token-name" label="Token name"><input id="token-name" className={controlClass} value={tokenName} onChange={(e) => setTokenName(e.target.value)} />
+                </Field>
+                <Field htmlFor="token-access" label="Access"><select id="token-access" className={controlClass} value={tokenAccess} onChange={(e) => setTokenAccess(e.target.value === "read-only" ? "read-only" : "read-write")}>
+                    <option value="read-write">Read-write</option>
+                    <option value="read-only">Read-only</option>
+                  </select>
+                </Field>
+                <Field htmlFor="token-scope" label="Disputes"><select id="token-scope" className={controlClass} value={tokenScope} onChange={(e) => setTokenScope(e.target.value === "chosen" ? "chosen" : "all")}>
+                    <option value="all">All my disputes</option>
+                    <option value="chosen">Chosen disputes</option>
+                  </select>
+                </Field>
+                {tokenScope === "chosen" && (
+                  <Field htmlFor="token-disputes" label="Dispute ids (comma separated)"><input id="token-disputes" className={controlClass} value={tokenDisputes} onChange={(e) => setTokenDisputes(e.target.value)} />
+                  </Field>
+                )}
+                <Button type="button" disabled={busy} onClick={() => void doCreateToken()}>
+                  Create token
+                </Button>
+              </div>
+              {tokenSecretOnce !== undefined && (
+                <p role="status" data-testid="token-secret-once">
+                  Your new token (shown once): <code className="break-all">{tokenSecretOnce}</code>
+                </p>
+              )}
+              {tokenMessage !== undefined && <p role="status">{tokenMessage}</p>}
+              <ul className="flex flex-col gap-2 text-sm" data-testid="api-tokens">
+                {apiTokens.map((token) => (
+                  <li key={token.id} className="flex flex-wrap items-center gap-2">
+                    {token.name} — {token.access}, {token.scope === "all" ? "all my disputes" : `chosen disputes (${token.disputeIds.length})`}
+                    {token.revoked ? " (revoked)" : ""}{" "}
+                    {!token.revoked && (
+                      <Button className="min-h-9 px-3 py-1 text-[13px]" disabled={busy} onClick={() => void doRevokeToken(token.id)}>
+                        Revoke
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </details>
         )}
       </Section>
     </>
