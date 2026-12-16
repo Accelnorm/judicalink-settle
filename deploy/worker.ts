@@ -190,6 +190,7 @@ import { promptSetAsOf, promptSetCatalog, promptSetVersion, toPromptSetRecord } 
 import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
 import { checkCitations, courtListenerCitationChecker, recordedCitationChecker, type CitationCheck, type CitationChecker, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
+import { buildSandboxAdvocatePrompt, buildSandboxNeutralPrompt, parseSandboxInput, type SandboxDispute } from "../src/sandbox.ts";
 import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, documentKekConfigFromEnv, encryptedDisputeStateStore, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
 import { KEY, current, dispute, received } from "../src/dispute.vibe";
@@ -345,6 +346,7 @@ function livePaymentProviderFor(env: PaymentEnv, request: Request, origin?: stri
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_DEMO_BODY_BYTES = 32 * 1024;
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const DISPUTE_ID = /^[0-9a-f]{64}$/;
 const RUN_KEY = "demoRun";
@@ -389,8 +391,9 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 type Stage = "claimant" | "respondent" | "neutral" | "done";
 
 interface StoredRun {
-  demoId: DemoId | "upload";
+  demoId: DemoId | "upload" | "sandbox";
   stage: Stage;
+  sandbox?: SandboxDispute;
   claimantCase?: AdvocateOutput;
   respondentCase?: AdvocateOutput;
   neutral?: NeutralOutput;
@@ -2181,7 +2184,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (by === undefined) return json({ error: `the ${ACTING_AS} header names no party` }, 401);
     if ((by as string) !== "Platform") return json({ error: "the demo run is the platform's step" }, 403);
     const text = await request.text();
-    if (text.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+    if (text.length > MAX_DEMO_BODY_BYTES) return json({ error: "too large" }, 413);
     let input: unknown;
     try {
       input = JSON.parse(text);
@@ -2190,6 +2193,20 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
 
     if (action === "start") {
+      const rawSandbox = (input as { sandbox?: unknown } | null)?.sandbox;
+      if (rawSandbox !== undefined) {
+        const parsed = parseSandboxInput(rawSandbox);
+        if (!parsed.ok) return json({ error: parsed.error }, 400);
+        const existing = this.readRun();
+        if (existing !== undefined) return this.runAnswer(await this.stateNow(), existing, 409);
+        const current = await this.stateNow();
+        if (current.phase !== "Draft") return this.runAnswer(current, undefined, 409);
+        const opened = await this.apply({ type: "openDemo", amount: parsed.sandbox.amount }, by);
+        if ("error" in opened) return this.runAnswer(opened.state, undefined, opened.status);
+        const run: StoredRun = { demoId: "sandbox", stage: "claimant", sandbox: parsed.sandbox };
+        this.saveRun(run);
+        return this.runAnswer(opened.state, run);
+      }
       const upload = (input as { upload?: unknown } | null)?.upload === true;
       const demoId = (input as { demoId?: unknown } | null)?.demoId;
       const demo = typeof demoId === "string" ? demoCase(demoId) : undefined;
@@ -2222,8 +2239,10 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (run.stage === "done") return this.runAnswer(current, run);
     const store = this.documentStore();
     await store.sweep(Date.now());
-    const demo = run.demoId === "upload" ? undefined : demoCase(run.demoId);
-    if (run.demoId !== "upload" && demo === undefined) return json({ error: "no such demo dispute" }, 400);
+    const isSandbox = run.demoId === "sandbox";
+    if (isSandbox && run.sandbox === undefined) return json({ error: "sandbox dispute details are missing" }, 400);
+    const demo = run.demoId === "upload" || isSandbox ? undefined : demoCase(run.demoId);
+    if (run.demoId !== "upload" && !isSandbox && demo === undefined) return json({ error: "no such demo dispute" }, 400);
     const uploadedEvidence: readonly DemoEvidence[] =
       run.demoId === "upload"
         ? (await store.listDocuments()).map((doc) => ({
@@ -2242,7 +2261,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     if (run.demoId === "upload" && uploadedEvidence.length === 0) {
       return json({ error: "the uploaded documents were deleted" }, 409);
     }
-    const evidence: readonly DemoEvidence[] = demo === undefined ? uploadedEvidence : demo.evidence;
+    const evidence: readonly DemoEvidence[] = isSandbox ? (run.sandbox?.evidence ?? []) : demo === undefined ? uploadedEvidence : demo.evidence;
     const docs = demo === undefined ? evidence.map(({ id, owner, tier }) => ({ id, owner, tier })) : demoDocs(demo);
     const model = this.modelClientFor();
     const checker = this.citationCheckerFor();
@@ -2253,7 +2272,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
       if (run.stage === "claimant" || run.stage === "respondent") {
         const side = run.stage === "claimant" ? "Claimant" : "Respondent";
         const built = advocateInput(docs, side, "Merits");
-        const prompt = buildAdvocatePrompt(built, evidence);
+        const basePrompt = buildAdvocatePrompt(built, evidence);
+        const prompt = isSandbox && run.sandbox !== undefined ? buildSandboxAdvocatePrompt(basePrompt, run.sandbox) : basePrompt;
         const output = await model.advocate({ input: built, prompt });
         const citationLog = [...(run.citationLog ?? []), ...(await checked(run.stage, output.citations))];
         const next: StoredRun =
@@ -2271,10 +2291,18 @@ export class DisputeObject extends DurableObject<AppEnv> {
       const input = meritsInput(docs);
       const basePrompt = buildNeutralPrompt(input, claimantCase, respondentCase, evidence);
       const prompt =
-        run.demoId === "upload"
-          ? `${basePrompt}\nAmount in dispute: $${((await store.amount()) ?? 0).toLocaleString("en-US")}`
-          : basePrompt;
-      const neutral = await model.neutral({ input, claimantCase, respondentCase, prompt });
+        isSandbox && run.sandbox !== undefined
+          ? buildSandboxNeutralPrompt(basePrompt, run.sandbox)
+          : run.demoId === "upload"
+            ? `${basePrompt}\nAmount in dispute: $${((await store.amount()) ?? 0).toLocaleString("en-US")}`
+            : basePrompt;
+      const neutral = await model.neutral({
+        input,
+        claimantCase,
+        respondentCase,
+        prompt,
+        ...(isSandbox && run.sandbox !== undefined ? { amountInDispute: run.sandbox.amount } : {}),
+      });
       if (!citesOnlySharedRecord(docs, [...neutral.evidence])) {
         return json({ error: "the neutral step cited evidence outside the shared record" }, 500);
       }
@@ -5187,6 +5215,19 @@ export default {
         },
         201,
       );
+    }
+    if (url.pathname === "/api/sandbox/status") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const openRouterKey = typeof env.OPENROUTER_API_KEY === "string" ? env.OPENROUTER_API_KEY.trim() : "";
+      const liveModelProvider = typeof env.LIVE_MODEL_PROVIDER === "string" ? env.LIVE_MODEL_PROVIDER.trim().toLowerCase() : "";
+      const liveModel = openRouterKey !== "" && liveModelProvider === "openrouter";
+      const configuredModel = typeof env.OPENROUTER_MODEL === "string" ? env.OPENROUTER_MODEL.trim() : "";
+      const modelName = liveModel ? (configuredModel !== "" ? configuredModel : DEFAULT_OPENROUTER_MODEL) : "Offline recorded model";
+      const courtListenerToken = typeof env.COURTLISTENER_API_TOKEN === "string" ? env.COURTLISTENER_API_TOKEN.trim() : "";
+      const liveCitationsProvider = typeof env.LIVE_CITATIONS_PROVIDER === "string" ? env.LIVE_CITATIONS_PROVIDER.trim().toLowerCase() : "";
+      const liveCitations = courtListenerToken !== "" && liveCitationsProvider === "courtlistener";
+      const citationsProvider = liveCitations ? "CourtListener v4" : "Offline citation fixture";
+      return json({ liveModel, modelName, liveCitations, citationsProvider });
     }
     if (url.pathname === "/api/uploads/status") {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);

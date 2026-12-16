@@ -28,6 +28,7 @@ export function DemoRunScreen({
     deletionLog,
     shownDemo,
     isUploadRun,
+    isSandboxRun,
     shownTitle,
     shownClaimant,
     shownRespondent,
@@ -42,9 +43,12 @@ export function DemoRunScreen({
 
   const stageIndex = demoRun?.stage === "respondent" ? 1 : demoRun?.stage === "neutral" ? 2 : demoRun?.stage === "done" ? 3 : 0;
   if (dispute === undefined) return null;
-  if (!((dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun) && demoRun !== undefined)) {
+  if (!((dispute.demo || demoRun !== undefined) && (shownDemo !== undefined || isUploadRun || isSandboxRun) && demoRun !== undefined)) {
     return null;
   }
+
+  const sandboxMeta = isSandboxRun ? demoRun.sandbox : undefined;
+  const shownAmount = sandboxMeta?.amount ?? shownDemo?.amount;
 
   const go = (path: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (onNavigate === undefined || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
@@ -59,11 +63,11 @@ export function DemoRunScreen({
       {/* Top navigation & quick case switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
         <a
-          href="/walkthrough"
-          onClick={go("/walkthrough")}
+          href={isSandboxRun ? "/demo" : "/walkthrough"}
+          onClick={go(isSandboxRun ? "/demo" : "/walkthrough")}
           className="inline-flex items-center gap-1.5 text-sm font-semibold text-claimant no-underline hover:underline"
         >
-          <span aria-hidden="true">←</span> All sample disputes
+          <span aria-hidden="true">←</span> {isSandboxRun ? "New sandbox dispute" : "All sample disputes"}
         </a>
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Switch sample dispute">
           {DEMO_CASES.map((demo) => {
@@ -90,10 +94,21 @@ export function DemoRunScreen({
       {/* Case header */}
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <Eyebrow>{shownDemo !== undefined ? `${demoShortLabel[shownDemo.id] ?? "Sample"} walkthrough` : "Uploaded sample"}</Eyebrow>
+          <Eyebrow>
+            {isSandboxRun
+              ? "Live AI sandbox"
+              : shownDemo !== undefined
+                ? `${demoShortLabel[shownDemo.id] ?? "Sample"} walkthrough`
+                : "Uploaded sample"}
+          </Eyebrow>
           <Badge variant="warn" data-testid="demo-stamp">
-            Sample run · non-binding
+            {isSandboxRun ? "Sandbox run · non-binding" : "Sample run · non-binding"}
           </Badge>
+          {sandboxMeta !== undefined && (
+            <Badge variant="default" data-testid="sandbox-governing-law">
+              {sandboxMeta.governingLaw} law
+            </Badge>
+          )}
         </div>
         <h1 className="font-display text-m leading-[1.06] sm:text-l">{shownTitle}</h1>
         <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-base text-ink-2">
@@ -106,17 +121,19 @@ export function DemoRunScreen({
             <PartyDot party="respondent" />
             {shownRespondent}
           </span>
-          {shownDemo !== undefined && (
+          {shownAmount !== undefined && (
             <>
               <span aria-hidden="true" className="text-muted">·</span>
-              <strong className="text-ink">{money(shownDemo.amount)} in dispute</strong>
+              <strong className="text-ink">{money(shownAmount)} in dispute</strong>
             </>
           )}
         </p>
         <p className="max-w-[700px] text-sm text-muted">
-          {isUploadRun
-            ? "Recorded walkthrough over your uploaded documents (auto-deleted within 7 days). Nothing here can bind anyone."
-            : "Recorded walkthrough with sample facts and verified legal citations. Nothing here is legal advice or can bind anyone."}
+          {isSandboxRun
+            ? `Interactive sandbox conference under ${sandboxMeta?.governingLaw ?? "selected"} law with checked legal citations. Nothing here is legal advice or can bind anyone.`
+            : isUploadRun
+              ? "Recorded walkthrough over your uploaded documents (auto-deleted within 7 days). Nothing here can bind anyone."
+              : "Recorded walkthrough with sample facts and verified legal citations. Nothing here is legal advice or can bind anyone."}
         </p>
       </div>
 
@@ -236,9 +253,12 @@ export function DemoRunScreen({
             <h2 className="font-display mt-1 text-s leading-[1.15]">Reasoned settlement &amp; verifiable receipt</h2>
           </div>
           <ProposalDoc>
-            <DocHeader eyebrow="Neutral evaluation · sample" title="Sample settlement proposal">
+            <DocHeader
+              eyebrow={isSandboxRun ? "Neutral evaluation · sandbox" : "Neutral evaluation · sample"}
+              title={isSandboxRun ? "Sandbox settlement proposal" : "Sample settlement proposal"}
+            >
               <Badge variant="warn" data-testid="demo-result-stamp" className="px-3 py-1.5 text-[13px] tracking-[0.06em] uppercase">
-                Demo, not a proposal
+                {isSandboxRun ? "Sandbox, not a proposal" : "Demo, not a proposal"}
               </Badge>
             </DocHeader>
             <BigNumber label="Merits number" value={demoRun.neutral.merits} testId="demo-merits" />
@@ -306,11 +326,11 @@ export function DemoRunScreen({
               Start a real dispute
             </a>
             <a
-              href="/walkthrough"
-              onClick={go("/walkthrough")}
+              href={isSandboxRun ? "/demo" : "/walkthrough"}
+              onClick={go(isSandboxRun ? "/demo" : "/walkthrough")}
               className="rounded-btn px-3 py-2.5 text-sm font-medium text-soft no-underline hover:text-white"
             >
-              All samples
+              {isSandboxRun ? "Run another sandbox" : "All samples"}
             </a>
           </div>
         </div>

@@ -35,6 +35,7 @@ import {
   type PlatformRulesCatalog,
   type PromptSetCatalog,
   loadUploadStatus,
+  loadSandboxStatus,
   logIn,
   logOut,
   askCrossCheck,
@@ -86,6 +87,7 @@ import {
   stepLiveRun,
   signUp,
   startDemo,
+  startSandboxDemo,
   startUploadDemo,
   stepDemo,
   uploadDemoDocuments,
@@ -97,6 +99,8 @@ import {
   type ReviewDetailView,
   type ReviewQueueEntryView,
   type RosterView,
+  type SandboxInput,
+  type SandboxStatus,
   type PaymentCheckout,
   type PublishedRulesText,
   type ReleaseNotice,
@@ -137,6 +141,7 @@ import { SigningScreen } from "./screens/Signing.tsx";
 import { NeutralChoiceScreen } from "./screens/NeutralChoice.tsx";
 import { ReviewQueueScreen } from "./screens/ReviewQueue.tsx";
 import { DemoRunScreen } from "./screens/DemoRun.tsx";
+import { LiveDemoSandboxScreen } from "./screens/LiveDemoSandbox.tsx";
 import { AuditLogScreen } from "./screens/AuditLog.tsx";
 import { AiTransparencyScreen } from "./screens/AiTransparency.tsx";
 import { HomeScreen } from "./screens/Home.tsx";
@@ -312,6 +317,7 @@ export function App() {
   const [error, setError] = useState<string>();
   const [openMenu, setOpenMenu] = useState<"explore" | "resources" | undefined>(undefined);
   const [uploadStatus, setUploadStatus] = useState<UploadStatus>();
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus>();
   const [uploaded, setUploaded] = useState<readonly UploadedDocument[]>([]);
   const [deletionLog, setDeletionLog] = useState<readonly unknown[]>([]);
   const [files, setFiles] = useState<File[]>([]);
@@ -551,6 +557,10 @@ export function App() {
     const before = changes.current;
     loadUploadStatus().then(
       (s) => changes.current === before && setUploadStatus(s),
+      () => undefined,
+    );
+    loadSandboxStatus().then(
+      (s) => changes.current === before && setSandboxStatus(s),
       () => undefined,
     );
     loadMe().then(
@@ -1445,6 +1455,23 @@ export function App() {
       await continueDemo(targetId, started.run);
     });
 
+  const openSandboxDemo = (input: SandboxInput) =>
+    run(async () => {
+      const openedAtCreate = opened.current;
+      const made = await create();
+      if (opened.current !== openedAtCreate) return;
+      const started = await startSandboxDemo(made.id, input);
+      if (opened.current !== openedAtCreate) return;
+      opened.current = made.id;
+      runFor.current = made.id;
+      changes.current += 1;
+      clearDisputeState();
+      setId(made.id);
+      setDispute(started.state);
+      navigateTo(`/disputes/${made.id}`);
+      await continueDemo(made.id, started.run);
+    });
+
   const resumeDemo = () =>
     run(async () => {
       if (id === undefined || demoRun === undefined) return;
@@ -1492,23 +1519,26 @@ export function App() {
 
   const shownDemo = demoRun === undefined ? undefined : demoCase(demoRun.demoId);
   const isUploadRun = demoRun?.demoId === "upload";
-  const shownTitle = shownDemo?.title ?? "Your demo upload (demo)";
-  const shownClaimant = shownDemo?.claimant ?? "You (the uploading party, demo)";
-  const shownRespondent = shownDemo?.respondent ?? "The other side (demo)";
-  const shownEvidence = isUploadRun
-    ? uploaded.map((doc) => ({
-        id: doc.id,
-        owner: doc.owner,
-        tier: doc.tier,
-        title: doc.title,
-        text:
-          doc.extraction === "extracted"
-            ? doc.translation === undefined
-              ? doc.extractedText
-              : `${doc.extractedText} [AI translation: ${doc.translation}]`
-            : "(text could not be extracted from this scanned or unreadable document)",
-      }))
-    : (shownDemo?.evidence ?? []);
+  const isSandboxRun = demoRun?.demoId === "sandbox";
+  const shownTitle = isSandboxRun ? (demoRun?.sandbox?.title ?? "Live sandbox dispute") : (shownDemo?.title ?? "Your demo upload (demo)");
+  const shownClaimant = isSandboxRun ? (demoRun?.sandbox?.claimant ?? "Claimant") : (shownDemo?.claimant ?? "You (the uploading party, demo)");
+  const shownRespondent = isSandboxRun ? (demoRun?.sandbox?.respondent ?? "Respondent") : (shownDemo?.respondent ?? "The other side (demo)");
+  const shownEvidence = isSandboxRun
+    ? (demoRun?.sandbox?.evidence ?? [])
+    : isUploadRun
+      ? uploaded.map((doc) => ({
+          id: doc.id,
+          owner: doc.owner,
+          tier: doc.tier,
+          title: doc.title,
+          text:
+            doc.extraction === "extracted"
+              ? doc.translation === undefined
+                ? doc.extractedText
+                : `${doc.extractedText} [AI translation: ${doc.translation}]`
+              : "(text could not be extracted from this scanned or unreadable document)",
+        }))
+      : (shownDemo?.evidence ?? []);
   const uploadsOn = uploadStatus?.uploads.uploadsOn ?? false;
   const uploadSwitchText =
     uploadStatus === undefined
@@ -1669,6 +1699,7 @@ export function App() {
     setError,
     uploadStatus,
     setUploadStatus,
+    sandboxStatus,
     uploaded,
     setUploaded,
     deletionLog,
@@ -1884,6 +1915,7 @@ export function App() {
     modelClause,
     shownDemo,
     isUploadRun,
+    isSandboxRun,
     shownTitle,
     shownClaimant,
     shownRespondent,
@@ -1968,6 +2000,7 @@ export function App() {
     doShowNotice,
     continueDemo,
     openDemoCase,
+    openSandboxDemo,
     resumeDemo,
     uploadOwn,
     refreshTokens,
@@ -2059,7 +2092,7 @@ export function App() {
                       className={dropdownItemClass(route.kind === "demo")}
                     >
                       <span className="text-[13px] font-semibold text-white">Demo</span>
-                      <span className="text-[11.5px] text-faint">Interactive live sandbox (coming soon)</span>
+                      <span className="text-[11.5px] text-faint">Interactive live AI sandbox</span>
                     </a>
                     <a
                       href="/verification"
@@ -2219,41 +2252,7 @@ export function App() {
           <UploadDemoScreen context={screenContext} />
         </>
       ) : route.kind === "demo" ? (
-        <Section label="Live demo" className={panel}>
-          <div className="flex flex-col gap-4 py-2">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Eyebrow>Live sandbox</Eyebrow>
-              <Badge variant="default">Coming soon</Badge>
-            </div>
-            <h1 className="font-display text-m leading-[1.06] sm:text-l">Live Demo</h1>
-            <p className="max-w-[600px] text-lede leading-[1.5] text-ink-2">
-              An interactive sandbox for your own documents opens once zero-retention, US-only AI terms are finalized. Try the walkthrough in the meantime.
-            </p>
-            <div className="flex flex-wrap items-center gap-3 pt-2">
-              <a
-                href="/walkthrough"
-                onClick={go("/walkthrough")}
-                className="rounded-btn bg-ink px-4 py-2.5 text-sm font-semibold text-white no-underline hover:opacity-90"
-              >
-                Explore the walkthrough →
-              </a>
-              <a
-                href="/clause"
-                onClick={go("/clause")}
-                className="rounded-btn border border-line-2 bg-card px-4 py-2.5 text-sm font-semibold text-ink no-underline hover:bg-[#f8f9fb]"
-              >
-                Build a contract clause
-              </a>
-              <a
-                href="/rules"
-                onClick={go("/rules")}
-                className="rounded-btn border border-line-2 bg-card px-4 py-2.5 text-sm font-semibold text-ink no-underline hover:bg-[#f8f9fb]"
-              >
-                Read Platform Rules
-              </a>
-            </div>
-          </div>
-        </Section>
+        <LiveDemoSandboxScreen context={screenContext} />
       ) : route.kind === "verification" ? (
         <VerificationScreen
           onNavigate={(path, basis) => {

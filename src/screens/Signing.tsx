@@ -153,7 +153,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
           {dispute.phase === "Delivered" && !dispute.respondentAbsent && !dispute.signatures.includes(myRole === "respondent" ? "Respondent" : "Claimant") && !canSign(dispute, myRole === "respondent" ? "Respondent" : "Claimant", true, "PersonSession") && (
             <div className="flex flex-col gap-2">
               <p data-testid="signing-blocked">
-                You cannot sign this version yet: for an amount this large, your company&apos;s verification must pass before your signature counts, and the server refuses signatures until it has.
+                You cannot sign this version yet: for disputes of this size, your company&apos;s identity verification must complete before your signature can be recorded.
               </p>
               <Field htmlFor="company-legal-name" label="Your company's exact legal name (as registered — set or correct it here if the name on file is wrong)">
                 <input
@@ -226,7 +226,7 @@ export function SigningScreen({ context }: { readonly context: ScreenContext }) 
                           </div>
                           {sig.signerEmail && <div>Verified email: {sig.signerEmail}</div>}
                           <div>Signed UTC: {sig.signedAtIso}</div>
-                          {sig.clientIp && <div>Client IP: {sig.clientIp}</div>}
+                          {sig.clientIp && <div>IP address: {sig.clientIp}</div>}
                           {sig.signatureHash && (
                             <div className="truncate" title={sig.signatureHash}>
                               Receipt SHA-256: <code>{sig.signatureHash.slice(0, 16)}…</code>

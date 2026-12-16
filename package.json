@@ -7,6 +7,7 @@
   },
   "scripts": {
     "dev": "ALCHEMY_FAST_DISTILLED=1 alchemy dev",
+    "dev:live": "bash scripts/dev-live.sh",
     "check": "spec check",
     "gen": "spec gen",
     "accept": "spec accept",

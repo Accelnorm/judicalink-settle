@@ -7,8 +7,8 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
   const { busy, account, signedIn, accountEmail, setAccountEmail, accountPassword, setAccountPassword, inbox, dashboard, apiTokens, tokenName, setTokenName, tokenAccess, setTokenAccess, tokenScope, setTokenScope, tokenDisputes, setTokenDisputes, tokenSecretOnce, tokenMessage, rulesVersion, accountMessage, filingKind, setFilingKind, claimantName, setClaimantName, claimantCompany, setClaimantCompany, respondentCompany, setRespondentCompany, relatedEntities, setRelatedEntities, respondentName, setRespondentName, respondentEmail, setRespondentEmail, claimantPlace, setClaimantPlace, respondentPlace, setRespondentPlace, filingAmount, setFilingAmount, filingBasis, setFilingBasis, filingMode, setFilingMode, filingCostPenalty, setFilingCostPenalty, filingFeeAllocation, setFilingFeeAllocation, filingClauseModel, setFilingClauseModel, filingReview, setFilingReview, filingSeat, setFilingSeat, filingCaSafeguards, setFilingCaSafeguards, clauseReference, setClauseReference, setContractFile, filingNoticeSeen, setFilingNoticeSeen, filingMessage, openDispute, doSignUp, doLogIn, doLogOut, showInbox, doVerify, doFile, doCreateToken, doRevokeToken } = context;
   return (
     <>
-      <Section label="Account and filing" className="flex flex-col gap-4" title="File a real dispute" titleLevel={titleLevel}>
-        <Eyebrow>Real dispute</Eyebrow>
+      <Section label="Account and filing" className="flex flex-col gap-4" title="File a dispute" titleLevel={titleLevel}>
+        <Eyebrow>Case filing</Eyebrow>
         <p className="text-sm text-ink-2">
           {rulesVersion !== undefined ? `Platform Rules v${rulesVersion} locked at filing. ` : ""}
           For US term sheet, SAFE, MSA, SaaS, and services disputes.
@@ -46,19 +46,19 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
         {account !== undefined && signedIn === undefined && (
           <p>
             Account for {account.email}
-            {account.emailVerified ? " (email verified — sign in to file)" : " (email not verified yet — verify your email in the preview inbox below, then sign in)"}
+            {account.emailVerified ? " (email verified — sign in to file)" : " (email not verified yet — check your email or the verification inbox below, then sign in)"}
           </p>
         )}
         {accountMessage !== undefined && <p role="status">{accountMessage}</p>}
         {signedIn?.emailVerified === true ? (
           <details className="rounded-card border border-line bg-card px-6 py-4 shadow-card">
-            <summary className="cursor-pointer text-sm font-medium text-ink-2">Preview inbox (verification emails)</summary>
+            <summary className="cursor-pointer text-sm font-medium text-ink-2">Verification inbox</summary>
             <div className="mt-4 flex flex-col gap-3">
               <Emulated>email inbox</Emulated>
               <Button className="self-start" type="button" disabled={busy} onClick={() => void showInbox()}>
-                Show preview inbox
+                Check verification inbox
               </Button>
-              <p className="text-sm text-ink-2">Preview mode: verification links appear here instead of being sent by email.</p>
+              <p className="text-sm text-ink-2">When email delivery is in test mode, verification links appear here.</p>
               {inbox.length > 0 && (
                 <ul className="flex flex-col gap-2 text-sm" data-testid="dev-inbox">
                   {inbox.map((entry) => (
@@ -77,9 +77,9 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
           <Card className="flex flex-col gap-3 p-6">
             <Emulated>email inbox</Emulated>
             <Button className="self-start" type="button" disabled={busy} onClick={() => void showInbox()}>
-              Show preview inbox
+              Check verification inbox
             </Button>
-            <p className="text-sm text-ink-2">Preview mode: verification links appear here instead of being sent by email.</p>
+            <p className="text-sm text-ink-2">When email delivery is in test mode, verification links appear here.</p>
             {inbox.length > 0 && (
               <ul className="flex flex-col gap-2 text-sm" data-testid="dev-inbox">
                 {inbox.map((entry) => (
@@ -143,8 +143,8 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
                 <Field htmlFor="clause-reference" label="Clause reference"><input id="clause-reference" type="text" className={controlClass} value={clauseReference} onChange={(e) => setClauseReference(e.target.value)} />
                 </Field>
                 <Field htmlFor="filing-mode" label="Resolution type"><select id="filing-mode" className={controlClass} value={filingMode} onChange={(e) => setFilingMode(e.target.value === "ModeD" ? "ModeD" : "ModeB")}>
-                    <option value="ModeB">Settlement proposal (both sign)</option>
-                    <option value="ModeD">Arbitrator award (human arbitrator)</option>
+                    <option value="ModeB">Non-binding settlement proposal (both sign)</option>
+                    <option value="ModeD">Binding arbitration award (human arbitrator)</option>
                   </select>
                 </Field>
                 <label className="flex items-start gap-2" htmlFor="filing-cost-penalty">
@@ -250,7 +250,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
         )}
         {signedIn?.emailVerified && (
           <details className="rounded-card border border-line bg-card px-6 py-4 shadow-card">
-            <summary className="cursor-pointer text-sm font-medium text-ink-2">Developer &amp; API access (personal access tokens)</summary>
+            <summary className="cursor-pointer text-sm font-medium text-ink-2">API access (personal access tokens)</summary>
             <div aria-label="Personal access tokens" className="mt-4 flex flex-col gap-3">
               <h3 className="font-display text-[26px] leading-tight font-normal">Personal access tokens for your software</h3>
               <p className="text-sm text-ink-2">
@@ -270,7 +270,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
                   </select>
                 </Field>
                 {tokenScope === "chosen" && (
-                  <Field htmlFor="token-disputes" label="Dispute ids (comma separated)"><input id="token-disputes" className={controlClass} value={tokenDisputes} onChange={(e) => setTokenDisputes(e.target.value)} />
+                  <Field htmlFor="token-disputes" label="Dispute IDs (comma separated)"><input id="token-disputes" className={controlClass} value={tokenDisputes} onChange={(e) => setTokenDisputes(e.target.value)} />
                   </Field>
                 )}
                 <Button type="button" disabled={busy} onClick={() => void doCreateToken()}>

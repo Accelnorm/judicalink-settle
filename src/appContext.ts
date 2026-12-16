@@ -1,7 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import type { Dispute } from "../gen/dispute.ts";
 import type { ClauseTerms, ReviewSetting } from "../gen/clause.ts";
-import type { AwardView, AwardDisclosureView, DashboardEntry, DemoRun, DevInboxEntry, LiveRun, PaymentCheckout, ProposalView, PublishedRulesText, ReleaseNotice, RespondentNotice, ReviewDetailView, ReviewQueueEntryView, RosterView, SealedRecordView, SessionUser, SettlementAgreementView, SubmissionKindName, SubmissionTierName, SubmissionsView, UploadStatus, UploadedDocument, ApiTokenView } from "./api.ts";
+import type { AwardView, AwardDisclosureView, DashboardEntry, DemoRun, DevInboxEntry, LiveRun, PaymentCheckout, ProposalView, PublishedRulesText, ReleaseNotice, RespondentNotice, ReviewDetailView, ReviewQueueEntryView, RosterView, SandboxInput, SandboxStatus, SealedRecordView, SessionUser, SettlementAgreementView, SubmissionKindName, SubmissionTierName, SubmissionsView, UploadStatus, UploadedDocument, ApiTokenView } from "./api.ts";
 import type { CitationCheck } from "./citations.ts";
 import type { ClauseVariant } from "./clauseContent.ts";
 import type { DemoCase } from "./demo.ts";
@@ -20,6 +20,7 @@ export interface ScreenContext {
   readonly setError: Dispatch<SetStateAction<string | undefined>>;
   readonly uploadStatus: UploadStatus | undefined;
   readonly setUploadStatus: Dispatch<SetStateAction<UploadStatus | undefined>>;
+  readonly sandboxStatus: SandboxStatus | undefined;
   readonly uploaded: readonly UploadedDocument[];
   readonly setUploaded: Dispatch<SetStateAction<readonly UploadedDocument[]>>;
   readonly deletionLog: readonly unknown[];
@@ -235,6 +236,7 @@ export interface ScreenContext {
   readonly modelClause: string;
   readonly shownDemo: DemoCase | undefined;
   readonly isUploadRun: boolean;
+  readonly isSandboxRun: boolean;
   readonly shownTitle: string;
   readonly shownClaimant: string;
   readonly shownRespondent: string;
@@ -319,6 +321,7 @@ export interface ScreenContext {
   readonly doShowNotice: () => Promise<void>;
   readonly continueDemo: (forId: string, first: DemoRun) => Promise<void>;
   readonly openDemoCase: (demo: DemoCase) => Promise<void>;
+  readonly openSandboxDemo: (input: SandboxInput) => Promise<void>;
   readonly resumeDemo: () => Promise<void>;
   readonly uploadOwn: () => Promise<void>;
   readonly refreshTokens: () => Promise<void>;

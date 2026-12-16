@@ -6,6 +6,7 @@ import { mustBeLogged, shownAs, type CheckResult, type Shown } from "../gen/cita
 /** The one citation-checker interface: another case-law database can be added behind it, as with the model interface. */
 export interface CitationChecker {
   check(citation: string): Promise<CheckResult>;
+  checkBatch?(citations: readonly string[]): Promise<readonly CheckResult[]>;
 }
 
 /** Who cited a legal authority in a demo run: one of the advocates, or the neutral step. */
@@ -97,41 +98,98 @@ export function courtListenerCitationChecker(
   const baseUrl = (options.baseUrl ?? DEFAULT_COURTLISTENER_BASE_URL).replace(/\/+$/, "");
   const apiToken = options.apiToken?.trim() ?? "";
 
+  const postLookup = async (text: string): Promise<unknown[] | undefined> => {
+    const headers: Record<string, string> = {
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+    };
+    if (apiToken !== "") {
+      headers.authorization = `Token ${apiToken}`;
+    }
+    const body = new URLSearchParams({ text }).toString();
+    const response = await doFetch(`${baseUrl}/api/rest/v4/citation-lookup/`, {
+      method: "POST",
+      headers,
+      body,
+    });
+    if (!response.ok) return undefined;
+    const parsed: unknown = await response.json();
+    return Array.isArray(parsed) ? parsed : undefined;
+  };
+
+  const evaluateEntries = (entries: readonly unknown[]): CheckResult => {
+    if (entries.length === 0) return "NotFound";
+    let allVerified = true;
+    for (const entry of entries) {
+      if (!isRecord(entry) || typeof entry.status !== "number") return "CheckFailed";
+      if (entry.status === 429 || entry.status >= 500) return "CheckFailed";
+      const verified =
+        (entry.status === 200 || entry.status === 300) &&
+        Array.isArray(entry.clusters) &&
+        entry.clusters.length > 0;
+      if (!verified) allVerified = false;
+    }
+    return allVerified ? "Verified" : "NotFound";
+  };
+
+  const checkOne = async (citation: string): Promise<CheckResult> => {
+    const text = citation.trim();
+    if (text === "") return "NotFound";
+    try {
+      const parsed = await postLookup(text);
+      if (parsed === undefined) return "CheckFailed";
+      return evaluateEntries(parsed);
+    } catch {
+      return "CheckFailed";
+    }
+  };
+
   return {
-    check: async (citation) => {
-      const text = citation.trim();
-      if (text === "") return "NotFound";
+    check: checkOne,
+    checkBatch: async (citations) => {
+      if (citations.length === 0) return [];
+      if (citations.length === 1) return [await checkOne(citations[0] ?? "")];
+      const spans: Array<{ start: number; end: number; empty: boolean }> = [];
+      const parts: string[] = [];
+      let offset = 0;
+      for (const raw of citations) {
+        const trimmed = raw.trim();
+        if (trimmed === "") {
+          spans.push({ start: offset, end: offset, empty: true });
+        } else {
+          if (parts.length > 0) offset += 1; // "\n" separator
+          const start = offset;
+          parts.push(trimmed);
+          offset += trimmed.length;
+          spans.push({ start, end: offset, empty: false });
+        }
+      }
+      if (parts.length === 0) return citations.map(() => "NotFound");
       try {
-        const headers: Record<string, string> = {
-          accept: "application/json",
-          "content-type": "application/x-www-form-urlencoded",
-        };
-        if (apiToken !== "") {
-          headers.authorization = `Token ${apiToken}`;
+        const parsed = await postLookup(parts.join("\n"));
+        if (parsed === undefined) return citations.map(() => "CheckFailed");
+        const hasIndices = parsed.every(
+          (e) => isRecord(e) && typeof e.start_index === "number" && typeof e.end_index === "number",
+        );
+        if (!hasIndices) {
+          const fallback: CheckResult[] = [];
+          for (const citation of citations) fallback.push(await checkOne(citation));
+          return fallback;
         }
-        const body = new URLSearchParams({ text }).toString();
-        const response = await doFetch(`${baseUrl}/api/rest/v4/citation-lookup/`, {
-          method: "POST",
-          headers,
-          body,
+        return spans.map((span) => {
+          if (span.empty) return "NotFound";
+          const matching = parsed.filter(
+            (e) =>
+              isRecord(e) &&
+              typeof e.start_index === "number" &&
+              typeof e.end_index === "number" &&
+              e.start_index >= span.start &&
+              e.end_index <= span.end,
+          );
+          return evaluateEntries(matching);
         });
-        if (!response.ok) return "CheckFailed";
-        const parsed: unknown = await response.json();
-        if (!Array.isArray(parsed)) return "CheckFailed";
-        if (parsed.length === 0) return "NotFound";
-        let allVerified = true;
-        for (const entry of parsed) {
-          if (!isRecord(entry) || typeof entry.status !== "number") return "CheckFailed";
-          if (entry.status === 429 || entry.status >= 500) return "CheckFailed";
-          const verified =
-            (entry.status === 200 || entry.status === 300) &&
-            Array.isArray(entry.clusters) &&
-            entry.clusters.length > 0;
-          if (!verified) allVerified = false;
-        }
-        return allVerified ? "Verified" : "NotFound";
       } catch {
-        return "CheckFailed";
+        return citations.map(() => "CheckFailed");
       }
     },
   };
@@ -147,16 +205,32 @@ export async function checkCitations(
   citations: readonly string[],
 ): Promise<CitationCheckOutcome> {
   const unique = [...new Set(citations)];
-  const checks: CitationCheck[] = [];
-  for (const citation of unique) {
-    let result: CheckResult;
+  if (unique.length === 0) return { checks: [], loggedFailures: [] };
+  let results: readonly CheckResult[];
+  if (checker.checkBatch !== undefined && unique.length > 1) {
     try {
-      result = await checker.check(citation);
+      const batch = await checker.checkBatch(unique);
+      results = batch.length === unique.length ? batch : unique.map(() => "CheckFailed");
     } catch {
-      result = "CheckFailed";
+      results = unique.map(() => "CheckFailed");
     }
-    checks.push({ citation, source, result, shown: shownAs(result) });
+  } else {
+    const sequential: CheckResult[] = [];
+    for (const citation of unique) {
+      let result: CheckResult;
+      try {
+        result = await checker.check(citation);
+      } catch {
+        result = "CheckFailed";
+      }
+      sequential.push(result);
+    }
+    results = sequential;
   }
+  const checks: CitationCheck[] = unique.map((citation, i) => {
+    const result = results[i] ?? "CheckFailed";
+    return { citation, source, result, shown: shownAs(result) };
+  });
   return { checks, loggedFailures: checks.filter((check) => mustBeLogged(check.result)) };
 }
 

@@ -14,8 +14,9 @@ import type { AdvocateOutput, ModelConfig, NeutralOutput } from "./model.ts";
 import type { ProposalContent } from "./proposal.ts";
 import type { PromptSetCatalog } from "./promptRegistry.ts";
 import type { ExecutionCertificate } from "./signatures.ts";
+import type { SandboxDispute, SandboxEvidence, SandboxInput, SandboxStatus } from "./sandbox.ts";
 
-export type { ExecutionCertificate, PromptSetCatalog, ProposalContent };
+export type { ExecutionCertificate, PromptSetCatalog, ProposalContent, SandboxDispute, SandboxEvidence, SandboxInput, SandboxStatus };
 
 export interface Opened {
   readonly id: string;
@@ -140,8 +141,9 @@ export async function consumeHumanStep(token: string): Promise<Record<string, un
 
 /** One step of a demo run, as the Worker keeps it between requests: which step runs next, what has come back so far, and the logged citation checks. */
 export interface DemoRun {
-  readonly demoId: DemoId | "upload";
+  readonly demoId: DemoId | "upload" | "sandbox";
   readonly stage: "claimant" | "respondent" | "neutral" | "done";
+  readonly sandbox?: SandboxDispute;
   readonly claimantCase?: AdvocateOutput;
   readonly respondentCase?: AdvocateOutput;
   readonly neutral?: NeutralOutput;
@@ -212,6 +214,38 @@ const citationLogOf = (value: unknown): CitationCheck[] | undefined => {
   return checks.every((check) => check !== undefined) ? (checks as CitationCheck[]) : undefined;
 };
 
+const sandboxEvidenceOf = (value: unknown): SandboxEvidence | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.id !== "number" || typeof value.title !== "string" || typeof value.text !== "string") return undefined;
+  if (value.owner !== "Claimant" && value.owner !== "Respondent") return undefined;
+  if (value.tier !== "Shared") return undefined;
+  return { id: value.id, owner: value.owner, tier: "Shared", title: value.title, text: value.text };
+};
+
+const sandboxOf = (value: unknown): SandboxDispute | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.title !== "string" ||
+    typeof value.amount !== "number" ||
+    typeof value.governingLaw !== "string" ||
+    typeof value.claimant !== "string" ||
+    typeof value.respondent !== "string" ||
+    !Array.isArray(value.evidence)
+  ) {
+    return undefined;
+  }
+  const evidence = value.evidence.map(sandboxEvidenceOf);
+  if (evidence.some((item) => item === undefined)) return undefined;
+  return {
+    title: value.title,
+    amount: value.amount,
+    governingLaw: value.governingLaw,
+    claimant: value.claimant,
+    respondent: value.respondent,
+    evidence: evidence as SandboxEvidence[],
+  };
+};
+
 const runOf = (body: unknown): DemoRun => {
   const raw = isRecord(body) ? body.run : undefined;
   const config = isRecord(body) ? body.config : undefined;
@@ -220,7 +254,7 @@ const runOf = (body: unknown): DemoRun => {
   if (stage !== "claimant" && stage !== "respondent" && stage !== "neutral" && stage !== "done") {
     throw new Error("The server answered something that is not a demo run");
   }
-  if (raw.demoId !== "safe" && raw.demoId !== "saas" && raw.demoId !== "services" && raw.demoId !== "upload") {
+  if (raw.demoId !== "safe" && raw.demoId !== "saas" && raw.demoId !== "services" && raw.demoId !== "upload" && raw.demoId !== "sandbox") {
     throw new Error("The server answered something that is not a demo run");
   }
   if (typeof config.model !== "string" || typeof config.inferenceGeo !== "string" || typeof config.termsConfirmed !== "boolean") {
@@ -229,11 +263,13 @@ const runOf = (body: unknown): DemoRun => {
   if (config.provider !== "Claude" && config.provider !== "Gemini") {
     throw new Error("The server answered something that is not a demo run");
   }
+  const sandbox = raw.sandbox === undefined ? undefined : sandboxOf(raw.sandbox);
   const claimantCase = raw.claimantCase === undefined ? undefined : advocateOf(raw.claimantCase);
   const respondentCase = raw.respondentCase === undefined ? undefined : advocateOf(raw.respondentCase);
   const neutral = raw.neutral === undefined ? undefined : neutralOf(raw.neutral);
   const citationLog = citationLogOf(raw.citationLog);
   if (
+    (raw.sandbox !== undefined && sandbox === undefined) ||
     (raw.claimantCase !== undefined && claimantCase === undefined) ||
     (raw.respondentCase !== undefined && respondentCase === undefined) ||
     (raw.neutral !== undefined && neutral === undefined) ||
@@ -244,6 +280,7 @@ const runOf = (body: unknown): DemoRun => {
   return {
     demoId: raw.demoId,
     stage,
+    sandbox,
     claimantCase,
     respondentCase,
     neutral,
@@ -258,6 +295,37 @@ const runOf = (body: unknown): DemoRun => {
 };
 
 const progressOf = (body: unknown): DemoProgress => ({ state: stateOf(body), run: runOf(body) });
+
+/** Whether the live sandbox is backed by live OpenRouter and CourtListener providers, or offline simulation. */
+export async function loadSandboxStatus(): Promise<SandboxStatus> {
+  const body = await call("/api/sandbox/status");
+  if (
+    !isRecord(body) ||
+    typeof body.liveModel !== "boolean" ||
+    typeof body.modelName !== "string" ||
+    typeof body.liveCitations !== "boolean" ||
+    typeof body.citationsProvider !== "string"
+  ) {
+    throw new Error("The server answered something that is not a sandbox status");
+  }
+  return {
+    liveModel: body.liveModel,
+    modelName: body.modelName,
+    liveCitations: body.liveCitations,
+    citationsProvider: body.citationsProvider,
+  };
+}
+
+/** Opens a custom sandbox dispute on this dispute, as the platform; the run's first step is next. */
+export async function startSandboxDemo(id: string, sandbox: SandboxInput): Promise<DemoProgress> {
+  return progressOf(
+    await call(`/api/disputes/${id}/demo-run/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-acting-as": "Platform" },
+      body: JSON.stringify({ sandbox }),
+    }),
+  );
+}
 
 /** Opens the demo dispute `demoId` on this dispute, as the platform; the run's first step is next. */
 export async function startDemo(id: string, demoId: DemoId): Promise<DemoProgress> {

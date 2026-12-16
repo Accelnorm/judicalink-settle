@@ -1,5 +1,5 @@
 import type { ScreenContext } from "../appContext.ts";
-import { Button, Section, panel, Emulated } from "../components.tsx";
+import { Button, Section, panel } from "../components.tsx";
 
 export function ServiceScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, serveMessage, isFiledReal, myRole, doServe } = context;
@@ -9,11 +9,10 @@ export function ServiceScreen({ context }: { readonly context: ScreenContext }) 
           {!dispute.demo && isFiledReal && myRole !== "respondent" && dispute.phase === "Filed" && dispute.paid.includes("Claimant") && dispute.joinBy < 0 && (
             <Section label="Serve the respondent" className={panel} title="Serve the respondent">
               <p>
-                Your share is paid, so the platform now serves notice on the respondent by the method in the contract&apos;s notice clause, by email at
-                minimum. In preview mode, notices are recorded in the in-app preview inbox rather than emailed externally; proof of service (method,
-                timestamp, recipient, and delivery record) is logged in the audit log before the joining deadline starts.
+                Your share is paid. Serve formal notice on the respondent by the method specified in the contract&apos;s notice clause (by email at
+                minimum). Proof of service — including method, timestamp, recipient, and delivery record — is recorded in the audit log before the
+                joining deadline begins.
               </p>
-              <Emulated>email delivery</Emulated>
               <Button variant="primary" className="self-start" type="button" disabled={busy} onClick={() => void doServe()}>
                 Serve the respondent
               </Button>

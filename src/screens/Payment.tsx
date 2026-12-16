@@ -6,6 +6,8 @@ import { Button, Section, panel, Emulated } from "../components.tsx";
 export function PaymentScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, paymentCheckout, paymentMessage, isFiledReal, myRole, doStartPayment, doConfirmPayment } = context;
   if (dispute === undefined) return null;
+  const isLiveStripeCheckout =
+    paymentCheckout !== undefined && paymentCheckout.redirectUrl.startsWith("https://checkout.stripe.com/");
   return (
     <>
           {!dispute.demo && dispute.phase !== "Draft" && (
@@ -18,7 +20,7 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
               ) : (
                 <>
                   <p>
-                    The fee was fixed at filing from the amount, the mode and the allocation, and it never depends on a proposal or the outcome: total $
+                    The fee was fixed at filing from the amount in dispute, the resolution type, and the fee split, and it never depends on a proposal or the outcome: total $
                     {2 * dispute.fee} ({dispute.terms.claimantPercent}% claimant / {100 - dispute.terms.claimantPercent}% respondent under the terms in
                     force)
                     {myRole === "respondent" ? (
@@ -34,7 +36,7 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
                         {respondentShare(dispute.fee, dispute.terms.claimantPercent)}
                       </>
                     )}
-                    . No AI run starts on this real dispute until the shares the rules require are paid.
+                    . No AI analysis begins on this dispute until the required fee shares are paid.
                   </p>
                   {dispute.respondentAbsent && !dispute.paid.includes("Respondent") && (
                     <p data-testid="respondent-share-unpaid">
@@ -50,19 +52,40 @@ export function PaymentScreen({ context }: { readonly context: ScreenContext }) 
                     isFiledReal && signedIn?.emailVerified === true ? (
                       <>
                         {paymentCheckout === undefined ? (
-                          <Button variant="primary" className="self-start" type="button" disabled={busy} onClick={() => void doStartPayment()}>
-                            Start paying your share
-                          </Button>
+                          <>
+                            <Button variant="primary" className="self-start" type="button" disabled={busy} onClick={() => void doStartPayment()}>
+                              Start paying your share
+                            </Button>
+                            <p className="text-sm text-ink-2">
+                              Your fee share is fixed at filing. Starting checkout prepares a secure Stripe Checkout session when live billing is enabled, or a test-mode confirmation otherwise.
+                            </p>
+                          </>
+                        ) : isLiveStripeCheckout ? (
+                          <div className="flex flex-col gap-3">
+                            <a
+                              href={paymentCheckout.redirectUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid="stripe-checkout-link"
+                              className="inline-flex min-h-12 self-start items-center justify-center rounded-btn border border-transparent bg-ink px-5 py-3 text-[15px] font-semibold text-white hover:bg-night-2"
+                            >
+                              Proceed to Stripe Checkout
+                            </a>
+                            <p className="text-sm text-ink-2">
+                              Complete your fee payment securely on Stripe Checkout in the new tab. Once payment succeeds, your share is recorded in the audit log automatically.
+                            </p>
+                          </div>
                         ) : (
-                          <Button className="self-start" type="button" disabled={busy} onClick={() => void doConfirmPayment()}>
-                            Confirm preview payment
-                          </Button>
+                          <>
+                            <Button className="self-start" type="button" disabled={busy} onClick={() => void doConfirmPayment()}>
+                              Confirm preview payment
+                            </Button>
+                            <Emulated>payment checkout</Emulated>
+                            <p className="text-sm text-ink-2">
+                              Test mode: no charge is made. Confirming records a test payment for your fixed fee share.
+                            </p>
+                          </>
                         )}
-                        <Emulated>payment checkout</Emulated>
-                        <p className="text-sm text-ink-2">
-                          Preview mode: no real charge is made. Confirming simulates a verified payment webhook against your fixed share before
-                          recording payment. Live card payments are not enabled yet.
-                        </p>
                       </>
                     ) : (
                       <p>Sign in as the party who owes this share (the claimant who filed, or the respondent named in the filing) to pay it.</p>
