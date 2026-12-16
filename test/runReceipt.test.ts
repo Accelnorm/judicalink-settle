@@ -23,6 +23,7 @@ describe("AI Run Receipt", () => {
     citations: [],
   };
 
+  // spec/models.md, "Story: Both sides get the same advocate"; spec/submissions.md, "Story: The merits number rests on the shared record alone"; spec/citations.md, "Story: Check every citation before a proposal is shown"
   it("produces deterministic SHA-256 digests and verifies advocate prompt symmetry", async () => {
     const first = await buildAiRunReceipt({
       mode: "live",
@@ -73,6 +74,7 @@ describe("AI Run Receipt", () => {
     expect(first.retries.count).toBe(0);
   });
 
+  // spec/dispute.md, "Story: Run the advocates and the neutral step"; spec/submissions.md, "Story: Submit material in three tiers"
   it("records leak-check regeneration count accurately", async () => {
     const receipt = await buildAiRunReceipt({
       mode: "live",

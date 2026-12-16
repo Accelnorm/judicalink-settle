@@ -216,7 +216,7 @@ export function AiRunReceipt({ args }: { readonly args: BuildReceiptArgs }) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Clipboard may be unavailable in restricted contexts.
+      setCopied(false);
     }
   };
 
