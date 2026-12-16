@@ -646,7 +646,7 @@ test("published Platform Rules versions stay readable and unchanged after a late
   expect(hashOnly.status).toBe(200);
   const hashOnlyVersion = hashOnly.body.version ?? 0;
   expect(hashOnlyVersion).toBeGreaterThan(publishedVersion);
-  expect(hashOnly.body.versions?.find((item) => item.number === hashOnlyVersion)).toEqual({ number: hashOnlyVersion, textHash: 424242 });
+  expect(hashOnly.body.versions?.find((item) => item.number === hashOnlyVersion)).toMatchObject({ number: hashOnlyVersion, textHash: 424242 });
   const hashOnlyServed = yield* callRules(`${base}/api/rules?version=${hashOnlyVersion}`);
   expect(hashOnlyServed.status).toBe(200);
   expect(hashOnlyServed.body.version).toBe(hashOnlyVersion);

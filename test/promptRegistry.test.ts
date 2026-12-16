@@ -26,6 +26,7 @@ function renderTemplate(template: string, vars: Record<string, string>): string 
 }
 
 describe("promptRegistry", () => {
+  // spec/models.md, "Story: Both sides get the same advocate"; spec/models.md, "Story: One model per dispute"
   it("matches buildAdvocatePrompt, buildNeutralPrompt, and buildDealTermsPrompt verbatim", () => {
     const sample = DEMO_CASES[0]!;
     const docsMeta = sample.evidence.map((doc) => ({ id: doc.id, owner: doc.owner, tier: "Shared" as const }));
@@ -82,6 +83,7 @@ describe("promptRegistry", () => {
     expect(renderedDealTerms).toBe(buildDealTermsPrompt(merits, claimantCase, respondentCase));
   });
 
+  // spec/models.md, "Story: One model per dispute"; spec/rulebook.md, "Story: Versioned platform rules"
   it("computes deterministic 64-char SHA-256 hashes and supports version & asOf lookup", async () => {
     const v1 = promptSetVersion(1);
     expect(v1).toBeDefined();
@@ -100,6 +102,7 @@ describe("promptRegistry", () => {
     expect(promptSetAsOf(catalog.versions, "not-a-date")).toBeUndefined();
   });
 
+  // spec/models.md, "Story: One model per dispute"; spec/models.md, "Story: Both sides get the same advocate"
   it("pins the active prompt set version and SHA-256 onto AI Run Receipts", async () => {
     const sample = DEMO_CASES[0]!;
     const v1 = promptSetVersion(CURRENT_PROMPT_SET_VERSION)!;

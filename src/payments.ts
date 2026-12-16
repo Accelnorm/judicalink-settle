@@ -176,7 +176,13 @@ export type CheckoutVerdict =
  * unset, refused wherever the spec's own payment guard refuses, and refused for a $0 share, where there is no
  * payment to take — so no checkout exists for anyone but the party who still owes a positive share.
  */
-export async function createCheckoutFor(store: StorageAdapter, disputeId: string, state: Dispute, party: Party): Promise<CheckoutVerdict> {
+export async function createCheckoutFor(
+  store: StorageAdapter,
+  disputeId: string,
+  state: Dispute,
+  party: Party,
+  provider: PaymentProvider = new FakePaymentProvider(store),
+): Promise<CheckoutVerdict> {
   if (state.fee === QUOTED) {
     return {
       ok: false,
@@ -203,7 +209,7 @@ export async function createCheckoutFor(store: StorageAdapter, disputeId: string
       status: 409,
     };
   }
-  const checkout = await new FakePaymentProvider(store).createCheckout({
+  const checkout = await provider.createCheckout({
     disputeId,
     party,
     amountCents,

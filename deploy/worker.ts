@@ -297,8 +297,52 @@ import {
   recordedModel,
   modelConfigFor,
   type AdvocateOutput,
+  type ModelClient,
   type NeutralOutput,
 } from "../src/model.ts";
+import { DEFAULT_OPENROUTER_MODEL, openRouterModel } from "../src/openrouter.ts";
+import { buildNoticeEmail, buildVerificationEmail, resendEmailTransport, type EmailSendResult, type EmailTransport } from "../src/resend.ts";
+import { StripePaymentProvider, parseStripeCheckoutCompletedEvent, verifyStripeWebhookSignature } from "../src/stripe.ts";
+
+interface EmailEnv {
+  readonly RESEND_API_KEY?: unknown;
+  readonly RESEND_FROM_EMAIL?: unknown;
+  readonly LIVE_EMAIL_PROVIDER?: unknown;
+}
+
+/** Returns a live Resend email transport only when RESEND_API_KEY is configured and opted in via LIVE_EMAIL_PROVIDER=resend or header x-email-provider: resend. */
+function liveEmailTransportFor(env: EmailEnv, request: Request): EmailTransport | undefined {
+  const apiKey = typeof env.RESEND_API_KEY === "string" ? env.RESEND_API_KEY.trim() : "";
+  if (apiKey === "") return undefined;
+  const envProvider = typeof env.LIVE_EMAIL_PROVIDER === "string" ? env.LIVE_EMAIL_PROVIDER.trim().toLowerCase() : "";
+  const reqProvider = request.headers.get("x-email-provider")?.trim().toLowerCase() ?? "";
+  if (envProvider !== "resend" && reqProvider !== "resend") return undefined;
+  const from = typeof env.RESEND_FROM_EMAIL === "string" && env.RESEND_FROM_EMAIL.trim() !== "" ? env.RESEND_FROM_EMAIL.trim() : undefined;
+  return resendEmailTransport({ apiKey, from });
+}
+
+interface PaymentEnv {
+  readonly STRIPE_SECRET_KEY?: unknown;
+  readonly STRIPE_PUBLISHABLE_KEY?: unknown;
+  readonly STRIPE_WEBHOOK_SECRET?: unknown;
+  readonly LIVE_PAYMENT_PROVIDER?: unknown;
+}
+
+function stripeWebhookSecretFor(env: PaymentEnv): string {
+  return typeof env.STRIPE_WEBHOOK_SECRET === "string" ? env.STRIPE_WEBHOOK_SECRET.trim() : "";
+}
+
+/** Returns a live Stripe payment provider only when STRIPE_SECRET_KEY is configured and opted in via LIVE_PAYMENT_PROVIDER=stripe or header x-payment-provider: stripe. */
+function livePaymentProviderFor(env: PaymentEnv, request: Request, origin?: string): StripePaymentProvider | undefined {
+  const secretKey = typeof env.STRIPE_SECRET_KEY === "string" ? env.STRIPE_SECRET_KEY.trim() : "";
+  if (secretKey === "") return undefined;
+  const envProvider = typeof env.LIVE_PAYMENT_PROVIDER === "string" ? env.LIVE_PAYMENT_PROVIDER.trim().toLowerCase() : "";
+  const reqProvider = request.headers.get("x-payment-provider")?.trim().toLowerCase() ?? "";
+  if (envProvider !== "stripe" && reqProvider !== "stripe") return undefined;
+  const publishableKey = typeof env.STRIPE_PUBLISHABLE_KEY === "string" && env.STRIPE_PUBLISHABLE_KEY.trim() !== "" ? env.STRIPE_PUBLISHABLE_KEY.trim() : undefined;
+  const webhookSecret = stripeWebhookSecretFor(env) || undefined;
+  return new StripePaymentProvider({ secretKey, publishableKey, webhookSecret, origin });
+}
 
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
@@ -670,7 +714,23 @@ export class RegistryObject extends DurableObject {
       if (!body.ok) return body.response;
       const input = (body.value ?? {}) as { email?: unknown; password?: unknown };
       const result = await signUp(store, input.email, input.password, Date.now());
-      return result.ok ? json({ user: result.user }, 201) : json({ error: result.message }, 400);
+      if (!result.ok) return json({ error: result.message }, 400);
+      const transport = liveEmailTransportFor(this.env as EmailEnv, request);
+      if (transport !== undefined) {
+        const inboxEntries = await devInbox(store);
+        const latest = [...inboxEntries].reverse().find((entry) => entry.email === result.user.email);
+        if (latest !== undefined) {
+          const emailDelivery = await transport.send(
+            buildVerificationEmail({ to: result.user.email, token: latest.token, origin: url.origin }),
+          );
+          return json({ user: result.user, emailDelivery }, 201);
+        }
+      }
+      return json({ user: result.user }, 201);
+    }
+    if (path.endsWith("/auth/verify") && request.method === "GET") {
+      const result = await verifyEmailToken(store, url.searchParams.get("token"), Date.now());
+      return result.ok ? json({ user: result.user }) : json({ error: result.message }, 400);
     }
     if (path.endsWith("/auth/verify") && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
@@ -978,6 +1038,23 @@ const SUBMISSION_VIEWER = "x-submission-viewer";
 export class DisputeObject extends DurableObject<AppEnv> {
   /** Set at each fetch entry: real public timestamp/RPC services, or the localhost dev fakes. Defaults real, so a deployment that never says otherwise seals for real. */
   private sealRealMode = true;
+
+  /** Set at each fetch entry from the optional `x-model-provider` header to opt into OpenRouter when `OPENROUTER_API_KEY` is configured. */
+  private requestedModelProvider: string | undefined;
+
+  /** Returns the live OpenRouter client when opted in via env or header with a configured key, else the deterministic recorded fake. */
+  private modelClientFor(provider: Provider = "Claude", termsConfirmed?: boolean): ModelClient {
+    const apiKey = typeof this.env.OPENROUTER_API_KEY === "string" ? this.env.OPENROUTER_API_KEY.trim() : "";
+    const envProvider = typeof this.env.LIVE_MODEL_PROVIDER === "string" ? this.env.LIVE_MODEL_PROVIDER.trim().toLowerCase() : "";
+    if (apiKey !== "" && (envProvider === "openrouter" || this.requestedModelProvider === "openrouter")) {
+      const model =
+        typeof this.env.OPENROUTER_MODEL === "string" && this.env.OPENROUTER_MODEL.trim() !== ""
+          ? this.env.OPENROUTER_MODEL.trim()
+          : DEFAULT_OPENROUTER_MODEL;
+      return openRouterModel({ apiKey, model, provider, termsConfirmed });
+    }
+    return recordedModel(provider, termsConfirmed);
+  }
 
   /** The one document store of this object, built once: every route of this dispute goes through the same store instance over the same storage. */
   private documentStoreInstance: EncryptedDocumentStore | undefined;
@@ -1449,7 +1526,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const outcome = await submitDemoUpload(
       store,
       uploadGate,
-      recordedModel(),
+      this.modelClientFor(),
       {
         amount: typeof body.amount === "number" ? body.amount : 0,
         language: typeof body.language === "string" ? body.language : undefined,
@@ -1912,6 +1989,59 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const host = new URL(request.url).hostname;
     const local = host === "localhost" || host === "127.0.0.1" || request.headers.get(LOCAL_HEADER) === "1";
     const disputeId = this.ctx.id.toString();
+    const stripeWebhookSecret = stripeWebhookSecretFor(this.env as PaymentEnv);
+    const isStripeWebhook = action === "stripe-webhook" || (action === "webhook" && request.headers.get("stripe-signature") !== null && stripeWebhookSecret !== "");
+    if (isStripeWebhook) {
+      if (stripeWebhookSecret === "") {
+        return json({ accepted: false, error: "Stripe webhook secret is not configured on this deployment." }, 503);
+      }
+      const rawBody = await request.text();
+      if (rawBody.length > 64 * 1024) return json({ error: "too large" }, 413);
+      const state = await this.stateNow();
+      const sigHeader = request.headers.get("stripe-signature") ?? "";
+      const verified = await verifyStripeWebhookSignature(rawBody, sigHeader, stripeWebhookSecret);
+      if (!verified) {
+        return json({ accepted: false, error: "The Stripe webhook signature does not verify and was refused. Nothing was recorded as paid.", state: this.partyStateView(state) }, 400);
+      }
+      const event = parseStripeCheckoutCompletedEvent(rawBody);
+      if (event === undefined || event.paymentStatus !== "paid") {
+        return json({ accepted: false, error: "The Stripe webhook was not a paid checkout.session.completed event and was refused. Nothing was recorded as paid.", state: this.partyStateView(state) }, 400);
+      }
+      if (event.disputeId !== disputeId) {
+        return json({ accepted: false, error: "The Stripe webhook names another dispute and was refused. Nothing was recorded as paid.", state: this.partyStateView(state) }, 400);
+      }
+      if (event.currency !== PAYMENT_CURRENCY) {
+        return json({ accepted: false, error: "The Stripe webhook is not in US dollars and was refused. Nothing was recorded as paid.", state: this.partyStateView(state) }, 400);
+      }
+      const stripeEventKey = `stripeEvent:${event.eventId}`;
+      if ((await store.get(stripeEventKey)) !== undefined) {
+        return json({ accepted: true, duplicate: true, state: this.partyStateView(state) });
+      }
+      if (state.fee === QUOTED) {
+        return json({ accepted: false, error: "This dispute's fee is quoted and unset, so no payment amount can agree with it and the webhook was refused. Nothing was recorded as paid.", state: this.partyStateView(state) }, 400);
+      }
+      if (shareFor(state, event.party) <= 0 || event.amountCents !== shareFor(state, event.party) * 100) {
+        return json({ accepted: false, error: "The Stripe webhook amount does not equal this party's fixed share of the fee and was refused. Nothing was recorded as paid.", state: this.partyStateView(state) }, 400);
+      }
+      if (!canPay(state, event.party, "PersonSession")) {
+        if (state.paid.includes(event.party)) {
+          return json({ accepted: true, duplicate: true, state: this.partyStateView(state) });
+        }
+        return json({ accepted: false, error: "The rules do not allow this party to pay now, so the webhook was refused and nothing was recorded as paid.", state: this.partyStateView(state) }, 400);
+      }
+      await store.put(stripeEventKey, JSON.stringify({ sessionId: event.sessionId, party: event.party, amountCents: event.amountCents, currency: event.currency }));
+      let applied: Awaited<ReturnType<DisputeObject["applyPayEvent"]>>;
+      try {
+        applied = await this.applyPayEvent(event.party);
+      } catch {
+        await store.delete(stripeEventKey);
+        return json({ accepted: false, error: "The Stripe payment verified but recording it failed, so nothing is recorded as paid; Stripe may retry.", state: this.partyStateView(state) }, 500);
+      }
+      if (applied.ok) return json({ accepted: true, duplicate: false, state: this.partyStateView(applied.state) });
+      if (applied.state.paid.includes(event.party)) return json({ accepted: true, duplicate: true, state: this.partyStateView(applied.state) });
+      await store.delete(stripeEventKey);
+      return json({ accepted: false, error: "The Stripe payment verified but the rules would not record it, so nothing is recorded as paid; Stripe may retry.", state: this.partyStateView(applied.state) }, 400);
+    }
     if (action === "webhook") {
       if (!local) return json({ error: "Simulated payment webhooks are only available in local preview mode; live payment processing is not enabled on this deployment." }, 403);
       const rawBody = await request.text();
@@ -1962,7 +2092,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
           state: this.partyStateView(applied.state),
         });
       }
-      const verdict = await createCheckoutFor(store, disputeId, state, senderParty);
+      const origin = request.headers.get("x-payment-origin")?.trim() || undefined;
+      const liveProvider = livePaymentProviderFor(this.env as PaymentEnv, request, origin);
+      let verdict: Awaited<ReturnType<typeof createCheckoutFor>>;
+      try {
+        verdict = await createCheckoutFor(store, disputeId, state, senderParty, liveProvider);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Payment provider failed to create checkout.";
+        return json({ accepted: false, error: message, state: this.partyStateView(state) }, 502);
+      }
       if (!verdict.ok) return json({ accepted: false, error: verdict.message, state: this.partyStateView(state) }, verdict.status);
       return json({ accepted: true, payment: verdict.checkout, state: this.partyStateView(state) });
     }
@@ -2093,7 +2231,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     }
     const evidence: readonly DemoEvidence[] = demo === undefined ? uploadedEvidence : demo.evidence;
     const docs = demo === undefined ? evidence.map(({ id, owner, tier }) => ({ id, owner, tier })) : demoDocs(demo);
-    const model = recordedModel();
+    const model = this.modelClientFor();
     const checker = recordedCitationChecker();
     const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
       ...(await checkCitations(checker, source, citations)).checks,
@@ -2183,7 +2321,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const second = otherProvider(state.model);
     const outcome = await runCrossCheck({
       documents,
-      model: recordedModel(second, uploadGate.providerStatus(second).termsConfirmed),
+      model: this.modelClientFor(second, uploadGate.providerStatus(second).termsConfirmed),
       provider: second,
       firstMerits,
       amount: state.amount,
@@ -2690,7 +2828,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
         409,
       );
     }
-    const model = recordedModel(runState.model, uploadGate.providerStatus(runState.model).termsConfirmed);
+    const model = this.modelClientFor(runState.model, uploadGate.providerStatus(runState.model).termsConfirmed);
     const checker = recordedCitationChecker();
     const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
       ...(await checkCitations(checker, source, citations)).checks,
@@ -3385,6 +3523,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   override async fetch(request: Request): Promise<Response> {
     const sealMode = request.headers.get("x-seal-mode");
+    const modelProviderHeader = request.headers.get("x-model-provider")?.trim().toLowerCase();
+    this.requestedModelProvider = modelProviderHeader && modelProviderHeader !== "" ? modelProviderHeader : undefined;
     const host = new URL(request.url).hostname;
     const internalForward = host === "dispute";
     this.sealRealMode =
@@ -3410,7 +3550,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       await this.documentStore().saveAuditLogText(API_AUDIT_KEY, JSON.stringify(entries));
       return json({ recorded: true, entries }, 201);
     }
-    const payment = /^\/api\/disputes\/[^/]+\/payments\/(checkout|fake-confirm|webhook)$/.exec(new URL(request.url).pathname);
+    const payment = /^\/api\/disputes\/[^/]+\/payments\/(checkout|fake-confirm|webhook|stripe-webhook)$/.exec(new URL(request.url).pathname);
     if (payment !== null) return this.payment(request, payment[1] ?? "");
     const quote = /^\/api\/disputes\/[^/]+\/quote$/.exec(new URL(request.url).pathname);
     if (quote !== null) return this.quote(request);
@@ -4236,7 +4376,19 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       };
       if (action === "startLiveRun" || action === "stepLiveRun") {
         const suffix = action === "startLiveRun" ? "/live-run/start" : "/live-run/step";
-        const answer = await stub.fetch(new Request(`http://dispute/api/disputes/${id}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: "Platform", "x-seal-mode": sealMode }, body: "{}" }));
+        const modelProviderHeader = request.headers.get("x-model-provider");
+        const answer = await stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}${suffix}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              [ACTING_AS]: "Platform",
+              "x-seal-mode": sealMode,
+              ...(modelProviderHeader ? { "x-model-provider": modelProviderHeader } : {}),
+            },
+            body: "{}",
+          }),
+        );
         const body = (await answer.json()) as { error?: string; state?: Dispute };
         const after = body.state ?? (await stateOfDispute(stub));
         const audited = await appendTokenAudit(env, id, auth, ctx.party, action, answer.ok, before.log.length, after.log.length);
@@ -5033,7 +5185,7 @@ export default {
       }
       return json({ uploads: uploadGate.status(), notice: NOTICE_TEXT, privilegeWarning: PRIVILEGE_WARNING_TEXT });
     }
-    const paymentMatch = /^\/api\/disputes\/([^/]+)\/payments\/(checkout|fake-confirm|webhook)$/.exec(url.pathname);
+    const paymentMatch = /^\/api\/disputes\/([^/]+)\/payments\/(checkout|fake-confirm|webhook|stripe-webhook)$/.exec(url.pathname);
     if (paymentMatch) {
       const [, id = "", action = ""] = paymentMatch;
       if (!DISPUTE_ID.test(id)) return json({ error: "no such dispute" }, 404);
@@ -5044,8 +5196,9 @@ export default {
       } catch {
         return json({ error: "no such dispute" }, 404);
       }
-      if (action === "webhook") {
-        if (!localOnly) return json({ error: "Simulated payment webhooks are only available in local preview mode; live payment processing is not enabled on this deployment." }, 403);
+      if (action === "webhook" || action === "stripe-webhook") {
+        const stripeSigned = action === "stripe-webhook" || (request.headers.get("stripe-signature") !== null && stripeWebhookSecretFor(env as PaymentEnv) !== "");
+        if (!stripeSigned && !localOnly) return json({ error: "Simulated payment webhooks are only available in local preview mode; live payment processing is not enabled on this deployment." }, 403);
         const answer = await stub.fetch(request);
         if (answer.ok) {
           try {
@@ -5089,10 +5242,17 @@ export default {
       if (requestedParty !== undefined && requestedParty !== party) {
         return json({ error: `you can only pay your own share as the ${party.toLowerCase()} of this dispute; nothing was charged` }, 403);
       }
+      const forwardedPaymentProvider = request.headers.get("x-payment-provider");
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/payments/${action}`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: party, ...(action === "fake-confirm" ? { [LOCAL_HEADER]: "1" } : {}) },
+          headers: {
+            "content-type": "application/json",
+            [ACTING_AS]: party,
+            "x-payment-origin": url.origin,
+            ...(forwardedPaymentProvider !== null ? { "x-payment-provider": forwardedPaymentProvider } : {}),
+            ...(action === "fake-confirm" ? { [LOCAL_HEADER]: "1" } : {}),
+          },
           body: raw,
         }),
       );
@@ -5187,7 +5347,7 @@ export default {
       } else {
         recipient = `${record.respondentName} at the contract notice address (dev/manual completion)`;
       }
-      const entry = buildDevNotice({
+      let entry = buildDevNotice({
         disputeId: id,
         respondentName: record.respondentName,
         recipient,
@@ -5198,6 +5358,19 @@ export default {
         clauseSettings: `${preState.terms.mode === "ModeD" ? "Arbitrator award" : "Settlement proposal"}, ${preState.terms.costPenalty ? "cost penalty on" : "no cost penalty"}, fee allocation ${preState.terms.claimantPercent}% claimant / ${100 - preState.terms.claimantPercent}% respondent, model ${preState.terms.model.tag === "Pick" ? preState.terms.model.provider : "the default model (none named)"}, human review ${preState.terms.review === "ReviewAlways" ? "always required" : preState.terms.review === "ReviewOff" ? "off under the clause" : "as the Platform Rules require"}`,
         servedAtMs: Date.now(),
       });
+      let emailDelivery: EmailSendResult | undefined;
+      if (method === "email") {
+        const transport = liveEmailTransportFor(env, request);
+        if (transport !== undefined) {
+          emailDelivery = await transport.send(buildNoticeEmail(entry, { origin: url.origin }));
+          if (emailDelivery.ok) {
+            entry = {
+              ...entry,
+              deliveryEvidence: `resend email ${emailDelivery.id} to ${emailDelivery.to} from ${emailDelivery.from} at ${new Date(emailDelivery.sentAtMs).toISOString()} (${entry.id})`,
+            };
+          }
+        }
+      }
       await registryRecordNotice(env, entry);
       const recorded = await internalEvent({
         type: "recordService",
@@ -5214,7 +5387,13 @@ export default {
         );
       }
       await syncRegistryState(env, id, recordedBody.state);
-      return json({ accepted: true, state: recordedBody.state, out: servedBody.out ?? [], notice: entry });
+      return json({
+        accepted: true,
+        state: recordedBody.state,
+        out: servedBody.out ?? [],
+        notice: entry,
+        ...(emailDelivery !== undefined ? { emailDelivery } : {}),
+      });
     }
     const deadlineMatch = /^\/api\/disputes\/([^/]+)\/(clock|go-ahead-without)$/.exec(url.pathname);
     if (deadlineMatch) {
@@ -5384,10 +5563,15 @@ export default {
       }
       const raw = await request.text();
       if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
+      const modelProviderHeader = request.headers.get("x-model-provider");
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/live-run/${action ?? ""}`, {
           method: "POST",
-          headers: { "content-type": "application/json", [ACTING_AS]: "Platform" },
+          headers: {
+            "content-type": "application/json",
+            [ACTING_AS]: "Platform",
+            ...(modelProviderHeader ? { "x-model-provider": modelProviderHeader } : {}),
+          },
           body: raw,
         }),
       );

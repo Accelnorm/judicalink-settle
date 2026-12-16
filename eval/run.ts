@@ -26,9 +26,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { crossCheckApplies } from "../gen/models.ts";
+import { crossCheckApplies, type Provider } from "../gen/models.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck } from "../src/citations.ts";
 import { recordedModel, type ModelClient, type NeutralOutput } from "../src/model.ts";
+import { DEFAULT_OPENROUTER_MODEL, openRouterModel } from "../src/openrouter.ts";
 import { buildProposalContent, meritsEvidenceOnSharedRecord, resolveDealTerms, runCrossCheck } from "../src/proposal.ts";
 import { advocateRequest, meritsRequest } from "../src/submissions.ts";
 import type { DocumentView } from "../src/documents.ts";
@@ -55,6 +56,7 @@ interface Cli {
   readonly limit: number | null;
   readonly ids: readonly string[] | null;
   readonly model: string;
+  readonly openrouterModel: string | null;
   readonly passMark: number | null | undefined;
   readonly swapTolerance: number | null;
   readonly gradesPath: string | null;
@@ -67,6 +69,7 @@ function parseArgs(rawArgv: readonly string[]): Cli {
   let limit: number | null = null;
   let ids: readonly string[] | null = null;
   let model = "recorded";
+  let openrouterModel: string | null = null;
   let passMark: number | null | undefined = undefined;
   let swapTolerance: number | null = null;
   let gradesPath: string | null = null;
@@ -85,6 +88,7 @@ function parseArgs(rawArgv: readonly string[]): Cli {
     else if (arg.startsWith("--limit")) limit = Number(value());
     else if (arg.startsWith("--ids")) ids = value().split(",").map((part) => part.trim()).filter((part) => part !== "");
     else if (arg.startsWith("--model")) model = value();
+    else if (arg.startsWith("--openrouter-model")) openrouterModel = value();
     else if (arg.startsWith("--pass-mark")) passMark = Number(value());
     else if (arg.startsWith("--swap-tolerance")) swapTolerance = Number(value());
     else if (arg.startsWith("--grades")) gradesPath = value();
@@ -98,7 +102,7 @@ function parseArgs(rawArgv: readonly string[]): Cli {
   if (swapTolerance !== null && (typeof swapTolerance !== "number" || !Number.isFinite(swapTolerance) || swapTolerance < 0 || swapTolerance > 100)) {
     throw new Error("--swap-tolerance must be a number from 0 to 100");
   }
-  return { limit, ids, model, passMark, swapTolerance, gradesPath, outDir, help };
+  return { limit, ids, model, openrouterModel, passMark, swapTolerance, gradesPath, outDir, help };
 }
 
 const USAGE = `Judicalink Settle evaluation harness (ticket 22)
@@ -119,6 +123,9 @@ Options:
                         local claimant-biased verification fake: fixed claimant chance and full damages by claimant slot, does not mirror, fails the swap
   --model respondent-biased-fake
                         local respondent-biased verification fake: fixed near-zero claimant chance by respondent slot, does not mirror, fails the swap
+  --model openrouter    live OpenRouter API calls (requires OPENROUTER_API_KEY env var; uses --openrouter-model or OPENROUTER_MODEL or ${DEFAULT_OPENROUTER_MODEL})
+  --openrouter-model SLUG
+                        OpenRouter model slug when --model openrouter is set (default: OPENROUTER_MODEL env var or ${DEFAULT_OPENROUTER_MODEL})
   --model live          REFUSED in this build - no live provider client exists yet (ticket 28 owns it)
   --pass-mark N         override the pass mark for this run (default: eval/eval-config.json; null = unset, scores only, NO verdict)
   --swap-tolerance N    override party-swap tolerance, percent of amount in dispute (default: eval/eval-config.json)
@@ -238,17 +245,32 @@ const MODEL_LABELS: Readonly<Record<string, string>> = {
   "content-fake": "content-judging fake",
   "claimant-biased-fake": "claimant-biased fake",
   "respondent-biased-fake": "respondent-biased fake",
+  openrouter: "OpenRouter live",
 };
 
-function modelFor(cliModel: string): ModelClient | null {
-  if (cliModel === "recorded") return recordedModel();
-  if (cliModel === "content-fake") return contentJudgingFakeModel();
-  if (cliModel === "claimant-biased-fake") return claimantBiasedFakeModel();
-  if (cliModel === "respondent-biased-fake") return respondentBiasedFakeModel();
+function modelFor(cli: Cli, provider?: Provider): ModelClient | null {
+  if (cli.model === "recorded") return recordedModel(provider);
+  if (cli.model === "content-fake") return contentJudgingFakeModel();
+  if (cli.model === "claimant-biased-fake") return claimantBiasedFakeModel();
+  if (cli.model === "respondent-biased-fake") return respondentBiasedFakeModel();
+  if (cli.model === "openrouter") {
+    const apiKey = process.env.OPENROUTER_API_KEY?.trim() ?? "";
+    if (apiKey === "") {
+      throw new Error("--model openrouter requires OPENROUTER_API_KEY in the environment");
+    }
+    const modelSlug = cli.openrouterModel?.trim() || process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+    return openRouterModel({ apiKey, model: modelSlug, provider });
+  }
   return null;
 }
 
-async function evaluateCase(caseData: EvalCase, model: ModelClient, modelLabel: string, swapTolerancePercent: number): Promise<CaseResult> {
+async function evaluateCase(
+  caseData: EvalCase,
+  model: ModelClient,
+  modelLabel: string,
+  swapTolerancePercent: number,
+  secondModelFor: (provider: Provider) => ModelClient,
+): Promise<CaseResult> {
   const documents = evalDocuments(caseData);
   const run = await runPipeline(model, caseData, documents);
   const clarity = explanationClarityProxy(run.neutral);
@@ -279,7 +301,7 @@ async function evaluateCase(caseData: EvalCase, model: ModelClient, modelLabel: 
     const secondProvider = model.config.provider === "Claude" ? "Gemini" : "Claude";
     const outcome = await runCrossCheck({
       documents,
-      model: recordedModel(secondProvider),
+      model: secondModelFor(secondProvider),
       provider: secondProvider,
       firstMerits: run.neutral.merits,
       amount: caseData.amountInDispute,
@@ -410,17 +432,19 @@ async function main(argv: readonly string[]): Promise<number> {
     process.stdout.write(`${USAGE}\n`);
     return 0;
   }
-  const model = modelFor(cli.model);
+  const model = modelFor(cli);
   if (model === null) {
     process.stderr.write(
-      `Refusing --model ${cli.model}: this build has no live AI provider client (ticket 28 owns the provider data-terms switch and live wiring). ` +
-        "The evaluation harness runs locally against a fake at the model boundary (recorded, content-fake, claimant-biased-fake or respondent-biased-fake) and spends nothing. " +
-        "See ticket 22, Blocked on owner, for the exact paid-run steps once a live client exists.\n",
+      `Refusing --model ${cli.model}: unknown or unsupported model mode. ` +
+        "Use recorded, content-fake, claimant-biased-fake, respondent-biased-fake, or openrouter (with OPENROUTER_API_KEY set).\n",
     );
     return 1;
   }
   const modelLabel = MODEL_LABELS[cli.model] ?? "recorded fake";
   const modelMode = cli.model === "recorded" ? "recorded-fake" : cli.model;
+  const isLiveOpenRouter = cli.model === "openrouter";
+  const secondModelFor = (provider: Provider): ModelClient =>
+    isLiveOpenRouter ? (modelFor(cli, provider) ?? recordedModel(provider)) : recordedModel(provider);
 
   const config: EvalConfig = {
     ...loadEvalConfig(join(HERE, "eval-config.json")),
@@ -439,7 +463,7 @@ async function main(argv: readonly string[]): Promise<number> {
 
   const results: CaseResult[] = [];
   for (const caseData of cases) {
-    results.push(await evaluateCase(caseData, model, modelLabel, config.swapTolerancePercentOfAmount));
+    results.push(await evaluateCase(caseData, model, modelLabel, config.swapTolerancePercentOfAmount, secondModelFor));
   }
 
   const allHumanGrades = cli.gradesPath === null ? [] : loadHumanGrades(cli.gradesPath, new Set(EVAL_CASES.map((item) => item.id)));
@@ -471,7 +495,12 @@ async function main(argv: readonly string[]): Promise<number> {
     schemaVersion: 1,
     ticket: 22,
     generatedAt: new Date().toISOString(),
-    model: { mode: modelMode, provider: model.config.provider, model: model.config.model, note: "No network call, no API key read, nothing spent." },
+    model: {
+      mode: modelMode,
+      provider: model.config.provider,
+      model: model.config.model,
+      note: isLiveOpenRouter ? "Live OpenRouter API calls via OPENROUTER_API_KEY." : "No network call, no API key read, nothing spent.",
+    },
     config: { passMarkPercent: config.passMarkPercent, swapTolerancePercentOfAmount: config.swapTolerancePercentOfAmount, passMarkSource: cli.passMark !== undefined ? "command line" : "eval/eval-config.json" },
     dataset: {
       totalCases: EVAL_CASES.length,
@@ -498,8 +527,8 @@ async function main(argv: readonly string[]): Promise<number> {
   const dimLine = (label: string, scores: DimensionScores): string =>
     `${label}: meritsAccuracy=${scores.meritsAccuracy} symmetry=${scores.symmetry} citationCorrectness=${scores.citationCorrectness} explanationClarity=${scores.explanationClarity} composite=${scores.composite}`;
   const summaryLines = [
-    `Judicalink Settle evaluation harness (ticket 22) - ${modelLabel}, no cost`,
-    `Model: ${modelMode} ${model.config.provider} ${model.config.model} (local, no network, no key read)`,
+    `Judicalink Settle evaluation harness (ticket 22) - ${modelLabel}${isLiveOpenRouter ? "" : ", no cost"}`,
+    `Model: ${modelMode} ${model.config.provider} ${model.config.model} (${isLiveOpenRouter ? "live OpenRouter API" : "local, no network, no key read"})`,
     `Cases run: ${results.length} of ${EVAL_CASES.length} fictional dataset cases`,
     `Dataset: ${report.dataset.byCategory["SAFE"] ?? 0} SAFE, ${report.dataset.byCategory["term-sheet"] ?? 0} term-sheet, ${report.dataset.byCategory["MSA"] ?? 0} MSA, ${report.dataset.byCategory["SaaS"] ?? 0} SaaS, ${report.dataset.byCategory["services"] ?? 0} services; below $50k review floor: ${report.dataset.belowReviewFloor}; at/above: ${report.dataset.atOrAboveReviewFloor}; above $1M cross-check floor: ${report.dataset.aboveCrossCheckFloor}; Mode B: ${report.dataset.modeB}, Mode D: ${report.dataset.modeD}`,
     dimLine(`Automated mean (${modelLabel})`, automatedMean),

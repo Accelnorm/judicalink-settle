@@ -17,6 +17,25 @@ interface DocumentKekSecrets {
   readonly DOCUMENT_KEK_V3_SECRET: string;
 }
 
+interface OpenRouterEnv {
+  readonly OPENROUTER_API_KEY: string;
+  readonly OPENROUTER_MODEL: string;
+  readonly LIVE_MODEL_PROVIDER: string;
+}
+
+interface ResendEnv {
+  readonly RESEND_API_KEY: string;
+  readonly RESEND_FROM_EMAIL: string;
+  readonly LIVE_EMAIL_PROVIDER: string;
+}
+
+interface StripeEnv {
+  readonly STRIPE_SECRET_KEY: string;
+  readonly STRIPE_PUBLISHABLE_KEY: string;
+  readonly STRIPE_WEBHOOK_SECRET: string;
+  readonly LIVE_PAYMENT_PROVIDER: string;
+}
+
 export const workerNameForStage = (stage: string): string | undefined => (stage === "staging" ? "judicalink-settle-demo" : undefined);
 
 export const deploymentEndpointChecks: readonly EndpointCheck[] = [
@@ -28,7 +47,7 @@ export const deploymentEndpointChecks: readonly EndpointCheck[] = [
   { path: "/api/disputes/not-an-id", expectedStatus: 404 },
 ];
 
-const makeApp = (stage: string, documentKeks: DocumentKekSecrets) =>
+const makeApp = (stage: string, documentKeks: DocumentKekSecrets, openRouter: OpenRouterEnv, resend: ResendEnv, stripe: StripeEnv) =>
   Website.Vite("App", {
     rootDir: import.meta.dirname,
     main: "./deploy/worker.ts",
@@ -42,6 +61,16 @@ const makeApp = (stage: string, documentKeks: DocumentKekSecrets) =>
       DOCUMENT_KEK_V1_SECRET: Redacted.make(documentKeks.DOCUMENT_KEK_V1_SECRET),
       DOCUMENT_KEK_V2_SECRET: Redacted.make(documentKeks.DOCUMENT_KEK_V2_SECRET),
       DOCUMENT_KEK_V3_SECRET: Redacted.make(documentKeks.DOCUMENT_KEK_V3_SECRET),
+      OPENROUTER_API_KEY: Redacted.make(openRouter.OPENROUTER_API_KEY),
+      OPENROUTER_MODEL: openRouter.OPENROUTER_MODEL,
+      LIVE_MODEL_PROVIDER: openRouter.LIVE_MODEL_PROVIDER,
+      RESEND_API_KEY: Redacted.make(resend.RESEND_API_KEY),
+      RESEND_FROM_EMAIL: resend.RESEND_FROM_EMAIL,
+      LIVE_EMAIL_PROVIDER: resend.LIVE_EMAIL_PROVIDER,
+      STRIPE_SECRET_KEY: Redacted.make(stripe.STRIPE_SECRET_KEY),
+      STRIPE_PUBLISHABLE_KEY: stripe.STRIPE_PUBLISHABLE_KEY,
+      STRIPE_WEBHOOK_SECRET: Redacted.make(stripe.STRIPE_WEBHOOK_SECRET),
+      LIVE_PAYMENT_PROVIDER: stripe.LIVE_PAYMENT_PROVIDER,
     },
   });
 
@@ -72,7 +101,23 @@ export default Alchemy.Stack(
     if ((!ctx.dev || documentKekStageRequiresSecret(stageTarget.stage)) && documentKeks.DOCUMENT_KEK_V1_SECRET === "" && documentKeks.DOCUMENT_KEK_V2_SECRET === "" && documentKeks.DOCUMENT_KEK_V3_SECRET === "") {
       throw new Error("refusing to deploy: set DOCUMENT_KEK_V1_SECRET (the current DOCUMENT_KEK_V<n>_SECRET, 32 random bytes in base64) in the deploy environment; a production stage never falls back to a dev KEK");
     }
-    const app = yield* makeApp(stageTarget.stage, documentKeks).pipe(Alchemy.AdoptPolicy.adopt(true));
+    const openRouter: OpenRouterEnv = {
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY?.trim() ?? "",
+      OPENROUTER_MODEL: process.env.OPENROUTER_MODEL?.trim() ?? "",
+      LIVE_MODEL_PROVIDER: process.env.LIVE_MODEL_PROVIDER?.trim() ?? "",
+    };
+    const resend: ResendEnv = {
+      RESEND_API_KEY: process.env.RESEND_API_KEY?.trim() ?? "",
+      RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL?.trim() ?? "",
+      LIVE_EMAIL_PROVIDER: process.env.LIVE_EMAIL_PROVIDER?.trim() ?? "",
+    };
+    const stripe: StripeEnv = {
+      STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY?.trim() ?? "",
+      STRIPE_PUBLISHABLE_KEY: process.env.STRIPE_PUBLISHABLE_KEY?.trim() ?? "",
+      STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "",
+      LIVE_PAYMENT_PROVIDER: process.env.LIVE_PAYMENT_PROVIDER?.trim() ?? "",
+    };
+    const app = yield* makeApp(stageTarget.stage, documentKeks, openRouter, resend, stripe).pipe(Alchemy.AdoptPolicy.adopt(true));
     if (ctx.dev) return { url: app.url, stage: stageTarget.stage };
     const receipt = yield* VerifyApp({ url: app.url });
     return { url: app.url, stage: stageTarget.stage, receipt };
