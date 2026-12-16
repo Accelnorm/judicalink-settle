@@ -62,7 +62,7 @@ function Options<T extends string>({
   );
 }
 
-export function ClauseBuilderScreen({ context }: { readonly context: ScreenContext }) {
+export function ClauseBuilderScreen({ context, onNavigate }: { readonly context: ScreenContext; readonly onNavigate?: (path: string) => void }) {
   const { busy, rulesVersion, clauseVariant, setClauseVariant, builderMode, setBuilderMode, builderCostPenalty, setBuilderCostPenalty, builderFeeAllocation, setBuilderFeeAllocation, builderModel, setBuilderModel, builderReview, setBuilderReview, clauseCopied, rulesText, modelClause, copyModelClause } = context;
   const version = rulesText?.version ?? rulesVersion;
   const [heading, ...paragraphs] = modelClause.split("\n").filter((line) => line.trim() !== "");
@@ -214,23 +214,51 @@ export function ClauseBuilderScreen({ context }: { readonly context: ScreenConte
             <p data-testid="platform-rules-version" className="text-[13px] leading-normal text-muted">
               {version !== undefined ? (
                 <>
-                  <a href="#platform-rules" onClick={(event) => { event.preventDefault(); document.getElementById("platform-rules")?.scrollIntoView(); }}>Platform Rules version {version}</a> is in force.{" "}
+                  <a
+                    href={`/rules/v${version}`}
+                    className="font-semibold text-ink underline underline-offset-4"
+                    onClick={(event) => {
+                      if (onNavigate === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      onNavigate(`/rules/v${version}`);
+                    }}
+                  >
+                    Platform Rules version {version}
+                  </a>{" "}
+                  is in force.{" "}
                 </>
               ) : (
-                ""
+                <>
+                  <a
+                    href="/rules"
+                    className="font-semibold text-ink underline underline-offset-4"
+                    onClick={(event) => {
+                      if (onNavigate === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      onNavigate("/rules");
+                    }}
+                  >
+                    View The Judicalink Platform Rules
+                  </a>
+                  .{" "}
+                </>
               )}
-              {DRAFT_MARKER} A dispute pins the version in force at filing and it never changes for that dispute; a published version never changes, and
-              earlier versions stay readable at /api/rules?version=1, /api/rules?version=2 and so on.
+              {DRAFT_MARKER} A dispute pins the version in force at filing and it never changes for that dispute; every published version stays
+              permanently readable and citable by version or effective date on the{" "}
+              <a
+                href="/rules"
+                className="underline underline-offset-4"
+                onClick={(event) => {
+                  if (onNavigate === undefined || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  onNavigate("/rules");
+                }}
+              >
+                Platform Rules page
+              </a>
+              .
             </p>
           </section>
-        </div>
-        <div id="platform-rules" className="flex flex-col gap-3">
-          <h3 className="font-display text-[32px] leading-[1.15] font-normal">The Judicalink Platform Rules</h3>
-          {rulesText?.text !== undefined && (
-            <pre data-testid="platform-rules-text" className="max-h-[32rem] overflow-auto rounded-card border border-line bg-card p-6 font-doc text-[15px] leading-relaxed whitespace-pre-wrap">
-              {rulesText.text}
-            </pre>
-          )}
         </div>
       </Section>
     </>

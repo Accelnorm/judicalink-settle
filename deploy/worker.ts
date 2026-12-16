@@ -185,7 +185,7 @@ import {
   registerOAuthClient,
   type OAuthClientRecord,
 } from "../src/mcpauth.ts";
-import { PLATFORM_RULES_VERSIONS, rulesTextHash, rulesTextToServe } from "../src/clauseContent.ts";
+import { PLATFORM_RULES_VERSIONS, isIsoDate, rulesTextHash, rulesTextToServe, rulesVersionAsOf } from "../src/clauseContent.ts";
 import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
@@ -423,6 +423,7 @@ type Sender = NonNullable<ReturnType<typeof actingAs>>;
 
 const RULEBOOK_KEY = "rulebook";
 const RULEBOOK_TEXT_PREFIX = "rulebook-text:";
+const RULEBOOK_DATE_PREFIX = "rulebook-date:";
 const FILED_PREFIX = "filed:";
 
 /** One filed dispute as the dashboard index keeps it: enough to list it for its parties, with the fee and Rules version filing fixed. */
@@ -487,7 +488,10 @@ export class RegistryObject extends DurableObject {
     const first = PLATFORM_RULES_VERSIONS[0];
     const seeded = rulebookStep(rulebookInitial, { type: "publish", textHash: first === undefined ? 1 : rulesTextHash(first.text) }, "Operator");
     await store.put(RULEBOOK_KEY, JSON.stringify(seeded));
-    if (first !== undefined) await store.put(`${RULEBOOK_TEXT_PREFIX}${first.version}`, first.text);
+    if (first !== undefined) {
+      await store.put(`${RULEBOOK_TEXT_PREFIX}${first.version}`, first.text);
+      await store.put(`${RULEBOOK_DATE_PREFIX}${first.version}`, first.effectiveDate);
+    }
     return seeded;
   }
 
@@ -497,21 +501,47 @@ export class RegistryObject extends DurableObject {
     return rulesTextToServe(stored, bundled, textHash);
   }
 
-  private async rulesAnswer(versionParam: string | null): Promise<Response> {
+  private async rulesEffectiveDate(version: number): Promise<string> {
+    const stored = await this.store().get(`${RULEBOOK_DATE_PREFIX}${version}`);
+    if (stored !== undefined && isIsoDate(stored)) return stored;
+    const bundled = PLATFORM_RULES_VERSIONS.find((published) => published.version === version)?.effectiveDate;
+    return bundled ?? "2026-12-10";
+  }
+
+  private async rulesAnswer(versionParam: string | null, asOfParam: string | null): Promise<Response> {
     const rules = await this.rulebook();
     if (versionParam !== null) {
       const version = Number(versionParam);
       const known = rules.versions.find((item) => item.number === version);
       if (!Number.isSafeInteger(version) || known === undefined) return json({ error: "no such Platform Rules version" }, 404);
       const text = await this.rulesText(version, known.textHash);
-      return json({ version, textHash: known.textHash, ...(text === undefined ? {} : { text }) });
+      const effectiveDate = await this.rulesEffectiveDate(version);
+      return json({ version, textHash: known.textHash, effectiveDate, ...(text === undefined ? {} : { text }) });
     }
     const versions = [];
     for (const item of rules.versions) {
       const text = await this.rulesText(item.number, item.textHash);
-      versions.push({ number: item.number, textHash: item.textHash, ...(text === undefined ? {} : { text }) });
+      const effectiveDate = await this.rulesEffectiveDate(item.number);
+      versions.push({ number: item.number, version: item.number, textHash: item.textHash, effectiveDate, ...(text === undefined ? {} : { text }) });
     }
-    return json({ version: inForce(rules), versions });
+    if (asOfParam !== null) {
+      if (!isIsoDate(asOfParam)) return json({ error: "Date must be in YYYY-MM-DD format." }, 400);
+      const matched = rulesVersionAsOf(versions, asOfParam);
+      if (matched === undefined) {
+        return json({ error: `No Platform Rules version was in force on ${asOfParam}.`, asOf: asOfParam }, 404);
+      }
+      return json({
+        version: matched.number,
+        textHash: matched.textHash,
+        effectiveDate: matched.effectiveDate,
+        asOf: asOfParam,
+        ...(matched.text === undefined ? {} : { text: matched.text }),
+      });
+    }
+    return json({
+      version: inForce(rules),
+      versions: versions.map(({ number, textHash, effectiveDate, text }) => ({ number, textHash, effectiveDate, ...(text === undefined ? {} : { text }) })),
+    });
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -530,7 +560,7 @@ export class RegistryObject extends DurableObject {
       return json({ inbox: await devInbox(store) });
     }
     if (path === "/rules" && request.method === "GET") {
-      return this.rulesAnswer(url.searchParams.get("version"));
+      return this.rulesAnswer(url.searchParams.get("version"), url.searchParams.get("asOf"));
     }
     if (path === "/roster-profiles" && request.method === "GET") {
       return json({ profiles: await this.rosterProfiles() });
@@ -538,18 +568,26 @@ export class RegistryObject extends DurableObject {
     if (path.endsWith("/rules/publish") && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
       if (!body.ok) return body.response;
-      const input = body.value as { textHash?: unknown; text?: unknown } | null;
+      const input = body.value as { textHash?: unknown; text?: unknown; effectiveDate?: unknown } | null;
       const text = typeof input?.text === "string" && input.text.trim() !== "" ? input.text : undefined;
       const textHash =
         text !== undefined ? rulesTextHash(text) : typeof input?.textHash === "number" && Number.isSafeInteger(input.textHash) ? input.textHash : undefined;
       if (textHash === undefined) return json({ error: "publish needs the Rules text, or its textHash as a whole number" }, 400);
+      const rawDate = typeof input?.effectiveDate === "string" ? input.effectiveDate.trim() : undefined;
+      if (rawDate !== undefined && rawDate !== "" && !isIsoDate(rawDate)) {
+        return json({ error: "effectiveDate must be in YYYY-MM-DD format" }, 400);
+      }
+      const effectiveDate = rawDate !== undefined && rawDate !== "" ? rawDate : new Date().toISOString().slice(0, 10);
       const rules = rulebookStep(await this.rulebook(), { type: "publish", textHash }, "Operator");
       await store.put(RULEBOOK_KEY, JSON.stringify(rules));
       const published = inForce(rules);
       if (text !== undefined && (await store.get(`${RULEBOOK_TEXT_PREFIX}${published}`)) === undefined) {
         await store.put(`${RULEBOOK_TEXT_PREFIX}${published}`, text);
       }
-      return this.rulesAnswer(null);
+      if ((await store.get(`${RULEBOOK_DATE_PREFIX}${published}`)) === undefined) {
+        await store.put(`${RULEBOOK_DATE_PREFIX}${published}`, effectiveDate);
+      }
+      return this.rulesAnswer(null, null);
     }
     if (path === "/index" && request.method === "POST") {
       const body = await readJsonBody(request, MAX_BODY_BYTES);
@@ -4529,8 +4567,10 @@ export default {
     if (url.pathname === "/api/rules") {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
       const version = url.searchParams.get("version");
+      const asOf = url.searchParams.get("asOf");
       const registryUrl = new URL("http://registry/rules");
       if (version !== null) registryUrl.searchParams.set("version", version);
+      if (asOf !== null) registryUrl.searchParams.set("asOf", asOf);
       return registryOf(env).fetch(new Request(registryUrl.toString()));
     }
     if (url.pathname === "/api/rules/publish") {

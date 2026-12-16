@@ -81,10 +81,45 @@ export function buildModelClause(variant: ClauseVariant, terms: ClauseTerms): st
   return lines.join("\n");
 }
 
-/** One published Platform Rules version as the lawyer-editable source holds it: its number and its full text. */
+/** One published Platform Rules version as the lawyer-editable source holds it: its number, effective date (YYYY-MM-DD), and full text. */
 export interface PublishedRules {
   readonly version: number;
+  readonly effectiveDate: string;
   readonly text: string;
+}
+
+/** Whether a string is a valid calendar date in ISO YYYY-MM-DD format. */
+export function isIsoDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+}
+
+/**
+ * Resolves which published Platform Rules version was in force on a given ISO date (YYYY-MM-DD):
+ * the latest version whose effectiveDate is on or before `asOf`, or undefined if `asOf` precedes
+ * the earliest published version (or is not a valid date).
+ */
+export function rulesVersionAsOf<T extends { readonly version: number; readonly effectiveDate?: string }>(
+  versions: readonly T[],
+  asOf: string,
+): T | undefined {
+  if (!isIsoDate(asOf)) return undefined;
+  let best: T | undefined;
+  for (const item of versions) {
+    if (item.effectiveDate === undefined || !isIsoDate(item.effectiveDate)) continue;
+    if (item.effectiveDate <= asOf) {
+      if (best === undefined || item.effectiveDate > (best.effectiveDate ?? "") || (item.effectiveDate === best.effectiveDate && item.version > best.version)) {
+        best = item;
+      }
+    }
+  }
+  return best;
 }
 
 /** The hash a published version is known by in the rulebook: a stable checksum of its text. */
@@ -103,6 +138,7 @@ const RULES_HEADING = "The Judicalink Platform Rules";
 export const PLATFORM_RULES_VERSIONS: readonly PublishedRules[] = [
   {
     version: 1,
+    effectiveDate: "2026-12-10",
     text: [
       `${RULES_HEADING} — version 1. ${DRAFT_MARKER}`,
       "",

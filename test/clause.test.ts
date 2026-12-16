@@ -19,9 +19,11 @@ import {
   DRAFT_MARKER,
   PLATFORM_RULES_VERSIONS,
   buildModelClause,
+  isIsoDate,
   rulesTextForVersion,
   rulesTextHash,
   rulesTextToServe,
+  rulesVersionAsOf,
   type ClauseVariant,
 } from "../src/clauseContent.ts";
 import { parseFiling } from "../src/filing.ts";
@@ -138,6 +140,24 @@ describe("the published Platform Rules texts", () => {
     expect(rulesTextHash(edited)).not.toBe(rulesTextHash(bundled));
     expect(rulesTextToServe(undefined, edited, rulesTextHash(bundled))).toBeUndefined();
     expect(rulesTextToServe(undefined, undefined, rulesTextHash(bundled))).toBeUndefined();
+  });
+
+  it("resolves which published Rules version was in force as of a specific date", () => {
+    expect(isIsoDate("2026-12-10")).toBe(true);
+    expect(isIsoDate("2026-02-29")).toBe(false);
+    expect(isIsoDate("not-a-date")).toBe(false);
+
+    const history = [
+      { version: 1, effectiveDate: "2026-12-10" },
+      { version: 2, effectiveDate: "2027-03-01" },
+      { version: 3, effectiveDate: "2027-03-01" },
+    ];
+    expect(rulesVersionAsOf(history, "2026-12-09")).toBeUndefined();
+    expect(rulesVersionAsOf(history, "2026-12-10")?.version).toBe(1);
+    expect(rulesVersionAsOf(history, "2027-02-28")?.version).toBe(1);
+    expect(rulesVersionAsOf(history, "2027-03-01")?.version).toBe(3);
+    expect(rulesVersionAsOf(history, "2028-01-01")?.version).toBe(3);
+    expect(rulesVersionAsOf(history, "invalid")).toBeUndefined();
   });
 });
 

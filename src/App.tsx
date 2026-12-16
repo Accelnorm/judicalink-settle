@@ -29,8 +29,9 @@ import {
   loadDevInbox,
   loadMe,
   loadRespondentNotices,
-  loadRulesText,
+  loadRulesCatalog,
   loadRulesVersion,
+  type PlatformRulesCatalog,
   loadUploadStatus,
   logIn,
   logOut,
@@ -136,12 +137,14 @@ import { ReviewQueueScreen } from "./screens/ReviewQueue.tsx";
 import { DemoRunScreen } from "./screens/DemoRun.tsx";
 import { AuditLogScreen } from "./screens/AuditLog.tsx";
 import { HomeScreen } from "./screens/Home.tsx";
+import { RulesScreen } from "./screens/Rules.tsx";
 export { describe } from "./helpers.tsx";
 
 type Route =
   | { readonly kind: "home" }
   | { readonly kind: "demo" }
   | { readonly kind: "clause" }
+  | { readonly kind: "rules"; readonly version?: number; readonly asOf?: string }
   | { readonly kind: "file" }
   | { readonly kind: "review" }
   | { readonly kind: "dispute"; readonly id: string }
@@ -153,17 +156,21 @@ const titleFor = (route: Route): string =>
     ? "Demo — Judicalink Settle"
     : route.kind === "clause"
       ? "Clause builder — Judicalink Settle"
-      : route.kind === "file"
-        ? "Settle with AI — Judicalink Settle"
-        : route.kind === "review"
-          ? "Neutral review — Judicalink Settle"
-          : route.kind === "dispute"
-            ? "Dispute — Judicalink Settle"
-            : route.kind === "human-step"
-              ? "Human step — Judicalink Settle"
-              : route.kind === "not-found"
-                ? "Page not found — Judicalink Settle"
-                : "Judicalink Settle";
+      : route.kind === "rules"
+        ? route.version !== undefined
+          ? `Platform Rules v${route.version} — Judicalink Settle`
+          : "Platform Rules — Judicalink Settle"
+        : route.kind === "file"
+          ? "Settle with AI — Judicalink Settle"
+          : route.kind === "review"
+            ? "Neutral review — Judicalink Settle"
+            : route.kind === "dispute"
+              ? "Dispute — Judicalink Settle"
+              : route.kind === "human-step"
+                ? "Human step — Judicalink Settle"
+                : route.kind === "not-found"
+                  ? "Page not found — Judicalink Settle"
+                  : "Judicalink Settle";
 
 const decodeSegment = (segment: string): string => {
   try {
@@ -173,7 +180,7 @@ const decodeSegment = (segment: string): string => {
   }
 };
 
-const parseRoute = (pathname: string, hash: string): Route => {
+const parseRoute = (pathname: string, search: string, hash: string): Route => {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   if (path === "/") {
     const legacy = /^#([0-9a-f]{64})$/.exec(hash)?.[1];
@@ -181,6 +188,22 @@ const parseRoute = (pathname: string, hash: string): Route => {
   }
   if (path === "/demo") return { kind: "demo" };
   if (path === "/clause") return { kind: "clause" };
+  if (path === "/rules") {
+    const params = new URLSearchParams(search);
+    const vRaw = params.get("version");
+    const asOfRaw = params.get("asOf")?.trim();
+    if (vRaw !== null && /^\d+$/.test(vRaw) && Number(vRaw) > 0) {
+      return { kind: "rules", version: Number(vRaw) };
+    }
+    if (asOfRaw !== undefined && asOfRaw !== "") {
+      return { kind: "rules", asOf: asOfRaw };
+    }
+    return { kind: "rules" };
+  }
+  const rulesVersionMatch = /^\/rules\/v?(\d+)$/.exec(path);
+  if (rulesVersionMatch !== null && Number(rulesVersionMatch[1]) > 0) {
+    return { kind: "rules", version: Number(rulesVersionMatch[1]) };
+  }
   if (path === "/file") return { kind: "file" };
   if (path === "/review") return { kind: "review" };
   const humanStep = /^\/human-steps\/([^/]+)$/.exec(path);
@@ -200,7 +223,7 @@ const currentRoute = (): Route => {
   const key = `${location.pathname}${location.search}${location.hash}`;
   if (key !== cachedRouteKey) {
     cachedRouteKey = key;
-    cachedRoute = parseRoute(location.pathname, location.hash);
+    cachedRoute = parseRoute(location.pathname, location.search, location.hash);
   }
   return cachedRoute;
 };
@@ -310,6 +333,7 @@ export function App() {
   const [builderModel, setBuilderModel] = useState<"DefaultModel" | "Claude" | "Gemini">("DefaultModel");
   const [builderReview, setBuilderReview] = useState<ReviewSetting>("ReviewAsRequired");
   const [clauseCopied, setClauseCopied] = useState<string>();
+  const [rulesCatalog, setRulesCatalog] = useState<PlatformRulesCatalog>();
   const [rulesText, setRulesText] = useState<PublishedRulesText>();
   const [filingSeat, setFilingSeat] = useState("New York");
   const [filingCaSafeguards, setFilingCaSafeguards] = useState(false);
@@ -512,12 +536,14 @@ export function App() {
       },
       () => undefined,
     );
-    loadRulesVersion().then(
-      (version) => changes.current === before && setRulesVersion(version),
-      () => undefined,
-    );
-    loadRulesText().then(
-      (published) => changes.current === before && setRulesText(published),
+    loadRulesCatalog().then(
+      (catalog) => {
+        if (changes.current !== before || catalog === undefined) return;
+        setRulesCatalog(catalog);
+        setRulesVersion(catalog.inForceVersion);
+        const current = catalog.versions.find((item) => item.version === catalog.inForceVersion);
+        if (current !== undefined) setRulesText(current);
+      },
       () => undefined,
     );
     const first = opened.current;
@@ -1928,6 +1954,7 @@ export function App() {
             <a className={navLinkClass(route.kind === "home")} href="/" aria-current={route.kind === "home" ? "page" : undefined} onClick={go("/")}>Home</a>
             <a className={navLinkClass(route.kind === "demo")} href="/demo" aria-current={route.kind === "demo" ? "page" : undefined} onClick={go("/demo")}>Demo</a>
             <a className={navLinkClass(route.kind === "clause")} href="/clause" aria-current={route.kind === "clause" ? "page" : undefined} onClick={go("/clause")}>Clause builder</a>
+            <a className={navLinkClass(route.kind === "rules")} href="/rules" aria-current={route.kind === "rules" ? "page" : undefined} onClick={go("/rules")}>Platform Rules</a>
             <a className={navLinkClass(route.kind === "file")} href="/file" aria-current={route.kind === "file" ? "page" : undefined} onClick={go("/file")}>Settle with AI</a>
             {signedIn?.role === "reviewer" && (
               <a className={navLinkClass(route.kind === "review")} href="/review" aria-current={route.kind === "review" ? "page" : undefined} onClick={go("/review")}>Neutral review</a>
@@ -1989,7 +2016,9 @@ export function App() {
           <DemoRunScreen context={screenContext} />
         </>
       ) : route.kind === "clause" ? (
-        <ClauseBuilderScreen context={screenContext} />
+        <ClauseBuilderScreen context={screenContext} onNavigate={navigateTo} />
+      ) : route.kind === "rules" ? (
+        <RulesScreen catalog={rulesCatalog} selectedVersion={route.version} asOf={route.asOf} onNavigate={navigateTo} />
       ) : route.kind === "file" ? (
         <FilingScreen context={screenContext} titleLevel={1} />
       ) : route.kind === "review" ? (

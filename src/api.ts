@@ -479,11 +479,36 @@ export async function loadRulesVersion(): Promise<number> {
   return isRecord(body) && typeof body.version === "number" ? body.version : 0;
 }
 
-/** One published Platform Rules version as published: its number, the hash it is known by, and its readable text where the server holds it. */
+/** One published Platform Rules version as published: its number, effective date, hash, and readable text. */
 export interface PublishedRulesText {
   readonly version: number;
+  readonly effectiveDate?: string;
   readonly textHash?: number;
   readonly text?: string;
+}
+
+/** All published Platform Rules versions and which version is currently in force. */
+export interface PlatformRulesCatalog {
+  readonly inForceVersion: number;
+  readonly versions: readonly PublishedRulesText[];
+}
+
+/** Reads every published Platform Rules version with its effective date, hash, and text. */
+export async function loadRulesCatalog(): Promise<PlatformRulesCatalog | undefined> {
+  const body = await call("/api/rules");
+  if (!isRecord(body) || typeof body.version !== "number") return undefined;
+  const rawVersions = Array.isArray(body.versions) ? body.versions.filter(isRecord) : [];
+  const versions: PublishedRulesText[] = [];
+  for (const item of rawVersions) {
+    if (typeof item.number !== "number") continue;
+    versions.push({
+      version: item.number,
+      effectiveDate: typeof item.effectiveDate === "string" ? item.effectiveDate : undefined,
+      textHash: typeof item.textHash === "number" ? item.textHash : undefined,
+      text: typeof item.text === "string" ? item.text : undefined,
+    });
+  }
+  return { inForceVersion: body.version, versions };
 }
 
 /** Reads one published Platform Rules version (the in-force one by default), so earlier versions stay readable after a later one is published. */
@@ -493,6 +518,7 @@ export async function loadRulesText(version?: number): Promise<PublishedRulesTex
   if (version !== undefined) {
     return {
       version: body.version,
+      effectiveDate: typeof body.effectiveDate === "string" ? body.effectiveDate : undefined,
       textHash: typeof body.textHash === "number" ? body.textHash : undefined,
       text: typeof body.text === "string" ? body.text : undefined,
     };
@@ -501,6 +527,7 @@ export async function loadRulesText(version?: number): Promise<PublishedRulesTex
   const current = versions.find((item) => item.number === body.version);
   return {
     version: body.version,
+    effectiveDate: current !== undefined && typeof current.effectiveDate === "string" ? current.effectiveDate : undefined,
     textHash: current !== undefined && typeof current.textHash === "number" ? current.textHash : undefined,
     text: current !== undefined && typeof current.text === "string" ? current.text : undefined,
   };
