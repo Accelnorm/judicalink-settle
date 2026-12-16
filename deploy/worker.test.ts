@@ -12,7 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { resolveStage, workerOnlyProviders } from "vibestack/alchemy";
 import Stack, { deploymentEndpointChecks, workerNameForStage } from "../alchemy.run.ts";
 import { canStartRun, feesPaid, type Dispute } from "../gen/dispute.ts";
-import { CITATION_ERIE, CITATION_HOWEY, CITATION_MADE_UP } from "../src/citations.ts";
+import { CITATION_ELLIOTT, CITATION_FOOD_SAFETY, CITATION_LEWIS_JORGE, CITATION_MADE_UP, CITATION_OSBORN } from "../src/citations.ts";
 import { defaultTerms, type ClauseTerms } from "../gen/clause.ts";
 import { DRAFT_MARKER, buildModelClause } from "../src/clauseContent.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
@@ -212,7 +212,7 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
   expect(afterClaimant.body.run?.stage).toBe("respondent");
   expect(afterClaimant.body.run?.claimantCase?.text).toContain("99.9%");
   expect(afterClaimant.body.run?.citationLog).toContainEqual({
-    citation: CITATION_ERIE, source: "claimant", result: "Verified", shown: "Established",
+    citation: CITATION_LEWIS_JORGE, source: "claimant", result: "Verified", shown: "Established",
   });
   const afterRespondent = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
   expect(afterRespondent.body.run?.stage).toBe("neutral");
@@ -232,7 +232,8 @@ test("a demo dispute runs step by step to a stamped proposal that cites its evid
   expect(done.body.state?.current.merits).toBe(52500);
   expect(done.body.state?.log).toContainEqual({ tag: "ProposalEntry", version: 1, provider: "Claude", modelVersion: "claude-opus-5-5", evidence: [1, 2, 4], respondentAbsent: false });
   expect(done.body.run?.citationLog?.filter((check) => check.source === "neutral")).toEqual([
-    { citation: CITATION_ERIE, source: "neutral", result: "Verified", shown: "Established" },
+    { citation: CITATION_FOOD_SAFETY, source: "neutral", result: "Verified", shown: "Established" },
+    { citation: CITATION_LEWIS_JORGE, source: "neutral", result: "Verified", shown: "Established" },
   ]);
   expect(done.body.run?.citationLog?.every((check) => check.result === "Verified")).toBe(true);
 
@@ -278,7 +279,7 @@ test("a made-up advocate citation is checked and flagged unverified before the p
 
   const afterClaimant = yield* post(`/api/disputes/${id}/demo-run/step`, "Platform", {});
   expect(afterClaimant.body.run?.citationLog).toContainEqual({
-    citation: CITATION_HOWEY, source: "claimant", result: "Verified", shown: "Established",
+    citation: CITATION_OSBORN, source: "claimant", result: "Verified", shown: "Established",
   });
   expect(afterClaimant.body.run?.citationLog).toContainEqual({
     citation: CITATION_MADE_UP, source: "claimant", result: "NotFound", shown: "Unverified",
@@ -290,7 +291,8 @@ test("a made-up advocate citation is checked and flagged unverified before the p
   expect(done.body.run?.stage).toBe("done");
   expect(done.body.state?.phase).toBe("Delivered");
   expect(done.body.run?.citationLog?.filter((check) => check.source === "neutral")).toEqual([
-    { citation: CITATION_HOWEY, source: "neutral", result: "Verified", shown: "Established" },
+    { citation: CITATION_OSBORN, source: "neutral", result: "Verified", shown: "Established" },
+    { citation: CITATION_ELLIOTT, source: "neutral", result: "Verified", shown: "Established" },
   ]);
   expect(done.body.run?.citationLog?.some((check) => check.result === "CheckFailed")).toBe(false);
 }));

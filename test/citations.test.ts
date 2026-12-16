@@ -19,6 +19,7 @@ import {
   CITATION_NEAR_MISS_HOWEY,
   checkCitations,
   citationLabel,
+  courtListenerCitationChecker,
   failedChecks,
   presentsAsEstablished,
   recordedCitationChecker,
@@ -123,7 +124,123 @@ describe("citation checks", () => {
     const safe = DEMO_CASES.find((demo) => demo.id === "safe");
     if (safe === undefined) throw new Error("no safe demo");
     const claimant = await checkCitations(recordedCitationChecker(), "claimant", safe.claimantCase.citations);
-    expect(claimant.checks.map((check) => check.shown)).toEqual(["Established", "Unverified"]);
-    expect(citationLabel(claimant.checks[1])).toBe("unverified");
+    expect(claimant.checks.map((check) => check.shown)).toEqual(["Established", "Established", "Unverified"]);
+    expect(citationLabel(claimant.checks[2])).toBe("unverified");
+  });
+});
+
+describe("courtListenerCitationChecker", () => {
+  // spec/citations.md, "The checker answers verified, not found or failed"; spec/citations.md, "A citation is shown as established law only when the checker verified it"
+  it("verifies a real citation via POST /api/rest/v4/citation-lookup/ with Authorization header", async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      calls.push({ url: String(input), init });
+      return new Response(
+        JSON.stringify([
+          {
+            citation: "328 U.S. 293",
+            normalized_citations: ["328 U.S. 293"],
+            status: 200,
+            error_message: "",
+            clusters: [{ case_name: "Securities and Exchange Commission v. W. J. Howey Co." }],
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const checker = courtListenerCitationChecker({
+      apiToken: "test-token-value",
+      fetchImpl: mockFetch,
+      baseUrl: "https://www.courtlistener.com/",
+    });
+    expect(await checker.check(CITATION_HOWEY)).toBe("Verified");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://www.courtlistener.com/api/rest/v4/citation-lookup/");
+    expect(calls[0]?.init?.method).toBe("POST");
+    const hdrs = calls[0]?.init?.headers as Record<string, string>;
+    expect(hdrs.authorization).toBe("Token test-token-value");
+    expect(hdrs.accept).toBe("application/json");
+    expect(hdrs["content-type"]).toBe("application/x-www-form-urlencoded");
+    expect(new URLSearchParams(String(calls[0]?.init?.body)).get("text")).toBe(CITATION_HOWEY);
+  });
+
+  // spec/citations.md, "The checker answers verified, not found or failed"
+  it("supports backwards-compatible function argument without an API token", async () => {
+    let capturedHeaders: Record<string, string> | undefined;
+    const mockFetch: typeof fetch = async (_input, init) => {
+      capturedHeaders = init?.headers as Record<string, string>;
+      return new Response(
+        JSON.stringify([{ citation: "230 N.Y. 239", status: 200, clusters: [{ case_name: "Jacob & Youngs, Inc. v. Kent" }] }]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const checker = courtListenerCitationChecker(mockFetch);
+    expect(await checker.check("Jacob & Youngs, Inc. v. Kent, 230 N.Y. 239 (1921)")).toBe("Verified");
+    expect(capturedHeaders?.authorization).toBeUndefined();
+  });
+
+  // spec/citations.md, "The checker answers verified, not found or failed"
+  it("returns NotFound for fabricated, near-miss wrong-page, unrecognized, and empty citations", async () => {
+    let fetchCount = 0;
+    const mockFetch: typeof fetch = async (_input, init) => {
+      fetchCount++;
+      const text = new URLSearchParams(String(init?.body)).get("text") ?? "";
+      if (text === CITATION_MADE_UP) {
+        return new Response(
+          JSON.stringify([{ citation: "999 U.S. 999", status: 404, error_message: "Citation not found", clusters: [] }]),
+          { status: 200 },
+        );
+      }
+      if (text === CITATION_NEAR_MISS_HOWEY) {
+        return new Response(
+          JSON.stringify([{ citation: "328 U.S. 294", status: 404, error_message: "Citation not found", clusters: [] }]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+
+    const checker = courtListenerCitationChecker({ apiToken: "tok", fetchImpl: mockFetch });
+    expect(await checker.check(CITATION_MADE_UP)).toBe("NotFound");
+    expect(await checker.check(CITATION_NEAR_MISS_HOWEY)).toBe("NotFound");
+    expect(await checker.check("no citation here")).toBe("NotFound");
+    expect(fetchCount).toBe(3);
+    expect(await checker.check("   ")).toBe("NotFound");
+    expect(fetchCount).toBe(3);
+  });
+
+  // spec/citations.md, "A checker failure is never a pass"
+  it("returns CheckFailed on HTTP 429, HTTP 500, malformed payload, or network throw", async () => {
+    const rateLimited = courtListenerCitationChecker({
+      apiToken: "tok",
+      fetchImpl: async () => new Response(JSON.stringify({ detail: "Request was throttled." }), { status: 429 }),
+    });
+    expect(await rateLimited.check(CITATION_HOWEY)).toBe("CheckFailed");
+
+    const serverError = courtListenerCitationChecker({
+      apiToken: "tok",
+      fetchImpl: async () => new Response("Internal Server Error", { status: 500 }),
+    });
+    expect(await serverError.check(CITATION_HOWEY)).toBe("CheckFailed");
+
+    const malformed = courtListenerCitationChecker({
+      apiToken: "tok",
+      fetchImpl: async () => new Response(JSON.stringify({ unexpected: true }), { status: 200 }),
+    });
+    expect(await malformed.check(CITATION_HOWEY)).toBe("CheckFailed");
+
+    const networkThrow = courtListenerCitationChecker({
+      apiToken: "tok",
+      fetchImpl: async () => {
+        throw new Error("ECONNRESET");
+      },
+    });
+    const outcome = await checkCitations(networkThrow, "neutral", [CITATION_HOWEY]);
+    expect(outcome.checks[0]?.result).toBe("CheckFailed");
+    expect(outcome.checks[0]?.shown).toBe("Unverified");
+    expect(outcome.loggedFailures).toHaveLength(1);
+    expect(presentsAsEstablished(outcome.checks)).toBe(false);
   });
 });

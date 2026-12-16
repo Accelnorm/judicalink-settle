@@ -4,11 +4,16 @@
 // authorities each side and the neutral step cite are public citation texts, checked before they are shown.
 import type { Actor, Doc } from "../gen/submissions.ts";
 import {
-  CITATION_ERIE,
-  CITATION_HOWEY,
-  CITATION_JACOB_YOUNGS,
+  CITATION_ELLIOTT,
+  CITATION_FOOD_SAFETY,
+  CITATION_GMG,
+  CITATION_LEWIS_JORGE,
   CITATION_MADE_UP,
-  CITATION_PALSGRAF,
+  CITATION_MARKBOROUGH,
+  CITATION_MURRAYS_IRON,
+  CITATION_OSBORN,
+  CITATION_PGE,
+  CITATION_WALLER,
 } from "./citations.ts";
 
 export type DemoId = "safe" | "saas" | "services";
@@ -96,16 +101,16 @@ export const DEMO_CASES: readonly DemoCase[] = [
     claimantCase: {
       text: "The cap was the bargain: at a $12M financing valuation the $8M cap in evidence 1 produces a lower conversion price than the financing price, so the holder converts at the cap. The term sheet in evidence 2 proves the valuation that makes the cap the lower price, and the notice in evidence 3 applies the wrong one.",
       evidence: [1, 2, 3],
-      citations: [CITATION_HOWEY, CITATION_MADE_UP],
+      citations: [CITATION_OSBORN, CITATION_ELLIOTT, CITATION_MADE_UP],
     },
     respondentCase: {
       text: "The financing price governs unless the holder shows the cap was actually lower on the conversion date, which the cap language in evidence 1 alone does not prove. The notice in evidence 3 converts at the term-sheet price in evidence 2, on time and by the clause's own terms.",
       evidence: [1, 2, 3],
-      citations: [CITATION_JACOB_YOUNGS],
+      citations: [CITATION_GMG, CITATION_OSBORN],
     },
     merits: {
       chancePercent: 60, damages: 250000, claimantCosts: 12000, respondentCosts: 10000, timeAdjustment: -4000,
-      evidence: [1, 2], citations: [CITATION_HOWEY],
+      evidence: [1, 2], citations: [CITATION_OSBORN, CITATION_ELLIOTT],
     },
   },
   {
@@ -149,16 +154,16 @@ export const DEMO_CASES: readonly DemoCase[] = [
     claimantCase: {
       text: "Uptime below the promised 99.9% is not disputed: the provider's own status export in evidence 2 shows 99.2% and a 41-hour outage. Under evidence 1 that miss earns credits and, repeated over four months, supports the termination right; the losses in evidence 3 are the foreseeable cost of a two-day outage during clinic hours.",
       evidence: [1, 2, 3],
-      citations: [CITATION_ERIE],
+      citations: [CITATION_LEWIS_JORGE, CITATION_WALLER],
     },
     respondentCase: {
       text: "The clause in evidence 1 makes service credits the remedy for a missed month, and the incident report in evidence 4 shows the outage came from a third-party network failure outside the provider's data centers. The export in evidence 2 proves a bad month, not a breach of the measured commitment as the parties defined it.",
       evidence: [1, 4],
-      citations: [CITATION_JACOB_YOUNGS],
+      citations: [CITATION_FOOD_SAFETY, CITATION_MARKBOROUGH],
     },
     merits: {
       chancePercent: 70, damages: 90000, claimantCosts: 8000, respondentCosts: 7000, timeAdjustment: -3000,
-      evidence: [1, 2, 4], citations: [CITATION_ERIE],
+      evidence: [1, 2, 4], citations: [CITATION_FOOD_SAFETY, CITATION_LEWIS_JORGE],
     },
   },
   {
@@ -195,16 +200,16 @@ export const DEMO_CASES: readonly DemoCase[] = [
     claimantCase: {
       text: "The package was delivered, invoiced and accepted: evidence 1 fixes the $48,000 price and evidence 2 shows acceptance and two weeks of production use. Refusing the whole invoice six weeks later over the minor defects in evidence 3 is not a right the agreement gives.",
       evidence: [1, 2],
-      citations: [CITATION_JACOB_YOUNGS],
+      citations: [CITATION_MURRAYS_IRON, CITATION_WALLER],
     },
     respondentCase: {
       text: "Payment was due for a package that worked, and the defect list in evidence 3 shows items still outstanding. The agreement in evidence 1 ties the final milestone to completed delivery, so withholding until cure is justified even though the acceptance email in evidence 2 was warm.",
       evidence: [1, 3],
-      citations: [CITATION_PALSGRAF],
+      citations: [CITATION_PGE, CITATION_WALLER],
     },
     merits: {
       chancePercent: 80, damages: 48000, claimantCosts: 5000, respondentCosts: 4000, timeAdjustment: -1400,
-      evidence: [1, 2, 3], citations: [CITATION_JACOB_YOUNGS],
+      evidence: [1, 2, 3], citations: [CITATION_MURRAYS_IRON, CITATION_PGE],
     },
   },
 ];

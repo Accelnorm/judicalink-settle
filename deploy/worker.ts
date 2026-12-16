@@ -188,7 +188,7 @@ import {
 import { PLATFORM_RULES_VERSIONS, isIsoDate, rulesTextHash, rulesTextToServe, rulesVersionAsOf } from "../src/clauseContent.ts";
 import { promptSetAsOf, promptSetCatalog, promptSetVersion, toPromptSetRecord } from "../src/promptRegistry.ts";
 import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
-import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
+import { checkCitations, courtListenerCitationChecker, recordedCitationChecker, type CitationCheck, type CitationChecker, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
 import { ENCRYPTED_RECORD_KEYS, ENCRYPTED_RECORD_PREFIXES, EncryptedDocumentStore, base64ToBytes, documentKekConfigFromEnv, encryptedDisputeStateStore, extractText, kvAdapter, textBytes, type StorageAdapter } from "../src/documents.ts";
 import { inForce, initial as rulebookInitial, step as rulebookStep, type Rulebook } from "../gen/rulebook.ts";
@@ -1041,6 +1041,19 @@ export class DisputeObject extends DurableObject<AppEnv> {
 
   /** Set at each fetch entry from the optional `x-model-provider` header to opt into OpenRouter when `OPENROUTER_API_KEY` is configured. */
   private requestedModelProvider: string | undefined;
+
+  /** Set at each fetch entry from the optional `x-citations-provider` header to opt into CourtListener when `COURTLISTENER_API_TOKEN` is configured. */
+  private requestedCitationsProvider: string | undefined;
+
+  /** Returns the live CourtListener citation checker when opted in via env or header with a configured token, else the deterministic recorded fake. */
+  private citationCheckerFor(): CitationChecker {
+    const apiToken = typeof this.env.COURTLISTENER_API_TOKEN === "string" ? this.env.COURTLISTENER_API_TOKEN.trim() : "";
+    const envProvider = typeof this.env.LIVE_CITATIONS_PROVIDER === "string" ? this.env.LIVE_CITATIONS_PROVIDER.trim().toLowerCase() : "";
+    if (apiToken !== "" && (envProvider === "courtlistener" || this.requestedCitationsProvider === "courtlistener")) {
+      return courtListenerCitationChecker({ apiToken });
+    }
+    return recordedCitationChecker();
+  }
 
   /** Returns the live OpenRouter client when opted in via env or header with a configured key, else the deterministic recorded fake. */
   private modelClientFor(provider: Provider = "Claude", termsConfirmed?: boolean): ModelClient {
@@ -2232,7 +2245,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const evidence: readonly DemoEvidence[] = demo === undefined ? uploadedEvidence : demo.evidence;
     const docs = demo === undefined ? evidence.map(({ id, owner, tier }) => ({ id, owner, tier })) : demoDocs(demo);
     const model = this.modelClientFor();
-    const checker = recordedCitationChecker();
+    const checker = this.citationCheckerFor();
     const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
       ...(await checkCitations(checker, source, citations)).checks,
     ];
@@ -2829,7 +2842,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
       );
     }
     const model = this.modelClientFor(runState.model, uploadGate.providerStatus(runState.model).termsConfirmed);
-    const checker = recordedCitationChecker();
+    const checker = this.citationCheckerFor();
     const checked = async (source: CitationSource, citations: readonly string[]): Promise<CitationCheck[]> => [
       ...(await checkCitations(checker, source, citations)).checks,
     ];
@@ -3525,6 +3538,8 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const sealMode = request.headers.get("x-seal-mode");
     const modelProviderHeader = request.headers.get("x-model-provider")?.trim().toLowerCase();
     this.requestedModelProvider = modelProviderHeader && modelProviderHeader !== "" ? modelProviderHeader : undefined;
+    const citationsProviderHeader = request.headers.get("x-citations-provider")?.trim().toLowerCase();
+    this.requestedCitationsProvider = citationsProviderHeader && citationsProviderHeader !== "" ? citationsProviderHeader : undefined;
     const host = new URL(request.url).hostname;
     const internalForward = host === "dispute";
     this.sealRealMode =
@@ -4319,8 +4334,21 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       const idObject = env.DISPUTES.newUniqueId();
       const id = idObject.toString();
       const stub = env.DISPUTES.get(idObject);
+      const modelProviderHeader = request.headers.get("x-model-provider");
+      const citationsProviderHeader = request.headers.get("x-citations-provider");
       const post = (suffix: string, bodyValue: unknown) =>
-        stub.fetch(new Request(`http://dispute/api/disputes/${id}${suffix}`, { method: "POST", headers: { "content-type": "application/json", [ACTING_AS]: "Platform" }, body: JSON.stringify(bodyValue) }));
+        stub.fetch(
+          new Request(`http://dispute/api/disputes/${id}${suffix}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              [ACTING_AS]: "Platform",
+              ...(modelProviderHeader ? { "x-model-provider": modelProviderHeader } : {}),
+              ...(citationsProviderHeader ? { "x-citations-provider": citationsProviderHeader } : {}),
+            },
+            body: JSON.stringify(bodyValue),
+          }),
+        );
       const started = await post("/demo-run/start", { demoId });
       const startedBody = (await started.json()) as { run?: { stage?: string }; error?: string };
       if (!started.ok) return apiError("demo_refused", startedBody.error ?? "the demo dispute could not be opened", started.status, undefined, rate);
@@ -4377,6 +4405,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
       if (action === "startLiveRun" || action === "stepLiveRun") {
         const suffix = action === "startLiveRun" ? "/live-run/start" : "/live-run/step";
         const modelProviderHeader = request.headers.get("x-model-provider");
+        const citationsProviderHeader = request.headers.get("x-citations-provider");
         const answer = await stub.fetch(
           new Request(`http://dispute/api/disputes/${id}${suffix}`, {
             method: "POST",
@@ -4385,6 +4414,7 @@ async function partyApi(request: Request, env: AppEnv, url: URL): Promise<Respon
               [ACTING_AS]: "Platform",
               "x-seal-mode": sealMode,
               ...(modelProviderHeader ? { "x-model-provider": modelProviderHeader } : {}),
+              ...(citationsProviderHeader ? { "x-citations-provider": citationsProviderHeader } : {}),
             },
             body: "{}",
           }),
@@ -5564,6 +5594,7 @@ export default {
       const raw = await request.text();
       if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
       const modelProviderHeader = request.headers.get("x-model-provider");
+      const citationsProviderHeader = request.headers.get("x-citations-provider");
       const answer = await stub.fetch(
         new Request(`http://dispute/api/disputes/${id}/live-run/${action ?? ""}`, {
           method: "POST",
@@ -5571,6 +5602,7 @@ export default {
             "content-type": "application/json",
             [ACTING_AS]: "Platform",
             ...(modelProviderHeader ? { "x-model-provider": modelProviderHeader } : {}),
+            ...(citationsProviderHeader ? { "x-citations-provider": citationsProviderHeader } : {}),
           },
           body: raw,
         }),

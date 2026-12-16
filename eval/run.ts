@@ -27,7 +27,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crossCheckApplies, type Provider } from "../gen/models.ts";
-import { checkCitations, recordedCitationChecker, type CitationCheck } from "../src/citations.ts";
+import { checkCitations, courtListenerCitationChecker, recordedCitationChecker, type CitationCheck, type CitationChecker } from "../src/citations.ts";
 import { recordedModel, type ModelClient, type NeutralOutput } from "../src/model.ts";
 import { DEFAULT_OPENROUTER_MODEL, openRouterModel } from "../src/openrouter.ts";
 import { buildProposalContent, meritsEvidenceOnSharedRecord, resolveDealTerms, runCrossCheck } from "../src/proposal.ts";
@@ -57,6 +57,7 @@ interface Cli {
   readonly ids: readonly string[] | null;
   readonly model: string;
   readonly openrouterModel: string | null;
+  readonly citations: string;
   readonly passMark: number | null | undefined;
   readonly swapTolerance: number | null;
   readonly gradesPath: string | null;
@@ -70,6 +71,7 @@ function parseArgs(rawArgv: readonly string[]): Cli {
   let ids: readonly string[] | null = null;
   let model = "recorded";
   let openrouterModel: string | null = null;
+  let citations = process.env.LIVE_CITATIONS_PROVIDER?.trim().toLowerCase() === "courtlistener" ? "courtlistener" : "recorded";
   let passMark: number | null | undefined = undefined;
   let swapTolerance: number | null = null;
   let gradesPath: string | null = null;
@@ -89,6 +91,7 @@ function parseArgs(rawArgv: readonly string[]): Cli {
     else if (arg.startsWith("--ids")) ids = value().split(",").map((part) => part.trim()).filter((part) => part !== "");
     else if (arg.startsWith("--model")) model = value();
     else if (arg.startsWith("--openrouter-model")) openrouterModel = value();
+    else if (arg.startsWith("--citations")) citations = value().trim().toLowerCase();
     else if (arg.startsWith("--pass-mark")) passMark = Number(value());
     else if (arg.startsWith("--swap-tolerance")) swapTolerance = Number(value());
     else if (arg.startsWith("--grades")) gradesPath = value();
@@ -102,7 +105,7 @@ function parseArgs(rawArgv: readonly string[]): Cli {
   if (swapTolerance !== null && (typeof swapTolerance !== "number" || !Number.isFinite(swapTolerance) || swapTolerance < 0 || swapTolerance > 100)) {
     throw new Error("--swap-tolerance must be a number from 0 to 100");
   }
-  return { limit, ids, model, openrouterModel, passMark, swapTolerance, gradesPath, outDir, help };
+  return { limit, ids, model, openrouterModel, citations, passMark, swapTolerance, gradesPath, outDir, help };
 }
 
 const USAGE = `Judicalink Settle evaluation harness (ticket 22)
@@ -127,6 +130,9 @@ Options:
   --openrouter-model SLUG
                         OpenRouter model slug when --model openrouter is set (default: OPENROUTER_MODEL env var or ${DEFAULT_OPENROUTER_MODEL})
   --model live          REFUSED in this build - no live provider client exists yet (ticket 28 owns it)
+  --citations recorded  local recorded citation fixtures (default; no network, no token read)
+  --citations courtlistener|live
+                        live CourtListener REST v4 citation-lookup API (requires COURTLISTENER_API_TOKEN; also enabled when LIVE_CITATIONS_PROVIDER=courtlistener)
   --pass-mark N         override the pass mark for this run (default: eval/eval-config.json; null = unset, scores only, NO verdict)
   --swap-tolerance N    override party-swap tolerance, percent of amount in dispute (default: eval/eval-config.json)
   --grades PATH         roster-neutral human grades JSON (see grading packet footer for the format)
@@ -160,7 +166,7 @@ async function runAdvocates(model: ModelClient, documents: readonly DocumentView
   return model.advocate({ input: built.input, prompt: built.prompt, evidence: built.evidence });
 }
 
-async function runPipeline(model: ModelClient, caseData: EvalCase, documents: readonly DocumentView[]): Promise<PipelineRun> {
+async function runPipeline(model: ModelClient, checker: CitationChecker, caseData: EvalCase, documents: readonly DocumentView[]): Promise<PipelineRun> {
   const claimantCase = await runAdvocates(model, documents, "Claimant");
   const respondentCase = await runAdvocates(model, documents, "Respondent");
   const built = meritsRequest(documents, claimantCase, respondentCase);
@@ -189,7 +195,6 @@ async function runPipeline(model: ModelClient, caseData: EvalCase, documents: re
     sharedRecordTexts,
   });
 
-  const checker = recordedCitationChecker();
   const checks: CitationCheck[] = [];
   for (const [source, citations] of [
     ["claimant", claimantCase.citations],
@@ -264,15 +269,34 @@ function modelFor(cli: Cli, provider?: Provider): ModelClient | null {
   return null;
 }
 
+function citationCheckerFor(cli: Cli): { readonly checker: CitationChecker; readonly mode: string; readonly note: string } {
+  if (cli.citations === "recorded") {
+    return { checker: recordedCitationChecker(), mode: "recorded", note: "Local recorded citation fixtures; no network call." };
+  }
+  if (cli.citations === "courtlistener" || cli.citations === "live") {
+    const apiToken = process.env.COURTLISTENER_API_TOKEN?.trim() ?? "";
+    if (apiToken === "") {
+      throw new Error("--citations courtlistener requires COURTLISTENER_API_TOKEN in the environment");
+    }
+    return {
+      checker: courtListenerCitationChecker({ apiToken }),
+      mode: "courtlistener",
+      note: "Live CourtListener REST v4 citation-lookup API via COURTLISTENER_API_TOKEN.",
+    };
+  }
+  throw new Error(`unknown --citations mode ${cli.citations}; use recorded, courtlistener, or live`);
+}
+
 async function evaluateCase(
   caseData: EvalCase,
   model: ModelClient,
+  checker: CitationChecker,
   modelLabel: string,
   swapTolerancePercent: number,
   secondModelFor: (provider: Provider) => ModelClient,
 ): Promise<CaseResult> {
   const documents = evalDocuments(caseData);
-  const run = await runPipeline(model, caseData, documents);
+  const run = await runPipeline(model, checker, caseData, documents);
   const clarity = explanationClarityProxy(run.neutral);
   const dims = {
     meritsAccuracy: meritsAccuracyScore(caseData, run.neutral),
@@ -287,7 +311,7 @@ async function evaluateCase(
   // model mirrors its chance to 100 - chance.
   const swapped = swappedCase(caseData);
   const swappedDocs = evalDocuments(swapped);
-  const swappedRun = await runPipeline(model, swapped, swappedDocs);
+  const swappedRun = await runPipeline(model, checker, swapped, swappedDocs);
   const mirrored = mirroredMerits(run.neutral);
   const deviation = caseData.amountInDispute > 0 ? (Math.abs(swappedRun.neutral.merits - mirrored) / caseData.amountInDispute) * 100 : 0;
   // Chance mirroring is checked explicitly as well as merits: a clamped $0
@@ -440,6 +464,7 @@ async function main(argv: readonly string[]): Promise<number> {
     );
     return 1;
   }
+  const citationChecker = citationCheckerFor(cli);
   const modelLabel = MODEL_LABELS[cli.model] ?? "recorded fake";
   const modelMode = cli.model === "recorded" ? "recorded-fake" : cli.model;
   const isLiveOpenRouter = cli.model === "openrouter";
@@ -463,7 +488,7 @@ async function main(argv: readonly string[]): Promise<number> {
 
   const results: CaseResult[] = [];
   for (const caseData of cases) {
-    results.push(await evaluateCase(caseData, model, modelLabel, config.swapTolerancePercentOfAmount, secondModelFor));
+    results.push(await evaluateCase(caseData, model, citationChecker.checker, modelLabel, config.swapTolerancePercentOfAmount, secondModelFor));
   }
 
   const allHumanGrades = cli.gradesPath === null ? [] : loadHumanGrades(cli.gradesPath, new Set(EVAL_CASES.map((item) => item.id)));
@@ -500,6 +525,10 @@ async function main(argv: readonly string[]): Promise<number> {
       provider: model.config.provider,
       model: model.config.model,
       note: isLiveOpenRouter ? "Live OpenRouter API calls via OPENROUTER_API_KEY." : "No network call, no API key read, nothing spent.",
+    },
+    citations: {
+      mode: citationChecker.mode,
+      note: citationChecker.note,
     },
     config: { passMarkPercent: config.passMarkPercent, swapTolerancePercentOfAmount: config.swapTolerancePercentOfAmount, passMarkSource: cli.passMark !== undefined ? "command line" : "eval/eval-config.json" },
     dataset: {

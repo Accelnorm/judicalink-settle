@@ -36,6 +36,11 @@ interface StripeEnv {
   readonly LIVE_PAYMENT_PROVIDER: string;
 }
 
+interface CourtListenerEnv {
+  readonly COURTLISTENER_API_TOKEN: string;
+  readonly LIVE_CITATIONS_PROVIDER: string;
+}
+
 export const workerNameForStage = (stage: string): string | undefined => (stage === "staging" ? "judicalink-settle-demo" : undefined);
 
 export const deploymentEndpointChecks: readonly EndpointCheck[] = [
@@ -47,7 +52,7 @@ export const deploymentEndpointChecks: readonly EndpointCheck[] = [
   { path: "/api/disputes/not-an-id", expectedStatus: 404 },
 ];
 
-const makeApp = (stage: string, documentKeks: DocumentKekSecrets, openRouter: OpenRouterEnv, resend: ResendEnv, stripe: StripeEnv) =>
+const makeApp = (stage: string, documentKeks: DocumentKekSecrets, openRouter: OpenRouterEnv, resend: ResendEnv, stripe: StripeEnv, courtListener: CourtListenerEnv) =>
   Website.Vite("App", {
     rootDir: import.meta.dirname,
     main: "./deploy/worker.ts",
@@ -71,6 +76,8 @@ const makeApp = (stage: string, documentKeks: DocumentKekSecrets, openRouter: Op
       STRIPE_PUBLISHABLE_KEY: stripe.STRIPE_PUBLISHABLE_KEY,
       STRIPE_WEBHOOK_SECRET: Redacted.make(stripe.STRIPE_WEBHOOK_SECRET),
       LIVE_PAYMENT_PROVIDER: stripe.LIVE_PAYMENT_PROVIDER,
+      COURTLISTENER_API_TOKEN: Redacted.make(courtListener.COURTLISTENER_API_TOKEN),
+      LIVE_CITATIONS_PROVIDER: courtListener.LIVE_CITATIONS_PROVIDER,
     },
   });
 
@@ -117,7 +124,11 @@ export default Alchemy.Stack(
       STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "",
       LIVE_PAYMENT_PROVIDER: process.env.LIVE_PAYMENT_PROVIDER?.trim() ?? "",
     };
-    const app = yield* makeApp(stageTarget.stage, documentKeks, openRouter, resend, stripe).pipe(Alchemy.AdoptPolicy.adopt(true));
+    const courtListener: CourtListenerEnv = {
+      COURTLISTENER_API_TOKEN: process.env.COURTLISTENER_API_TOKEN?.trim() ?? "",
+      LIVE_CITATIONS_PROVIDER: process.env.LIVE_CITATIONS_PROVIDER?.trim() ?? "",
+    };
+    const app = yield* makeApp(stageTarget.stage, documentKeks, openRouter, resend, stripe, courtListener).pipe(Alchemy.AdoptPolicy.adopt(true));
     if (ctx.dev) return { url: app.url, stage: stageTarget.stage };
     const receipt = yield* VerifyApp({ url: app.url });
     return { url: app.url, stage: stageTarget.stage, receipt };
