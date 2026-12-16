@@ -1,9 +1,10 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { AdvocateOutput } from "./model.ts";
 import type { ReviewStatusView } from "./api.ts";
 import { presentsAsEstablished, type CitationCheck } from "./citations.ts";
 import { citationList, money } from "./helpers.tsx";
-import { Badge, Eyebrow, PartyDot, type BadgeVariant } from "./components.tsx";
+import { Badge, Button, Eyebrow, PartyDot, type BadgeVariant } from "./components.tsx";
+import { buildAiRunReceipt, type AiRunReceiptData, type BuildReceiptArgs } from "./runReceipt.ts";
 
 export type DocStatus = "draft" | "awaiting human review" | "reviewed" | "released";
 
@@ -171,5 +172,199 @@ export function BothSides({
         )}
       </div>
     </DocSection>
+  );
+}
+
+function shortHash(hex: string): string {
+  return hex.length > 16 ? `${hex.slice(0, 12)}…${hex.slice(-6)}` : hex;
+}
+
+export function AiRunReceipt({ args }: { readonly args: BuildReceiptArgs }) {
+  const [receipt, setReceipt] = useState<AiRunReceiptData | undefined>(undefined);
+  const [copied, setCopied] = useState(false);
+
+  const key = JSON.stringify({
+    mode: args.mode,
+    config: args.config,
+    sharedDocuments: args.sharedDocuments,
+    claimantText: args.claimantCase?.text,
+    respondentText: args.respondentCase?.text,
+    amountInDispute: args.amountInDispute,
+    citations: args.citations.map((c) => `${c.citation}:${c.result}`),
+    proposalVersion: args.proposalVersion,
+    proposalHash: args.proposalHash,
+    regenerated: args.regenerated,
+    leakStatus: args.leakStatus,
+    crossCheckRan: args.crossCheckRan,
+    escalated: args.escalated,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void buildAiRunReceipt(args).then((built) => {
+      if (active) setReceipt(built);
+    });
+    return () => {
+      active = false;
+    };
+  }, [key]);
+
+  const copyJson = async (): Promise<void> => {
+    if (receipt === undefined) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(receipt, null, 2));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
+    }
+  };
+
+  const downloadJson = (): void => {
+    if (receipt === undefined) return;
+    const blob = new Blob([JSON.stringify(receipt, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `judicalink-run-receipt-${receipt.mode}${receipt.proposalVersion !== undefined ? `-v${receipt.proposalVersion}` : ""}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const verifiedCount = args.citations.filter((c) => c.result === "Verified").length;
+  const retryCount = args.regenerated === true || args.leakStatus === "regenerated-passed" ? 1 : 0;
+
+  return (
+    <details
+      data-testid="ai-run-receipt"
+      className="rounded-xl border border-line bg-paper/70 px-4 py-3 text-[13px] leading-normal text-ink-2"
+    >
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 font-semibold text-ink">
+        <span className="flex flex-wrap items-center gap-2">
+          <span>AI Run Receipt</span>
+          <Badge variant="default" className="text-[11px] font-medium">
+            {args.config.provider} ({args.config.model})
+          </Badge>
+          <span className="font-normal text-muted">
+            {args.sharedDocuments.length} shared-record input{args.sharedDocuments.length === 1 ? "" : "s"} · {verifiedCount}/{args.citations.length} citations verified
+            {retryCount > 0 ? ` · ${retryCount} regeneration` : ""}
+          </span>
+        </span>
+        <span className="text-[12px] font-medium text-claimant">Inspect prompts &amp; hashes ▾</span>
+      </summary>
+
+      <div className="mt-4 flex flex-col gap-5 border-t border-line pt-4">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="rounded-lg border border-line bg-white px-3 py-2.5">
+            <div className="text-[11px] uppercase tracking-[0.06em] text-muted">Model &amp; region</div>
+            <div className="mt-0.5 font-semibold text-ink">
+              {args.config.provider} · {args.config.model}
+            </div>
+            <div className="text-[12px] text-muted">
+              US-only processing · Data terms {args.config.termsConfirmed ? "confirmed" : "pending confirmation"}
+            </div>
+          </div>
+          <div className="rounded-lg border border-line bg-white px-3 py-2.5">
+            <div className="text-[11px] uppercase tracking-[0.06em] text-muted">Execution &amp; retries</div>
+            <div className="mt-0.5 font-semibold text-ink">
+              {retryCount === 0 ? "0 regenerations" : `${retryCount} regeneration`}
+            </div>
+            <div className="text-[12px] text-muted">
+              {receipt?.retries.detail ?? "First candidate passed"}
+            </div>
+          </div>
+          <div className="rounded-lg border border-line bg-white px-3 py-2.5">
+            <div className="text-[11px] uppercase tracking-[0.06em] text-muted">Citation &amp; symmetry checks</div>
+            <div className="mt-0.5 font-semibold text-ink">
+              {verifiedCount}/{args.citations.length} verified · {receipt?.symmetricAdvocatePrompts ? "Symmetric prompts" : "Checking…"}
+            </div>
+            <div className="text-[12px] text-muted">
+              {args.crossCheckRan
+                ? args.escalated
+                  ? "Second-model cross-check ran (escalated)"
+                  : "Second-model cross-check ran (aligned)"
+                : "Single-model run (cross-check not required)"}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h5 className="text-[13px] font-semibold text-ink">Shared-record inputs fed to the merits step</h5>
+            <span className="text-[12px] text-muted">Confidential materials &amp; private limits are excluded from merits</span>
+          </div>
+          {receipt === undefined ? (
+            <p className="text-[12px] text-muted">Computing SHA-256 digests…</p>
+          ) : receipt.sharedInputs.length === 0 ? (
+            <p className="text-[12px] text-muted">No shared-record documents recorded.</p>
+          ) : (
+            <ul className="flex flex-col gap-1.5" data-testid="receipt-shared-inputs">
+              {receipt.sharedInputs.map((item) => (
+                <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-white px-3 py-2">
+                  <span>
+                    <strong className="text-ink">Evidence {item.id}</strong> — {item.title}{" "}
+                    <span className="text-muted">({item.owner})</span>
+                  </span>
+                  <code className="text-[11px] text-muted" title={item.sha256}>
+                    sha256:{shortHash(item.sha256)}
+                  </code>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h5 className="text-[13px] font-semibold text-ink">Verbatim merits prompts</h5>
+            {receipt?.symmetricAdvocatePrompts && (
+              <Badge variant="ok" className="text-[11px]">
+                Verified symmetric: identical advocate template for both sides
+              </Badge>
+            )}
+          </div>
+          {receipt === undefined ? (
+            <p className="text-[12px] text-muted">Building merits prompts…</p>
+          ) : (
+            <div className="flex flex-col gap-2" data-testid="receipt-prompts">
+              {receipt.prompts.map((entry) => (
+                <details key={entry.step} className="rounded-lg border border-line bg-white px-3 py-2">
+                  <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-medium text-ink">
+                    <span>{entry.label}</span>
+                    <code className="text-[11px] font-normal text-muted" title={entry.sha256}>
+                      sha256:{shortHash(entry.sha256)}
+                    </code>
+                  </summary>
+                  <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-paper p-3 font-mono text-[12px] leading-relaxed text-ink-2">
+                    {entry.prompt}
+                  </pre>
+                </details>
+              ))}
+            </div>
+          )}
+          {args.mode === "live" && (
+            <p className="text-[12px] text-muted">
+              Note: The deal-terms step may reference each party&apos;s confidential material, so its prompt is intentionally omitted here to protect confidentiality; its output is checked by the leak check before delivery.
+            </p>
+          )}
+        </div>
+
+        {args.proposalHash !== undefined && (
+          <div className="rounded-lg border border-line bg-white px-3 py-2 text-[12px]">
+            <span className="font-semibold text-ink">Canonical proposal SHA-256: </span>
+            <code className="break-all text-muted">{args.proposalHash}</code>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" onClick={() => void copyJson()} disabled={receipt === undefined}>
+            {copied ? "Copied receipt JSON" : "Copy receipt JSON"}
+          </Button>
+          <Button type="button" onClick={downloadJson} disabled={receipt === undefined}>
+            Download receipt (.json)
+          </Button>
+        </div>
+      </div>
+    </details>
   );
 }

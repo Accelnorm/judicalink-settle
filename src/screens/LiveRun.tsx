@@ -1,10 +1,11 @@
 import type { ScreenContext } from "../appContext.ts";
 import { canAskCrossCheck, canChooseModel, canWithdrawCrossCheck, isClosed } from "../../gen/dispute.ts";
 import { modelVersion } from "../../gen/models.ts";
+import { modelConfigFor } from "../model.ts";
 import type { CitationCheck } from "../citations.ts";
 import { money, liveRunLabel } from "../helpers.tsx";
 import { Button, Section, panel } from "../components.tsx";
-import { Authorities, BigNumber, BothSides, DealTerms, DocHeader, DocSection, docStatus, Figures, ProposalDoc, Reasoning, StatusBadge } from "../proposalDocument.tsx";
+import { AiRunReceipt, Authorities, BigNumber, BothSides, DealTerms, DocHeader, DocSection, docStatus, Figures, ProposalDoc, Reasoning, StatusBadge } from "../proposalDocument.tsx";
 
 export function LiveRunScreen({ context }: { readonly context: ScreenContext }) {
   const { dispute, busy, signedIn, scoped, liveRun, geminiAllowed, liveProposal, liveMessage, isFiledReal, myRole, doStartLive, doStepLive, doFlagForReview, doAskReviewOff, doChooseModel, doAskCrossCheck, doWithdrawCrossCheck } = context;
@@ -239,6 +240,35 @@ export function LiveRunScreen({ context }: { readonly context: ScreenContext }) 
                       <code data-testid="proposal-hash" className="break-all">{liveProposal.hash}</code>
                     </p>
                   </footer>
+                  <AiRunReceipt
+                    args={{
+                      mode: "live",
+                      config: liveRun?.config ?? modelConfigFor(dispute.model),
+                      sharedDocuments: (scoped?.submissions ?? [])
+                        .filter((entry) => entry.tier === "Tier1Shared")
+                        .map((entry) => ({
+                          id: entry.id,
+                          owner: entry.owner === "Respondent" ? "Respondent" : "Claimant",
+                          title: entry.title ?? `Shared submission ${entry.id}`,
+                          text: entry.text ?? "",
+                        })),
+                      claimantCase: liveRun?.claimantCase,
+                      respondentCase: liveRun?.respondentCase,
+                      amountInDispute: dispute.amount,
+                      citations: liveProposal.proposal.citations.map((check) => ({
+                        citation: check.citation,
+                        source: "neutral" as CitationCheck["source"],
+                        result: check.result as CitationCheck["result"],
+                        shown: check.shown as CitationCheck["shown"],
+                      })),
+                      proposalVersion: liveProposal.proposal.version,
+                      proposalHash: liveProposal.hash ?? undefined,
+                      regenerated: liveRun?.regenerated,
+                      leakStatus: liveRun?.leakStatus,
+                      crossCheckRan: liveProposal.proposal.crossCheckRan,
+                      escalated: liveProposal.proposal.escalated,
+                    }}
+                  />
                 </ProposalDoc>
               )}
             </Section>

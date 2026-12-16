@@ -1,7 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { runLabel, citationList } from "../helpers.tsx";
 import { Badge, Button, Section, Steps } from "../components.tsx";
-import { Authorities, BigNumber, BothSides, DocHeader, DocSection, ProposalDoc, Reasoning } from "../proposalDocument.tsx";
+import { AiRunReceipt, Authorities, BigNumber, BothSides, DocHeader, DocSection, ProposalDoc, Reasoning } from "../proposalDocument.tsx";
 
 const demoSteps = ["Claimant's case", "Respondent's case", "Neutral step", "Demo complete"];
 
@@ -104,6 +104,21 @@ export function DemoRunScreen({ context }: { readonly context: ScreenContext }) 
                   <DocSection title="Authorities cited" aside="Legal citations in this proposal, checked before it was shown">
                     <Authorities checks={neutralChecks} testId="legal-citations" />
                   </DocSection>
+                  <AiRunReceipt
+                    args={{
+                      mode: "demo",
+                      config: demoRun.config,
+                      sharedDocuments: shownEvidence.map((item) => ({
+                        id: item.id,
+                        owner: item.owner === "Respondent" ? "Respondent" : "Claimant",
+                        title: item.title,
+                        text: item.text,
+                      })),
+                      claimantCase: demoRun.claimantCase,
+                      respondentCase: demoRun.respondentCase,
+                      citations: demoRun.citationLog,
+                    }}
+                  />
                 </ProposalDoc>
               )}
               {failures.length > 0 && (

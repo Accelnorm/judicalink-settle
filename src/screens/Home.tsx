@@ -358,6 +358,47 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
         </p>
       </Section>
 
+      <Section label="AI transparency and verifiability" className={panel} title="AI transparency &amp; verifiability">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1 rounded-xl border border-line bg-paper/70 p-4">
+            <h3 className="text-[15px] font-semibold text-ink">Inspectable AI Run Receipts</h3>
+            <p className="text-[13px] leading-relaxed text-ink-2">
+              Every proposal includes an exportable receipt with the model version, shared-record SHA-256 digests, verbatim merits prompts,
+              citation checks, and any leak-check regenerations.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1 rounded-xl border border-line bg-paper/70 p-4">
+            <h3 className="text-[15px] font-semibold text-ink">Symmetric AI &amp; checked authorities</h3>
+            <p className="text-[13px] leading-relaxed text-ink-2">
+              Both sides get the identical advocate prompt over the shared record alone, every legal citation is checked before display, and
+              both parties receive the same SHA-256-hashed proposal.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1 rounded-xl border border-line bg-paper/70 p-4">
+            <h3 className="text-[15px] font-semibold text-ink">Versioned rules &amp; cryptographic sealing</h3>
+            <p className="text-[13px] leading-relaxed text-ink-2">
+              <a href="/rules" onClick={go("/rules")} className="font-semibold text-claimant underline underline-offset-2 hover:text-ink">
+                Platform Rules
+              </a>{" "}
+              are permanently versioned with as-of date lookup. Rejected proposals under a cost-penalty clause can be hashed, RFC 3161
+              timestamped, and optionally anchored on-chain.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1 rounded-xl border border-line bg-paper/70 p-4">
+            <h3 className="text-[15px] font-semibold text-ink">Verified process rules (VibeStack)</h3>
+            <p className="text-[13px] leading-relaxed text-ink-2">
+              Core safeguards—locked rules and fees, shared-record-only merits, human-only binding signatures, unbypassable review, and
+              90-day auto-deletion—are mathematically verified in VibeStack and compiled into the engine.
+            </p>
+          </div>
+        </div>
+        <p className="text-[13px] leading-relaxed text-muted">
+          <strong className="text-ink">Planned:</strong> published, version-hashed prompt templates and independent cryptographic execution
+          proofs (verifiable TLS / confidential-computing attestation) so parties can verify model calls without having to trust our
+          servers.
+        </p>
+      </Section>
+
       <Section label="What binds, and what does not" className={panel} title="What binds, and what does not">
         <ul className="flex list-disc flex-col gap-3 pl-6 text-ink-2">
           <li>
