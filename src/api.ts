@@ -12,8 +12,9 @@ export type { SessionUser };
 import type { DemoId } from "./demo.ts";
 import type { AdvocateOutput, ModelConfig, NeutralOutput } from "./model.ts";
 import type { ProposalContent } from "./proposal.ts";
+import type { PromptSetCatalog } from "./promptRegistry.ts";
 
-export type { ProposalContent };
+export type { PromptSetCatalog, ProposalContent };
 
 export interface Opened {
   readonly id: string;
@@ -509,6 +510,13 @@ export async function loadRulesCatalog(): Promise<PlatformRulesCatalog | undefin
     });
   }
   return { inForceVersion: body.version, versions };
+}
+
+/** Reads every published AI Prompt Template version with its effective date, SHA-256 hashes, and verbatim templates. */
+export async function loadPromptsCatalog(): Promise<PromptSetCatalog | undefined> {
+  const body = await call("/api/prompts");
+  if (!isRecord(body) || typeof body.inForceVersion !== "number" || !Array.isArray(body.versions)) return undefined;
+  return body as unknown as PromptSetCatalog;
 }
 
 /** Reads one published Platform Rules version (the in-force one by default), so earlier versions stay readable after a later one is published. */

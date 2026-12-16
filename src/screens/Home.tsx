@@ -614,7 +614,10 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
           </div>
 
           <p className="rounded-xl border border-white/10 bg-white/5 px-5 py-3.5 text-[13px] leading-relaxed text-soft">
-            <strong className="text-white">Planned:</strong> verifiable execution proofs so parties can confirm model calls independently.
+            <strong className="text-white">Planned:</strong> verifiable execution proofs so parties can confirm model calls independently.{" "}
+            <a href="/ai-transparency" onClick={go("/ai-transparency")} className="font-semibold text-claimant-hi underline underline-offset-2 hover:text-white">
+              Explore AI Transparency &amp; Verifiability →
+            </a>
           </p>
         </div>
       </section>

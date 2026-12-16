@@ -317,11 +317,24 @@ export function AiRunReceipt({ args }: { readonly args: BuildReceiptArgs }) {
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h5 className="text-[13px] font-semibold text-ink">Verbatim merits prompts</h5>
-            {receipt?.symmetricAdvocatePrompts && (
-              <Badge variant="ok" className="text-[11px]">
-                Verified symmetric: identical advocate template for both sides
-              </Badge>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {receipt !== undefined && (
+                <a
+                  href={receipt.promptSet.path}
+                  data-testid="receipt-prompt-set-link"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-2.5 py-0.5 text-[11px] font-medium text-claimant no-underline hover:border-claimant"
+                  title={`Prompt template set v${receipt.promptSet.version} · sha256:${receipt.promptSet.sha256}`}
+                >
+                  <span>Templates v{receipt.promptSet.version}</span>
+                  <code className="font-mono text-[10px] text-muted">{shortHash(receipt.promptSet.sha256)}</code>
+                </a>
+              )}
+              {receipt?.symmetricAdvocatePrompts && (
+                <Badge variant="ok" className="text-[11px]">
+                  Verified symmetric: identical advocate template for both sides
+                </Badge>
+              )}
+            </div>
           </div>
           {receipt === undefined ? (
             <p className="text-[12px] text-muted">Building merits prompts…</p>

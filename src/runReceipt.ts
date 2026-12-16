@@ -2,6 +2,7 @@ import type { Actor } from "../gen/submissions.ts";
 import { advocateInput, meritsInput } from "../gen/submissions.ts";
 import type { CitationCheck } from "./citations.ts";
 import { buildAdvocatePrompt, buildNeutralPrompt, type AdvocateOutput, type ModelConfig } from "./model.ts";
+import { CURRENT_PROMPT_SET_VERSION, promptSetSha256, promptSetVersion } from "./promptRegistry.ts";
 
 export interface ReceiptDocumentInput {
   readonly id: number;
@@ -24,9 +25,17 @@ export interface ReceiptPromptEntry {
   readonly sha256: string;
 }
 
+export interface ReceiptPromptSetRef {
+  readonly version: number;
+  readonly effectiveDate: string;
+  readonly sha256: string;
+  readonly path: string;
+}
+
 export interface AiRunReceiptData {
   readonly schemaVersion: 1;
   readonly mode: "demo" | "live";
+  readonly promptSet: ReceiptPromptSetRef;
   readonly model: {
     readonly provider: ModelConfig["provider"];
     readonly version: string;
@@ -174,9 +183,18 @@ export async function buildAiRunReceipt(args: BuildReceiptArgs): Promise<AiRunRe
                 : "Held for human reviewer (not delivered)",
         };
 
+  const activePromptSet = promptSetVersion(CURRENT_PROMPT_SET_VERSION)!;
+  const promptSetHash = await promptSetSha256(activePromptSet);
+
   return {
     schemaVersion: 1,
     mode: args.mode,
+    promptSet: {
+      version: activePromptSet.version,
+      effectiveDate: activePromptSet.effectiveDate,
+      sha256: promptSetHash,
+      path: `/prompts/v${activePromptSet.version}`,
+    },
     model: {
       provider: args.config.provider,
       version: args.config.model,

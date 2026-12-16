@@ -186,6 +186,7 @@ import {
   type OAuthClientRecord,
 } from "../src/mcpauth.ts";
 import { PLATFORM_RULES_VERSIONS, isIsoDate, rulesTextHash, rulesTextToServe, rulesVersionAsOf } from "../src/clauseContent.ts";
+import { promptSetAsOf, promptSetCatalog, promptSetVersion, toPromptSetRecord } from "../src/promptRegistry.ts";
 import { clauseApiBody, clauseCacheTag, parseClauseOptions } from "../src/clauseApi.ts";
 import { checkCitations, recordedCitationChecker, type CitationCheck, type CitationSource } from "../src/citations.ts";
 import { demoCase, demoDocs, type DemoEvidence, type DemoId } from "../src/demo.ts";
@@ -4577,6 +4578,32 @@ export default {
       if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
       if (!localOnly) return json({ error: "Publishing Platform Rules is restricted to platform administration." }, 403);
       return registryOf(env).fetch(request);
+    }
+    if (url.pathname === "/api/prompts") {
+      if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const versionParam = url.searchParams.get("version");
+      const asOfParam = url.searchParams.get("asOf");
+      if (versionParam !== null) {
+        const parsed = Number(versionParam);
+        const found = Number.isSafeInteger(parsed) ? promptSetVersion(parsed) : undefined;
+        if (found === undefined) return json({ error: `Prompt template version ${versionParam} was not found.` }, 404);
+        const record = await toPromptSetRecord(found);
+        return json(record);
+      }
+      const catalog = await promptSetCatalog();
+      if (asOfParam !== null) {
+        if (!isIsoDate(asOfParam)) {
+          return json({ error: `"${asOfParam}" is not a valid ISO date (YYYY-MM-DD).` }, 400);
+        }
+        const matched = promptSetAsOf(catalog.versions, asOfParam);
+        return json({
+          inForceVersion: catalog.inForceVersion,
+          asOf: asOfParam,
+          matched: matched ?? null,
+          versions: catalog.versions,
+        });
+      }
+      return json(catalog);
     }
     if (url.pathname === "/api/dashboard") {
       if (request.method !== "GET") return json({ error: "method not allowed" }, 405);
