@@ -281,6 +281,7 @@ export function App() {
   const [demoRun, setDemoRun] = useState<DemoRun>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [openMenu, setOpenMenu] = useState<"explore" | "resources" | undefined>(undefined);
   const [uploadStatus, setUploadStatus] = useState<UploadStatus>();
   const [uploaded, setUploaded] = useState<readonly UploadedDocument[]>([]);
   const [deletionLog, setDeletionLog] = useState<readonly unknown[]>([]);
@@ -1935,18 +1936,25 @@ export function App() {
     doDenyMcp,
     doHumanStep,
   };
-  const go = (path: string) => (event: { preventDefault: () => void; readonly button?: number; readonly metaKey?: boolean; readonly ctrlKey?: boolean; readonly shiftKey?: boolean; readonly altKey?: boolean }) => {
+  const go = (path: string, basis?: "clause" | "invitation") => (event: { preventDefault: () => void; readonly button?: number; readonly metaKey?: boolean; readonly ctrlKey?: boolean; readonly shiftKey?: boolean; readonly altKey?: boolean }) => {
     if (event.button !== undefined && event.button !== 0) return;
     if (event.metaKey === true || event.ctrlKey === true || event.shiftKey === true || event.altKey === true) return;
     event.preventDefault();
+    setOpenMenu(undefined);
+    if (basis !== undefined) setFilingBasis(basis);
     navigateTo(path);
   };
+  const isHomeLanding = route.kind === "home" && mcpAuthorizeParams === undefined;
   const navLinkClass = (current: boolean) =>
     `rounded-sm no-underline hover:text-white ${current ? "font-semibold text-white underline underline-offset-4" : "text-soft"}`;
+  const dropdownTriggerClass = (active: boolean) =>
+    `inline-flex items-center gap-1.5 rounded-sm text-sm transition-colors hover:text-white ${active ? "font-semibold text-white" : "text-soft"}`;
+  const dropdownItemClass = (current: boolean) =>
+    `flex flex-col gap-0.5 rounded-lg px-3 py-2 no-underline transition-colors ${current ? "bg-white/12 text-white" : "text-soft hover:bg-white/8 hover:text-white"}`;
   const pageHeadingClass = "font-display text-[32px] leading-[1.15] font-normal tracking-[-0.01em] sm:text-[40px]";
   return (
     <>
-      <header className="site-header bg-ink text-white">
+      <header className="site-header relative z-40 border-b border-white/10 bg-ink text-white">
         <div className="mx-auto flex w-full max-w-wrap flex-wrap items-center gap-7 px-page-x py-4 max-md:px-4">
           <a href="/" onClick={go("/")} className="flex items-center gap-2.5 text-[17px] font-semibold tracking-[-0.01em] text-white no-underline">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1954,13 +1962,129 @@ export function App() {
             </svg>
             Judicalink Settle
           </a>
-          <nav aria-label="Main" className="flex flex-grow flex-wrap gap-[22px] text-sm">
+          <nav aria-label="Main" className="flex flex-grow flex-wrap items-center gap-[22px] text-sm">
             <a className={navLinkClass(route.kind === "home")} href="/" aria-current={route.kind === "home" ? "page" : undefined} onClick={go("/")}>Home</a>
-            <a className={navLinkClass(route.kind === "walkthrough")} href="/walkthrough" aria-current={route.kind === "walkthrough" ? "page" : undefined} onClick={go("/walkthrough")}>Walkthrough</a>
-            <a className={navLinkClass(route.kind === "demo")} href="/demo" aria-current={route.kind === "demo" ? "page" : undefined} onClick={go("/demo")}>Demo</a>
-            <a className={navLinkClass(route.kind === "clause")} href="/clause" aria-current={route.kind === "clause" ? "page" : undefined} onClick={go("/clause")}>Clause builder</a>
-            <a className={navLinkClass(route.kind === "rules")} href="/rules" aria-current={route.kind === "rules" ? "page" : undefined} onClick={go("/rules")}>Platform Rules</a>
-            <a className={navLinkClass(route.kind === "file")} href="/file" aria-current={route.kind === "file" ? "page" : undefined} onClick={go("/file")}>Settle with AI</a>
+
+            <div
+              className="relative"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) {
+                  setOpenMenu((m) => (m === "explore" ? undefined : m));
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setOpenMenu(undefined);
+              }}
+            >
+              <button
+                type="button"
+                aria-expanded={openMenu === "explore"}
+                aria-haspopup="true"
+                onClick={() => setOpenMenu((m) => (m === "explore" ? undefined : "explore"))}
+                className={dropdownTriggerClass(route.kind === "walkthrough" || route.kind === "demo")}
+              >
+                <span>Explore</span>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className={`transition-transform ${openMenu === "explore" ? "rotate-180" : ""}`}
+                >
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+              {openMenu === "explore" && (
+                <div className="absolute left-0 top-full z-50 w-64 pt-2">
+                  <div className="flex flex-col gap-1 rounded-xl border border-night-line bg-night-2 p-1.5 shadow-2xl">
+                    <a
+                      href="/walkthrough"
+                      aria-current={route.kind === "walkthrough" ? "page" : undefined}
+                      onClick={go("/walkthrough")}
+                      className={dropdownItemClass(route.kind === "walkthrough")}
+                    >
+                      <span className="text-[13px] font-semibold text-white">Walkthrough</span>
+                      <span className="text-[11.5px] text-faint">Guided sample settlement conference</span>
+                    </a>
+                    <a
+                      href="/demo"
+                      aria-current={route.kind === "demo" ? "page" : undefined}
+                      onClick={go("/demo")}
+                      className={dropdownItemClass(route.kind === "demo")}
+                    >
+                      <span className="text-[13px] font-semibold text-white">Demo</span>
+                      <span className="text-[11.5px] text-faint">Interactive live sandbox (coming soon)</span>
+                    </a>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              className="relative"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) {
+                  setOpenMenu((m) => (m === "resources" ? undefined : m));
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setOpenMenu(undefined);
+              }}
+            >
+              <button
+                type="button"
+                aria-expanded={openMenu === "resources"}
+                aria-haspopup="true"
+                onClick={() => setOpenMenu((m) => (m === "resources" ? undefined : "resources"))}
+                className={dropdownTriggerClass(route.kind === "clause" || route.kind === "rules")}
+              >
+                <span>Resources</span>
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className={`transition-transform ${openMenu === "resources" ? "rotate-180" : ""}`}
+                >
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+              {openMenu === "resources" && (
+                <div className="absolute left-0 top-full z-50 w-64 pt-2">
+                  <div className="flex flex-col gap-1 rounded-xl border border-night-line bg-night-2 p-1.5 shadow-2xl">
+                    <a
+                      href="/clause"
+                      aria-current={route.kind === "clause" ? "page" : undefined}
+                      onClick={go("/clause")}
+                      className={dropdownItemClass(route.kind === "clause")}
+                    >
+                      <span className="text-[13px] font-semibold text-white">Clause builder</span>
+                      <span className="text-[11.5px] text-faint">Draft a pre-litigation contract clause</span>
+                    </a>
+                    <a
+                      href="/rules"
+                      aria-current={route.kind === "rules" ? "page" : undefined}
+                      onClick={go("/rules")}
+                      className={dropdownItemClass(route.kind === "rules")}
+                    >
+                      <span className="text-[13px] font-semibold text-white">Platform Rules</span>
+                      <span className="text-[11.5px] text-faint">Versioned rules &amp; as-of date lookup</span>
+                    </a>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {signedIn?.role === "reviewer" && (
               <a className={navLinkClass(route.kind === "review")} href="/review" aria-current={route.kind === "review" ? "page" : undefined} onClick={go("/review")}>Neutral review</a>
             )}
@@ -1990,16 +2114,32 @@ export function App() {
               Sign in
             </a>
           )}
-          <Button variant="secondary" onClick={() => void open()}>
-            New dispute
-          </Button>
+          <a
+            href="/file"
+            aria-current={route.kind === "file" ? "page" : undefined}
+            onClick={go("/file")}
+            className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-btn bg-white px-4 py-2 text-sm font-semibold text-ink no-underline transition-colors hover:bg-paper"
+          >
+            <span>Settle with AI</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 5l7 7-7 7" />
+            </svg>
+          </a>
         </div>
       </header>
-      <main className="mx-auto flex w-full max-w-wrap flex-col gap-7 px-page-x py-page-y max-md:px-4 max-md:py-6">
+      <main
+        className={
+          isHomeLanding
+            ? "flex w-full flex-1 flex-col"
+            : "mx-auto flex w-full max-w-wrap flex-1 flex-col gap-7 px-page-x py-page-y max-md:px-4 max-md:py-6"
+        }
+      >
       {error !== undefined && (
-        <p role="alert" className="rounded-xl border border-respondent-line bg-white px-[18px] py-3.5 text-sm text-[#9c430a]">
-          {error}
-        </p>
+        <div className={isHomeLanding ? "mx-auto w-full max-w-wrap px-page-x pt-6 max-md:px-4" : ""}>
+          <p role="alert" className="rounded-xl border border-respondent-line bg-white px-[18px] py-3.5 text-sm text-[#9c430a]">
+            {error}
+          </p>
+        </div>
       )}
       {route.kind === "human-step" ? (
         <>
@@ -2189,6 +2329,116 @@ export function App() {
         </Section>
       )}
       </main>
+      <footer className="site-footer on-dark border-t border-white/10 bg-[#0a0c18] text-soft">
+        <div className="mx-auto flex w-full max-w-wrap flex-col gap-10 px-page-x py-14 max-md:px-4 max-md:py-10">
+          <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-12">
+            <div className="flex flex-col gap-4 lg:col-span-4">
+              <a
+                href="/"
+                onClick={go("/")}
+                className="inline-flex items-center gap-2.5 self-start text-[17px] font-semibold tracking-[-0.01em] text-white no-underline"
+              >
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z" />
+                </svg>
+                Judicalink Settle
+              </a>
+              <p className="max-w-[320px] text-[13px] leading-relaxed text-soft">
+                Automated AI settlement conferences for US commercial and investment disputes—symmetric advocacy, neutral evaluation, and
+                human-only binding signatures.
+              </p>
+              <span className="inline-flex w-fit items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[12px] font-medium text-soft">
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-ok" />
+                US commercial &amp; investment disputes
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-3 lg:col-span-2">
+              <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-faint">Platform</h2>
+              <ul className="flex flex-col gap-2.5 text-[13px]">
+                <li>
+                  <a href="/" onClick={go("/")} className="text-soft no-underline transition-colors hover:text-white">
+                    Home
+                  </a>
+                </li>
+                <li>
+                  <a href="/walkthrough" onClick={go("/walkthrough")} className="text-soft no-underline transition-colors hover:text-white">
+                    Interactive walkthrough
+                  </a>
+                </li>
+                <li>
+                  <a href="/demo" onClick={go("/demo")} className="text-soft no-underline transition-colors hover:text-white">
+                    Live demo
+                  </a>
+                </li>
+                <li>
+                  <a href="/clause" onClick={go("/clause")} className="text-soft no-underline transition-colors hover:text-white">
+                    Clause builder
+                  </a>
+                </li>
+                <li>
+                  <a href="/rules" onClick={go("/rules")} className="text-soft no-underline transition-colors hover:text-white">
+                    Platform Rules
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div className="flex flex-col gap-3 lg:col-span-3">
+              <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-faint">Start a Conference</h2>
+              <ul className="flex flex-col gap-2.5 text-[13px]">
+                <li>
+                  <a href="/file" onClick={go("/file", "clause")} className="text-soft no-underline transition-colors hover:text-white">
+                    Pre-litigation process
+                  </a>
+                </li>
+                <li>
+                  <a href="/file" onClick={go("/file", "invitation")} className="text-soft no-underline transition-colors hover:text-white">
+                    Settlement conference for a live case
+                  </a>
+                </li>
+                <li>
+                  <a href="/file" onClick={go("/file")} className="text-soft no-underline transition-colors hover:text-white">
+                    Sign in / Account dashboard
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div className="flex flex-col gap-3 lg:col-span-3">
+              <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-faint">Disclosures</h2>
+              <p className="text-[12px] leading-relaxed text-faint">
+                Judicalink Settle is not a law firm, does not provide legal advice, and does not represent either side. Draft contract
+                clauses should be reviewed by counsel before use.
+              </p>
+              <p className="text-[12px] leading-relaxed text-faint">
+                Settlement proposals bind only when every party signs the same version.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3 border-t border-white/10 pt-6 text-[12px] text-faint sm:flex-row sm:items-center sm:justify-between">
+            <p>&copy; {new Date().getFullYear()} Judicalink Settle. All rights reserved.</p>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <a href="/rules" onClick={go("/rules")} className="text-faint no-underline transition-colors hover:text-white">
+                Versioned Platform Rules
+              </a>
+              <span>SHA-256 Run Receipts</span>
+              <span>90-day auto-deletion</span>
+            </div>
+          </div>
+        </div>
+      </footer>
     </>
   );
 }

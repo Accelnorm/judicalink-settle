@@ -71,6 +71,11 @@
     font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
   }
+  #root {
+    display: flex;
+    min-height: 100vh;
+    flex-direction: column;
+  }
   a {
     color: var(--color-claimant);
   }
@@ -79,6 +84,7 @@
     outline-offset: 2px;
   }
   .site-header :focus-visible,
+  .site-footer :focus-visible,
   .on-dark :focus-visible {
     outline-color: #ffffff;
   }
