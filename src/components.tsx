@@ -192,3 +192,17 @@ export function Emulated({ children }: { readonly children: ReactNode }) {
 
 /** A screen's section drawn as one white card, for the screens without a prototype of their own. */
 export const panel = "flex flex-col gap-4 rounded-card border border-line bg-card p-6 shadow-card sm:p-8";
+
+export function ForAgentsPlaceholder({ description, testId = "for-agents-placeholder" }: { readonly description: string; readonly testId?: string }) {
+  return (
+    <Card as="article" data-testid={testId} aria-label="For agents" className="flex flex-col gap-1.5 border-dashed p-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="text-base font-semibold text-ink">For agents</h2>
+          <Badge variant="default">Coming soon</Badge>
+        </div>
+        <p className="text-sm leading-relaxed text-ink-2">{description}</p>
+      </div>
+    </Card>
+  );
+}

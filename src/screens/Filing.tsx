@@ -1,7 +1,7 @@
 import type { ScreenContext } from "../appContext.ts";
 import { QUOTED } from "../../gen/fees.ts";
 import { NOTICE_TEXT } from "../uploads.ts";
-import { Button, Card, controlClass, Emulated, Section, Field, Eyebrow, PartyDot, Steps } from "../components.tsx";
+import { Button, Card, controlClass, Emulated, Section, Field, Eyebrow, PartyDot, Steps, ForAgentsPlaceholder } from "../components.tsx";
 
 export function FilingScreen({ context, titleLevel = 2 }: { readonly context: ScreenContext; readonly titleLevel?: 1 | 2 }) {
   const { busy, account, signedIn, accountEmail, setAccountEmail, accountPassword, setAccountPassword, inbox, dashboard, apiTokens, tokenName, setTokenName, tokenAccess, setTokenAccess, tokenScope, setTokenScope, tokenDisputes, setTokenDisputes, tokenSecretOnce, tokenMessage, rulesVersion, accountMessage, filingKind, setFilingKind, claimantName, setClaimantName, claimantCompany, setClaimantCompany, respondentCompany, setRespondentCompany, relatedEntities, setRelatedEntities, respondentName, setRespondentName, respondentEmail, setRespondentEmail, claimantPlace, setClaimantPlace, respondentPlace, setRespondentPlace, filingAmount, setFilingAmount, filingBasis, setFilingBasis, filingMode, setFilingMode, filingCostPenalty, setFilingCostPenalty, filingFeeAllocation, setFilingFeeAllocation, filingClauseModel, setFilingClauseModel, filingReview, setFilingReview, filingSeat, setFilingSeat, filingCaSafeguards, setFilingCaSafeguards, clauseReference, setClauseReference, setContractFile, filingNoticeSeen, setFilingNoticeSeen, filingMessage, openDispute, doSignUp, doLogIn, doLogOut, showInbox, doVerify, doFile, doCreateToken, doRevokeToken } = context;
@@ -299,6 +299,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
             </div>
           </details>
         )}
+        <ForAgentsPlaceholder description="Agent-friendly access is coming soon so AI agents can prepare and file disputes programmatically." />
       </Section>
     </>
   );

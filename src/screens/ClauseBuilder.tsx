@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { ScreenContext } from "../appContext.ts";
 import { DRAFT_MARKER } from "../clauseContent.ts";
-import { Badge, Button, Section, Eyebrow } from "../components.tsx";
+import { Badge, Button, Section, Eyebrow, ForAgentsPlaceholder } from "../components.tsx";
 
 function Options<T extends string>({
   id,
@@ -254,6 +254,7 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
             </p>
           </section>
         </div>
+        <ForAgentsPlaceholder description="Agent-friendly access is coming soon so AI agents can generate and insert clauses programmatically." />
       </Section>
     </>
   );
