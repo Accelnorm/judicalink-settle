@@ -224,7 +224,7 @@ import {
 } from "../src/sealed.ts";
 import {
   AUTHORITY_STATEMENT,
-  LocalFakeESignProvider,
+  NativeESignProvider,
   awardSignatureFor,
   buildAwardDocument,
   buildSettlementAgreement,
@@ -2211,7 +2211,7 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const stored = await this.readLiveProposal();
     if (stored === undefined || stored.version !== state.current.version || !this.proposalDeliveredFor(state, stored.version)) return undefined;
     const disputeId = this.ctx.id.toString();
-    const provider = new LocalFakeESignProvider(this.documentStore().encryptedAdapter());
+    const provider = new NativeESignProvider(this.documentStore().encryptedAdapter());
     const records = (
       await Promise.all(
         (["Claimant", "Respondent"] as const).map((party) => provider.recordFor({ disputeId, party, version: stored.version, documentHash: stored.hash })),
@@ -2236,8 +2236,15 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const raw = await request.text();
     if (raw.length > MAX_BODY_BYTES) return json({ error: "too large" }, 413);
     let authority: unknown;
+    let signerName: string | undefined;
+    let signerTitle: string | undefined;
+    let signerEmail: string | undefined;
     try {
-      authority = (JSON.parse(raw) as { authority?: unknown }).authority;
+      const parsedBody = JSON.parse(raw) as { authority?: unknown; signerName?: unknown; signerTitle?: unknown; signerEmail?: unknown };
+      authority = parsedBody.authority;
+      if (typeof parsedBody.signerName === "string" && parsedBody.signerName.trim() !== "") signerName = parsedBody.signerName.trim();
+      if (typeof parsedBody.signerTitle === "string" && parsedBody.signerTitle.trim() !== "") signerTitle = parsedBody.signerTitle.trim();
+      if (typeof parsedBody.signerEmail === "string" && parsedBody.signerEmail.trim() !== "") signerEmail = parsedBody.signerEmail.trim();
     } catch {
       authority = undefined;
     }
@@ -2267,12 +2274,19 @@ export class DisputeObject extends DurableObject<AppEnv> {
         409,
       );
     }
-    const signature = await new LocalFakeESignProvider(this.documentStore().encryptedAdapter()).signEnvelope({
+    const clientIp = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? undefined;
+    const userAgent = request.headers.get("user-agent") ?? undefined;
+    const signature = await new NativeESignProvider(this.documentStore().encryptedAdapter(), this.sealAuthorities()).signEnvelope({
       disputeId: this.ctx.id.toString(),
       party,
       version: stored.version,
       documentHash: stored.hash,
       nowMs: Date.now(),
+      signerName,
+      signerTitle,
+      signerEmail,
+      clientIp,
+      userAgent,
     });
     const applied = await this.apply({ type: "sign", authority: true, channel: "PersonSession" }, by);
     if ("error" in applied) {
@@ -2564,13 +2578,20 @@ export class DisputeObject extends DurableObject<AppEnv> {
     const finalContent = withReviewLabel(content, `Adopted as their own award by ${arbitratorName}`);
     const bytes = canonicalProposalBytes(finalContent);
     const hash = await proposalHash(bytes);
+    const clientIp = request.headers.get("cf-connecting-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? undefined;
+    const userAgent = request.headers.get("user-agent") ?? undefined;
     const signature = await signAwardEnvelope(this.documentStore().encryptedAdapter(), {
       disputeId: this.ctx.id.toString(),
       neutralId: state.neutral,
       arbitratorEmail,
+      arbitratorName,
       version: finalContent.version,
       documentHash: hash,
       nowMs: Date.now(),
+      provider: "native-esign",
+      clientIp,
+      userAgent,
+      authorities: this.sealAuthorities(),
     });
     const applied = await this.apply({ type: "adopt", channel: "PersonSession" }, neutralSender);
     if ("error" in applied) {

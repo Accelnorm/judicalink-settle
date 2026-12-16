@@ -287,7 +287,7 @@ export interface ScreenContext {
   readonly doFakeWalletAnchor: (chain: "Ethereum" | "Solana") => Promise<void>;
   readonly doRecordAnchorTx: () => Promise<void>;
   readonly doAskToUnseal: () => Promise<void>;
-  readonly doSignProposal: () => Promise<void>;
+  readonly doSignProposal: (details?: { readonly signerName?: string; readonly signerTitle?: string }) => Promise<void>;
   readonly doLoadAgreement: () => Promise<void>;
   readonly downloadAgreement: () => void;
   readonly doLoadReview: () => Promise<void>;

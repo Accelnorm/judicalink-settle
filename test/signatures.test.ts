@@ -23,9 +23,12 @@ import {
 import { memoryAdapter } from "../src/documents.ts";
 import { sampleFiling } from "../src/lifecycle.ts";
 import { buildProposalContent, canonicalProposalBytes, proposalHash } from "../src/proposal.ts";
+import { LocalFakeTimestampAuthority } from "../src/sealed.ts";
 import {
   AUTHORITY_STATEMENT,
+  ESIGN_CONSENT_STATEMENT,
   LocalFakeESignProvider,
+  NativeESignProvider,
   buildSettlementAgreement,
   type SignatureRecord,
 } from "../src/signatures.ts";
@@ -180,5 +183,74 @@ describe("accept and sign", () => {
     expect(
       await buildSettlementAgreement({ disputeId: "d1", state: settled, proposal, documentHash: "0".repeat(64), records: both }),
     ).toBeUndefined();
+  });
+
+  it("NativeESignProvider records typed name, ESIGN consent, IP/email metadata, dual RFC 3161 timestamps, and ExecutionCertificate", async () => {
+    const store = memoryAdapter();
+    const tsa1 = new LocalFakeTimestampAuthority("DigiCert");
+    const tsa2 = new LocalFakeTimestampAuthority("Sectigo");
+    const provider = new NativeESignProvider(store, [tsa1, tsa2]);
+    const proposal = proposalFor(1);
+    const hash = await proposalHash(canonicalProposalBytes(proposal));
+    const settled = sign(sign(delivered(), "Claimant", true, "PersonSession"), "Respondent", true, "PersonSession");
+
+    const claimantRecord = await provider.signEnvelope({
+      disputeId: "d-native",
+      party: "Claimant",
+      version: 1,
+      documentHash: hash,
+      nowMs: 1_700_000_000_000,
+      signerName: "Jane Doe",
+      signerTitle: "General Counsel, Acme Inc.",
+      signerEmail: "jane@acme.example",
+      clientIp: "203.0.113.10",
+      userAgent: "TestAgent/1.0",
+    });
+    const respondentRecord = await provider.signEnvelope({
+      disputeId: "d-native",
+      party: "Respondent",
+      version: 1,
+      documentHash: hash,
+      nowMs: 1_700_000_060_000,
+      signerName: "John Smith",
+      signerTitle: "CEO, Beta LLC",
+      signerEmail: "john@beta.example",
+      clientIp: "203.0.113.20",
+      userAgent: "TestAgent/2.0",
+    });
+
+    expect(claimantRecord.provider).toBe("native-esign");
+    expect(claimantRecord.devOnly).toBe(false);
+    expect(claimantRecord.signerName).toBe("Jane Doe");
+    expect(claimantRecord.consentStatement).toBe(ESIGN_CONSENT_STATEMENT);
+    expect(claimantRecord.signatureHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(claimantRecord.timestamps?.map((t) => t.authority)).toEqual(["DigiCert", "Sectigo"]);
+
+    // Retry returns the exact same completed envelope idempotently.
+    const retry = await provider.signEnvelope({
+      disputeId: "d-native",
+      party: "Claimant",
+      version: 1,
+      documentHash: hash,
+      nowMs: 1_700_000_999_000,
+      signerName: "Different Name",
+    });
+    expect(retry).toEqual(claimantRecord);
+
+    const agreement = await buildSettlementAgreement({
+      disputeId: "d-native",
+      state: settled,
+      proposal,
+      documentHash: hash,
+      records: [claimantRecord, respondentRecord],
+    });
+    expect(agreement?.text).toContain("/s/ Jane Doe, General Counsel, Acme Inc.");
+    expect(agreement?.text).toContain("/s/ John Smith, CEO, Beta LLC");
+    expect(agreement?.text).toContain("ESIGN/UETA native electronic signature");
+    expect(agreement?.text).toContain("RFC 3161 timestamps: DigiCert");
+    expect(agreement?.text).not.toContain("preview mode");
+    expect(agreement?.certificate?.signatures).toHaveLength(2);
+    expect(agreement?.certificate?.signatures[0]?.timestamps).toHaveLength(2);
+    expect(agreement?.certificate?.agreementHash).toBe(agreement?.hash);
   });
 });

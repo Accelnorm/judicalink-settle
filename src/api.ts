@@ -13,8 +13,9 @@ import type { DemoId } from "./demo.ts";
 import type { AdvocateOutput, ModelConfig, NeutralOutput } from "./model.ts";
 import type { ProposalContent } from "./proposal.ts";
 import type { PromptSetCatalog } from "./promptRegistry.ts";
+import type { ExecutionCertificate } from "./signatures.ts";
 
-export type { PromptSetCatalog, ProposalContent };
+export type { ExecutionCertificate, PromptSetCatalog, ProposalContent };
 
 export interface Opened {
   readonly id: string;
@@ -1327,6 +1328,7 @@ export interface SettlementAgreementView {
   readonly rulesVersion: number;
   readonly text: string;
   readonly hash: string;
+  readonly certificate?: ExecutionCertificate;
 }
 
 const settlementAgreementOf = (value: unknown): SettlementAgreementView | undefined => {
@@ -1348,6 +1350,7 @@ const settlementAgreementOf = (value: unknown): SettlementAgreementView | undefi
     rulesVersion: value.rulesVersion,
     text: value.text,
     hash: value.hash,
+    ...(isRecord(value.certificate) ? { certificate: value.certificate as unknown as ExecutionCertificate } : {}),
   };
 };
 
@@ -1359,11 +1362,19 @@ export interface SigningResult {
 }
 
 /** Signs the delivered proposal version as the signed-in party, stating their authority; the statement is stored with the signature. */
-export async function signProposal(id: string): Promise<SigningResult> {
+export async function signProposal(
+  id: string,
+  details?: { readonly signerName?: string; readonly signerTitle?: string; readonly signerEmail?: string },
+): Promise<SigningResult> {
   const body = await call(`/api/disputes/${id}/sign`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ authority: true }),
+    body: JSON.stringify({
+      authority: true,
+      ...(details?.signerName !== undefined ? { signerName: details.signerName } : {}),
+      ...(details?.signerTitle !== undefined ? { signerTitle: details.signerTitle } : {}),
+      ...(details?.signerEmail !== undefined ? { signerEmail: details.signerEmail } : {}),
+    }),
   });
   const signature = signatureRecordOf((body as { signature?: unknown } | null)?.signature);
   if (signature === undefined) throw new Error("The server answered something that is not a signature record");

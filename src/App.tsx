@@ -1094,11 +1094,15 @@ export function App() {
       );
     });
 
-  const doSignProposal = () =>
+  const doSignProposal = (details?: { readonly signerName?: string; readonly signerTitle?: string }) =>
     run(async () => {
       if (id === undefined) return;
       if (!authorityConfirmed) throw new Error("Tick the authority statement first; nothing was signed.");
-      const answer = await signProposal(id);
+      const answer = await signProposal(id, {
+        signerName: details?.signerName,
+        signerTitle: details?.signerTitle,
+        signerEmail: signedIn?.email,
+      });
       changes.current += 1;
       setDispute(answer.state);
       setAuthorityConfirmed(false);
