@@ -138,12 +138,14 @@ import { DemoRunScreen } from "./screens/DemoRun.tsx";
 import { AuditLogScreen } from "./screens/AuditLog.tsx";
 import { HomeScreen } from "./screens/Home.tsx";
 import { RulesScreen } from "./screens/Rules.tsx";
+import { VerificationScreen } from "./screens/Verification.tsx";
 export { describe } from "./helpers.tsx";
 
 type Route =
   | { readonly kind: "home" }
   | { readonly kind: "walkthrough" }
   | { readonly kind: "demo" }
+  | { readonly kind: "verification" }
   | { readonly kind: "clause" }
   | { readonly kind: "rules"; readonly version?: number; readonly asOf?: string }
   | { readonly kind: "file" }
@@ -157,6 +159,8 @@ const titleFor = (route: Route): string =>
     ? "Walkthrough — Judicalink Settle"
     : route.kind === "demo"
       ? "Demo — Judicalink Settle"
+    : route.kind === "verification"
+      ? "Formal Verification — Judicalink Settle"
     : route.kind === "clause"
       ? "Clause builder — Judicalink Settle"
       : route.kind === "rules"
@@ -191,6 +195,7 @@ const parseRoute = (pathname: string, search: string, hash: string): Route => {
   }
   if (path === "/walkthrough") return { kind: "walkthrough" };
   if (path === "/demo") return { kind: "demo" };
+  if (path === "/verification") return { kind: "verification" };
   if (path === "/clause") return { kind: "clause" };
   if (path === "/rules") {
     const params = new URLSearchParams(search);
@@ -1944,7 +1949,7 @@ export function App() {
     if (basis !== undefined) setFilingBasis(basis);
     navigateTo(path);
   };
-  const isHomeLanding = route.kind === "home" && mcpAuthorizeParams === undefined;
+  const isFullBleed = (route.kind === "home" || route.kind === "verification") && mcpAuthorizeParams === undefined;
   const navLinkClass = (current: boolean) =>
     `rounded-sm no-underline hover:text-white ${current ? "font-semibold text-white underline underline-offset-4" : "text-soft"}`;
   const dropdownTriggerClass = (active: boolean) =>
@@ -1981,7 +1986,7 @@ export function App() {
                 aria-expanded={openMenu === "explore"}
                 aria-haspopup="true"
                 onClick={() => setOpenMenu((m) => (m === "explore" ? undefined : "explore"))}
-                className={dropdownTriggerClass(route.kind === "walkthrough" || route.kind === "demo")}
+                className={dropdownTriggerClass(route.kind === "walkthrough" || route.kind === "demo" || route.kind === "verification")}
               >
                 <span>Explore</span>
                 <svg
@@ -2019,6 +2024,15 @@ export function App() {
                     >
                       <span className="text-[13px] font-semibold text-white">Demo</span>
                       <span className="text-[11.5px] text-faint">Interactive live sandbox (coming soon)</span>
+                    </a>
+                    <a
+                      href="/verification"
+                      aria-current={route.kind === "verification" ? "page" : undefined}
+                      onClick={go("/verification")}
+                      className={dropdownItemClass(route.kind === "verification")}
+                    >
+                      <span className="text-[13px] font-semibold text-white">Formal Verification</span>
+                      <span className="text-[11.5px] text-faint">Process rules checked in VibeStack</span>
                     </a>
                   </div>
                 </div>
@@ -2129,13 +2143,13 @@ export function App() {
       </header>
       <main
         className={
-          isHomeLanding
+          isFullBleed
             ? "flex w-full flex-1 flex-col"
             : "mx-auto flex w-full max-w-wrap flex-1 flex-col gap-7 px-page-x py-page-y max-md:px-4 max-md:py-6"
         }
       >
       {error !== undefined && (
-        <div className={isHomeLanding ? "mx-auto w-full max-w-wrap px-page-x pt-6 max-md:px-4" : ""}>
+        <div className={isFullBleed ? "mx-auto w-full max-w-wrap px-page-x pt-6 max-md:px-4" : ""}>
           <p role="alert" className="rounded-xl border border-respondent-line bg-white px-[18px] py-3.5 text-sm text-[#9c430a]">
             {error}
           </p>
@@ -2173,7 +2187,7 @@ export function App() {
             </p>
             <p className="max-w-[660px] text-sm leading-[1.55] text-muted">
               In the meantime, explore the guided walkthrough to see how two symmetric AI advocates, automated legal citation
-              verification, a neutral settlement evaluation, and an inspectable SHA-256 AI Run Receipt work together.
+              verification, a neutral settlement evaluation, and an inspectable AI Run Receipt work together.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <a
@@ -2200,6 +2214,13 @@ export function App() {
             </div>
           </div>
         </Section>
+      ) : route.kind === "verification" ? (
+        <VerificationScreen
+          onNavigate={(path, basis) => {
+            if (basis !== undefined) setFilingBasis(basis);
+            navigateTo(path);
+          }}
+        />
       ) : route.kind === "clause" ? (
         <ClauseBuilderScreen context={screenContext} onNavigate={navigateTo} />
       ) : route.kind === "rules" ? (
@@ -2382,6 +2403,11 @@ export function App() {
                   </a>
                 </li>
                 <li>
+                  <a href="/verification" onClick={go("/verification")} className="text-soft no-underline transition-colors hover:text-white">
+                    Formal Verification
+                  </a>
+                </li>
+                <li>
                   <a href="/clause" onClick={go("/clause")} className="text-soft no-underline transition-colors hover:text-white">
                     Clause builder
                   </a>
@@ -2433,7 +2459,7 @@ export function App() {
               <a href="/rules" onClick={go("/rules")} className="text-faint no-underline transition-colors hover:text-white">
                 Versioned Platform Rules
               </a>
-              <span>SHA-256 Run Receipts</span>
+              <span>Exportable Run Receipts</span>
               <span>90-day auto-deletion</span>
             </div>
           </div>

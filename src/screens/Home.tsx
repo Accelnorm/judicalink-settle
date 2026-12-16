@@ -190,7 +190,7 @@ function HeroPreviewCard() {
             </span>
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-[0.09em] text-claimant-hi">AI Run Receipt</div>
-              <div className="text-[12px] text-soft">Symmetric conference · SHA-256 sealed</div>
+              <div className="text-[12px] text-soft">Symmetric conference · Tamper-evident receipt</div>
             </div>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-ok/30 bg-ok/15 px-2.5 py-1 text-[11px] font-semibold text-[#8ee3b3]">
@@ -199,25 +199,21 @@ function HeroPreviewCard() {
           </span>
         </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <div className="rounded-xl border border-claimant/30 bg-ink/80 p-3.5">
+        <div className="mt-4 rounded-xl border border-white/12 bg-ink/80 p-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <div className="flex items-center gap-2">
               <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-claimant-hi" />
               <span className="text-[12px] font-semibold text-white">Claimant Advocate AI</span>
             </div>
-            <p className="mt-1.5 text-[11.5px] leading-relaxed text-soft">
-              Identical merits prompt over the shared record. Private limits stay sealed from opposing counsel.
-            </p>
-          </div>
-          <div className="rounded-xl border border-respondent/35 bg-ink/80 p-3.5">
+            <span aria-hidden="true" className="text-[11px] text-faint">↔</span>
             <div className="flex items-center gap-2">
               <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-respondent" />
               <span className="text-[12px] font-semibold text-white">Respondent Advocate AI</span>
             </div>
-            <p className="mt-1.5 text-[11.5px] leading-relaxed text-soft">
-              Identical merits prompt over the shared record. Equal advocacy before neutral drafting begins.
-            </p>
           </div>
+          <p className="mt-2 text-[12px] leading-relaxed text-soft">
+            Identical merits prompt over the shared record. Private limits stay sealed from opposing counsel.
+          </p>
         </div>
 
         <div className="my-3 flex items-center justify-center gap-2 text-[11px] font-medium text-faint">
@@ -251,8 +247,8 @@ function HeroPreviewCard() {
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[11px] text-faint">
-          <span>Model version &amp; prompt digests exportable</span>
-          <span className="font-mono text-soft">sha256: e4f9c2…81a0b7</span>
+          <span>Model version &amp; prompt records exportable</span>
+          <span className="font-medium text-soft">Tamper-evident seal</span>
         </div>
       </div>
     </div>
@@ -368,7 +364,7 @@ const PILLARS = [
   },
   {
     title: "Inspectable Run Receipts",
-    body: "Every proposal exports model versions, SHA-256 record digests, verbatim prompts, and checked citations.",
+    body: "Every proposal exports model versions, tamper-evident record digests, verbatim prompts, and checked citations.",
   },
   {
     title: "Human-Only Binding",
@@ -477,7 +473,7 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
                 </li>
                 <li className="flex items-center gap-2">
                   <span aria-hidden="true" className="text-[#4ade80]">{"\u2713"}</span>
-                  Verifiable SHA-256 receipts
+                  Verifiable run receipts
                 </li>
               </ul>
             </div>
@@ -600,7 +596,7 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
               </span>
               <h3 className="text-[16px] font-semibold text-white">Inspectable AI Run Receipts</h3>
               <p className="text-[14px] leading-relaxed text-soft">
-                Every proposal includes an exportable receipt with the model version, shared-record SHA-256 digests, verbatim merits
+                Every proposal includes an exportable receipt with the model version, tamper-evident record digests, verbatim merits
                 prompts, citation checks, and any leak-check regenerations.
               </p>
             </article>
@@ -612,7 +608,7 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
               <h3 className="text-[16px] font-semibold text-white">Symmetric AI &amp; checked authorities</h3>
               <p className="text-[14px] leading-relaxed text-soft">
                 Both sides get the identical advocate prompt over the shared record alone, every legal citation is checked before display,
-                and both parties receive the same SHA-256-hashed proposal.
+                and both parties receive the exact same sealed proposal.
               </p>
             </article>
 
@@ -637,7 +633,10 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
               <h3 className="text-[16px] font-semibold text-white">Verified process rules (VibeStack)</h3>
               <p className="text-[14px] leading-relaxed text-soft">
                 Core safeguards—locked rules and fees, shared-record-only merits, human-only binding signatures, unbypassable review, and
-                90-day auto-deletion—are mathematically verified in VibeStack and compiled into the engine.
+                90-day auto-deletion—are mathematically verified in VibeStack and compiled into the engine.{" "}
+                <a href="/verification" onClick={go("/verification")} className="font-semibold text-claimant-hi underline underline-offset-2 hover:text-white">
+                  See how VibeStack verification works →
+                </a>
               </p>
             </article>
           </div>
@@ -712,22 +711,21 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
               Bring AI settlement to your next dispute
             </h2>
             <p className="text-[16px] leading-relaxed text-soft">
-              Choose your starting path below—whether triggering a pre-litigation contract clause or referring an active court or
-              arbitration matter.
+              Start an AI settlement conference for a dispute today, or include our contract clause now to prevent costly lawsuits later.
             </p>
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
             <a
               href="/file"
-              onClick={go("/file", "clause")}
+              onClick={go("/file")}
               className="group flex items-center justify-between gap-4 rounded-card border border-white/15 bg-white/8 p-6 text-left text-white no-underline backdrop-blur-xs transition-all hover:border-white/35 hover:bg-white/12"
             >
               <div className="flex flex-col gap-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-claimant-hi">Pre-litigation</span>
-                <span className="font-display text-[26px] leading-tight font-normal text-white">Pre-litigation process</span>
+                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-claimant-hi">Resolve now</span>
+                <span className="font-display text-[26px] leading-tight font-normal text-white">Start a dispute</span>
                 <span className="text-[14px] leading-relaxed text-soft">
-                  Replace an informal dispute resolution conference under a contract clause.
+                  Open an AI settlement conference now—under a contract clause or by mutual agreement.
                 </span>
               </div>
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-ink transition-transform group-hover:translate-x-1">
@@ -736,17 +734,17 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
             </a>
 
             <a
-              href="/file"
-              onClick={go("/file", "invitation")}
+              href="/clause"
+              onClick={go("/clause")}
               className="group flex items-center justify-between gap-4 rounded-card border border-white/15 bg-white/8 p-6 text-left text-white no-underline backdrop-blur-xs transition-all hover:border-white/35 hover:bg-white/12"
             >
               <div className="flex flex-col gap-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-claimant-hi">Active docket</span>
+                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-claimant-hi">Prevent a lawsuit</span>
                 <span className="font-display text-[26px] leading-tight font-normal text-white">
-                  Settlement conference for a live case
+                  Include the clause now
                 </span>
                 <span className="text-[14px] leading-relaxed text-soft">
-                  Refer a pending court or arbitration case by stipulation or court order.
+                  Add a pre-litigation settlement clause to your contracts so future disputes settle before court costs mount.
                 </span>
               </div>
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-ink transition-transform group-hover:translate-x-1">
@@ -756,12 +754,12 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-white/10 pt-6 text-[14px]">
-            <span className="text-faint">Not ready to file yet?</span>
+            <span className="text-faint">Want to explore first?</span>
             <a href="/walkthrough" onClick={go("/walkthrough")} className="font-semibold text-white underline underline-offset-4 hover:text-claimant-hi">
-              Explore the interactive walkthrough
+              Interactive walkthrough
             </a>
-            <a href="/clause" onClick={go("/clause")} className="font-semibold text-white underline underline-offset-4 hover:text-claimant-hi">
-              Build a contract clause
+            <a href="/verification" onClick={go("/verification")} className="font-semibold text-white underline underline-offset-4 hover:text-claimant-hi">
+              Formal Verification
             </a>
             <a href="/rules" onClick={go("/rules")} className="font-semibold text-white underline underline-offset-4 hover:text-claimant-hi">
               Read Platform Rules
