@@ -17,14 +17,13 @@ export function UploadDemoScreen({ context }: { readonly context: ScreenContext 
               <h2 className="text-base font-semibold text-ink">Bring your own documents</h2>
               <Badge variant="default" data-testid="upload-demo-stamp">Coming soon</Badge>
             </div>
-            <p className="max-w-[680px] text-sm leading-[1.55] text-ink-2">
-              Custom document uploads will open once zero-retention, US-only AI data-processing terms are finalized.
-              Uploaded files are encrypted per dispute and deleted automatically within 7 days.
+            <p className="max-w-[620px] text-sm leading-[1.5] text-ink-2">
+              Custom uploads open once zero-retention, US-only AI terms are finalized. Files encrypt per dispute and auto-delete in 7 days.
             </p>
             <p data-testid="upload-switch" className="sr-only">{uploadSwitchText}</p>
           </div>
           <p className="shrink-0 text-xs font-medium text-muted">
-            Try any of the 3 sample disputes above in the meantime.
+            Try a sample dispute above.
           </p>
         </Card>
       </Section>

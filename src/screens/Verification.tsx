@@ -20,18 +20,18 @@ interface SafeguardCard {
 const HOW_STEPS: readonly HowStep[] = [
   {
     number: "01",
-    title: "Written as clear rules",
-    body: "Every step of a conference—from privacy to signing and deletion—is written down as a plain, specific rule.",
+    title: "Written as rules",
+    body: "Privacy, signing, and deletion rules are written as explicit specs.",
   },
   {
     number: "02",
     title: "Checked in VibeStack",
-    body: "VibeStack tests those rules automatically to make sure key safeguards cannot be skipped or broken.",
+    body: "VibeStack automatically verifies safeguards cannot be bypassed.",
   },
   {
     number: "03",
     title: "Built into the software",
-    body: "Those checked rules run the platform directly, and every conference keeps a tamper-evident receipt of what happened.",
+    body: "Checked rules run the platform and seal a receipt for every case.",
   },
 ];
 
@@ -39,69 +39,63 @@ const SAFEGUARD_CARDS: readonly SafeguardCard[] = [
   {
     title: "Equal AI for both sides",
     points: [
-      "Both sides get the exact same AI setup and model over the shared file.",
-      "Legal citations are checked before they are shown—failed checks never pass.",
-      "On disputes over $1M with cross-check on, a large gap between two models goes to a human reviewer.",
+      "Identical AI setup and model over the shared file.",
+      "Citations are checked before display; >$1M model gaps escalate to a human.",
     ],
     iconPath: "M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z",
   },
   {
     title: "Strict privacy walls",
     points: [
-      "Neither side can ever see the other party's confidential notes.",
-      "The core settlement figure rests on the shared file alone.",
-      "Private walk-away limits stay secret—parties learn only whether a proposal fits inside both.",
+      "Confidential memos stay hidden from the opposing side.",
+      "Private limits stay secret; merits rest on the shared file alone.",
     ],
     iconPath: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
   },
   {
     title: "Humans stay in control",
     points: [
-      "A settlement binds only when every party signs the exact same version.",
-      "When human review is on, a proposal cannot be sent until a licensed neutral approves it.",
-      "Demo disputes can never become binding.",
+      "Binds only when every party signs the exact same version.",
+      "Required human review cannot be skipped; demos never bind.",
     ],
     iconPath: "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
   },
   {
     title: "Locked rules & flat fees",
     points: [
-      "The Platform Rules version in effect when you file never changes mid-dispute.",
-      "Flat fees are set up front and never depend on the settlement outcome.",
-      "If the other side chooses not to join, their unpaid share is never a debt.",
+      "Rules locked at filing never change mid-dispute.",
+      "Flat upfront fees, never tied to outcomes; non-joining parties owe nothing.",
     ],
     iconPath: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5",
   },
   {
     title: "Data safety & auto-deletion",
     points: [
-      "AI providers run on real disputes only after zero-retention, US-only terms are confirmed.",
-      "Dispute files auto-delete 90 days after close unless both sides ask to keep them (7 days for demos).",
-      "Activity logs are kept for 7 years without storing any deleted document contents.",
+      "Real disputes run only under zero-retention, US-only AI terms.",
+      "Files auto-delete after 90 days (7 days for demos); logs exclude file contents.",
     ],
     iconPath: "M12 6v6l4 2M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z",
   },
   {
     title: "Safe software connections",
     points: [
-      "External tools and AI assistants can help prepare a case, not cross human-only lines.",
-      "Only a signed-in person can set private limits or sign a binding agreement.",
-      "Either side can cleanly close or release a dispute at the deadline or by written notice.",
+      "External tools and AI assistants can prepare cases, not bind parties.",
+      "Only a signed-in person can set limits or sign; either side can release.",
     ],
     iconPath: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
   },
 ];
 
 const BUILT_IN_TODAY: readonly string[] = [
-  "Who can see which documents, and when files are deleted.",
-  "Equal AI setup for both sides and checked legal citations.",
-  "Mutual signing, human review gates, locked rules, and flat fees.",
+  "Document privacy walls and 90-day auto-deletion.",
+  "Equal AI setup for both sides and checked citations.",
+  "Mutual signing, review gates, locked rules, and flat fees.",
 ];
 
 const OUTSIDE_VERIFICATION: readonly string[] = [
-  "The quality of the AI's reasoning—addressed through equal advocacy, citation checks, and human neutral review.",
-  "Independent proof of third-party AI servers—planned next via verifiable execution proofs.",
-  "Legal advice—your own lawyer should always review any proposal or contract clause before signing.",
+  "AI reasoning quality—addressed via equal advocacy, citation checks, and human review.",
+  "Third-party AI servers—independent execution proofs planned next.",
+  "Legal advice—have your lawyer review any proposal or clause.",
 ];
 
 function CardIcon({ d }: { readonly d: string }) {
@@ -143,10 +137,9 @@ export function VerificationScreen({ onNavigate }: VerificationScreenProps) {
             Fair process rules built into the software, not just fine print.
           </h1>
 
-          <p className="max-w-[620px] text-[16px] leading-[1.6] text-soft sm:text-[17.5px]">
-            Most platforms promise fair handling in a Terms of Service document and ask you to take their word for it. Judicalink Settle
-            checks its core rules in <strong className="font-semibold text-white">VibeStack</strong> and enforces them directly in how the
-            platform runs.
+          <p className="max-w-[580px] text-[16px] leading-[1.55] text-soft sm:text-[17px]">
+            Core process rules are checked in <strong className="font-semibold text-white">VibeStack</strong> and enforced directly by the
+            software—not just promised in Terms of Service.
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -288,8 +281,8 @@ export function VerificationScreen({ onNavigate }: VerificationScreenProps) {
                 <h2 className="font-display text-[28px] leading-[1.1] font-normal tracking-[-0.015em] text-white sm:text-[36px]">
                   See the verified process in action
                 </h2>
-                <p className="text-[14.5px] leading-relaxed text-soft">
-                  Try the guided walkthrough, inspect the Platform Rules, or start a settlement conference.
+                <p className="text-[14px] leading-relaxed text-soft">
+                  Try the walkthrough, read the Platform Rules, or start a conference.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">

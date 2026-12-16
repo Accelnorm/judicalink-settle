@@ -9,9 +9,9 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
     <>
       <Section label="Account and filing" className="flex flex-col gap-4" title="File a real dispute" titleLevel={titleLevel}>
         <Eyebrow>Real dispute</Eyebrow>
-        <p>
-          {rulesVersion !== undefined ? `Platform Rules v${rulesVersion} are in force; a filing pins the version in force and it never changes. ` : ""}
-          Covers term sheet and SAFE disputes as well as B2B commercial contracts (MSA, SaaS, services) between US parties.
+        <p className="text-sm text-ink-2">
+          {rulesVersion !== undefined ? `Platform Rules v${rulesVersion} locked at filing. ` : ""}
+          For US term sheet, SAFE, MSA, SaaS, and services disputes.
         </p>
         <Steps
           label="Filing progress"
@@ -110,7 +110,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
               </Field>
               <Field htmlFor="respondent-email" label="Other party&apos;s email (optional)"><input id="respondent-email" type="email" className={controlClass} value={respondentEmail} onChange={(e) => setRespondentEmail(e.target.value)} />
               </Field>
-              <Field htmlFor="claimant-name" label="Your name (optional, for the neutral conflict check)"><input id="claimant-name" type="text" className={controlClass} value={claimantName} onChange={(e) => setClaimantName(e.target.value)} />
+              <Field htmlFor="claimant-name" label="Your name (optional)"><input id="claimant-name" type="text" className={controlClass} value={claimantName} onChange={(e) => setClaimantName(e.target.value)} />
               </Field>
               <Field htmlFor="claimant-company" label="Your company (optional)"><input id="claimant-company" type="text" className={controlClass} value={claimantCompany} onChange={(e) => setClaimantCompany(e.target.value)} />
               </Field>
@@ -138,13 +138,13 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
             </div>
             {filingBasis === "clause" && (
               <div className="flex flex-wrap items-end gap-3">
-                <Field htmlFor="contract-file" label="Contract (upload)"><input id="contract-file" type="file" className="text-sm font-normal" accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.docx" onChange={(e) => setContractFile(e.target.files?.[0])} />
+                <Field htmlFor="contract-file" label="Contract"><input id="contract-file" type="file" className="text-sm font-normal" accept=".pdf,.txt,.md,.csv,.json,.html,.htm,.docx" onChange={(e) => setContractFile(e.target.files?.[0])} />
                 </Field>
-                <Field htmlFor="clause-reference" label="Identify the clause (number or words)"><input id="clause-reference" type="text" className={controlClass} value={clauseReference} onChange={(e) => setClauseReference(e.target.value)} />
+                <Field htmlFor="clause-reference" label="Clause reference"><input id="clause-reference" type="text" className={controlClass} value={clauseReference} onChange={(e) => setClauseReference(e.target.value)} />
                 </Field>
                 <Field htmlFor="filing-mode" label="Resolution type"><select id="filing-mode" className={controlClass} value={filingMode} onChange={(e) => setFilingMode(e.target.value === "ModeD" ? "ModeD" : "ModeB")}>
-                    <option value="ModeB">Settlement proposal: binding when both parties sign</option>
-                    <option value="ModeD">Arbitrator award: adopted and signed by a human arbitrator</option>
+                    <option value="ModeB">Settlement proposal (both sign)</option>
+                    <option value="ModeD">Arbitrator award (human arbitrator)</option>
                   </select>
                 </Field>
                 <label className="flex items-start gap-2" htmlFor="filing-cost-penalty">
@@ -156,29 +156,29 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
                     checked={filingCostPenalty}
                     onChange={(e) => setFilingCostPenalty(e.target.checked)}
                   />
-                  <span>The clause opted into the cost penalty</span>
+                  <span>Cost penalty enabled</span>
                 </label>
-                <Field htmlFor="filing-fee-allocation" label="The clause allocates the fee"><select id="filing-fee-allocation" className={controlClass} value={filingFeeAllocation} onChange={(e) => setFilingFeeAllocation(e.target.value)}>
+                <Field htmlFor="filing-fee-allocation" label="Fee split"><select id="filing-fee-allocation" className={controlClass} value={filingFeeAllocation} onChange={(e) => setFilingFeeAllocation(e.target.value)}>
                     <option value="50">Split 50/50</option>
-                    <option value="100">Claimant pays all of it</option>
-                    <option value="0">Respondent pays all of it</option>
+                    <option value="100">Claimant pays all</option>
+                    <option value="0">Respondent pays all</option>
                   </select>
                 </Field>
-                <Field htmlFor="filing-clause-model" label="The clause names the model"><select id="filing-clause-model" className={controlClass} value={filingClauseModel} onChange={(e) => setFilingClauseModel(e.target.value === "Claude" || e.target.value === "Gemini" ? e.target.value : "DefaultModel")}>
-                    <option value="DefaultModel">No model named (the default applies)</option>
+                <Field htmlFor="filing-clause-model" label="AI model"><select id="filing-clause-model" className={controlClass} value={filingClauseModel} onChange={(e) => setFilingClauseModel(e.target.value === "Claude" || e.target.value === "Gemini" ? e.target.value : "DefaultModel")}>
+                    <option value="DefaultModel">Default (Claude)</option>
                     <option value="Claude">Claude</option>
                     <option value="Gemini">Gemini</option>
                   </select>
                 </Field>
-                <Field htmlFor="filing-review" label="The clause&apos;s review setting"><select id="filing-review" className={controlClass} value={filingReview} onChange={(e) => setFilingReview(e.target.value === "ReviewAlways" || e.target.value === "ReviewOff" ? e.target.value : "ReviewAsRequired")}>
-                    <option value="ReviewAsRequired">As the Platform Rules require</option>
+                <Field htmlFor="filing-review" label="Human review"><select id="filing-review" className={controlClass} value={filingReview} onChange={(e) => setFilingReview(e.target.value === "ReviewAlways" || e.target.value === "ReviewOff" ? e.target.value : "ReviewAsRequired")}>
+                    <option value="ReviewAsRequired">Per Platform Rules</option>
                     <option value="ReviewAlways">Always required</option>
-                    <option value="ReviewOff">Off under the clause</option>
+                    <option value="ReviewOff">Off under clause</option>
                   </select>
                 </Field>
                 <Field htmlFor="filing-seat" label="Seat / governing law"><select id="filing-seat" className={controlClass} value={filingSeat} onChange={(e) => setFilingSeat(e.target.value)}>
-                    <option value="New York">New York (the default seat)</option>
-                    <option value="California">California (restricted for arbitrator awards)</option>
+                    <option value="New York">New York (default)</option>
+                    <option value="California">California (restricted for awards)</option>
                   </select>
                 </Field>
                 {filingSeat === "California" && filingMode === "ModeD" && (
@@ -191,7 +191,7 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
                       checked={filingCaSafeguards}
                       onChange={(e) => setFilingCaSafeguards(e.target.checked)}
                     />
-                    <span>California safeguards (SB 574): the arbitrator must confirm they decide personally, and AI use is disclosed to the parties. Without this, a California arbitrator-award filing is refused.</span>
+                    <span>California SB 574 safeguards: arbitrator decides personally and AI use is disclosed.</span>
                   </label>
                 )}
               </div>
@@ -253,10 +253,8 @@ export function FilingScreen({ context, titleLevel = 2 }: { readonly context: Sc
             <summary className="cursor-pointer text-sm font-medium text-ink-2">Developer &amp; API access (personal access tokens)</summary>
             <div aria-label="Personal access tokens" className="mt-4 flex flex-col gap-3">
               <h3 className="font-display text-[26px] leading-tight font-normal">Personal access tokens for your software</h3>
-              <p className="text-sm">
-                A token acts only as you, in your party role, scoped to the disputes you choose (or all of yours), read-only or read-write. It is
-                shown once and stored only as a hash. Acts that bind you, pay, or set your private limit still need you in the web app. Tokens an AI
-                assistant received when you approved it (OAuth) are listed here too and revoked here, in the same place.
+              <p className="text-sm text-ink-2">
+                Scoped to your role and chosen disputes. Shown once. Payments, private limits, and binding signatures still require you in the web app. OAuth tokens appear here too.
               </p>
               <div className="flex flex-wrap items-end gap-3">
                 <Field htmlFor="token-name" label="Token name"><input id="token-name" className={controlClass} value={tokenName} onChange={(e) => setTokenName(e.target.value)} />

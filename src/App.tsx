@@ -29,9 +29,11 @@ import {
   loadDevInbox,
   loadMe,
   loadRespondentNotices,
+  loadPromptsCatalog,
   loadRulesCatalog,
   loadRulesVersion,
   type PlatformRulesCatalog,
+  type PromptSetCatalog,
   loadUploadStatus,
   logIn,
   logOut,
@@ -117,7 +119,7 @@ import { demoCase, type DemoCase } from "./demo.ts";
 import { steps, type Step } from "./lifecycle.ts";
 import { NOTICE_TEXT } from "./uploads.ts";
 
-import { disputeSteps, fileBase64, stage } from "./helpers.tsx";
+import { disputeSteps, fileBase64, money, stage } from "./helpers.tsx";
 import type { ScreenContext } from "./appContext.ts";
 import { HumanStepScreen } from "./screens/HumanStep.tsx";
 import { AiAssistantApprovalScreen } from "./screens/AiAssistantApproval.tsx";
@@ -136,6 +138,7 @@ import { NeutralChoiceScreen } from "./screens/NeutralChoice.tsx";
 import { ReviewQueueScreen } from "./screens/ReviewQueue.tsx";
 import { DemoRunScreen } from "./screens/DemoRun.tsx";
 import { AuditLogScreen } from "./screens/AuditLog.tsx";
+import { AiTransparencyScreen } from "./screens/AiTransparency.tsx";
 import { HomeScreen } from "./screens/Home.tsx";
 import { RulesScreen } from "./screens/Rules.tsx";
 import { VerificationScreen } from "./screens/Verification.tsx";
@@ -148,6 +151,7 @@ type Route =
   | { readonly kind: "verification" }
   | { readonly kind: "clause" }
   | { readonly kind: "rules"; readonly version?: number; readonly asOf?: string }
+  | { readonly kind: "ai-transparency"; readonly version?: number; readonly asOf?: string }
   | { readonly kind: "file" }
   | { readonly kind: "review" }
   | { readonly kind: "dispute"; readonly id: string }
@@ -167,6 +171,10 @@ const titleFor = (route: Route): string =>
         ? route.version !== undefined
           ? `Platform Rules v${route.version} — Judicalink Settle`
           : "Platform Rules — Judicalink Settle"
+        : route.kind === "ai-transparency"
+          ? route.version !== undefined
+            ? `AI Transparency (Prompts v${route.version}) — Judicalink Settle`
+            : "AI Transparency — Judicalink Settle"
         : route.kind === "file"
           ? "Settle with AI — Judicalink Settle"
           : route.kind === "review"
@@ -212,6 +220,22 @@ const parseRoute = (pathname: string, search: string, hash: string): Route => {
   const rulesVersionMatch = /^\/rules\/v?(\d+)$/.exec(path);
   if (rulesVersionMatch !== null && Number(rulesVersionMatch[1]) > 0) {
     return { kind: "rules", version: Number(rulesVersionMatch[1]) };
+  }
+  if (path === "/ai-transparency" || path === "/prompts") {
+    const params = new URLSearchParams(search);
+    const vRaw = params.get("version");
+    const asOfRaw = params.get("asOf")?.trim();
+    if (vRaw !== null && /^\d+$/.test(vRaw) && Number(vRaw) > 0) {
+      return { kind: "ai-transparency", version: Number(vRaw) };
+    }
+    if (asOfRaw !== undefined && asOfRaw !== "") {
+      return { kind: "ai-transparency", asOf: asOfRaw };
+    }
+    return { kind: "ai-transparency" };
+  }
+  const promptsVersionMatch = /^\/prompts\/v?(\d+)$/.exec(path);
+  if (promptsVersionMatch !== null && Number(promptsVersionMatch[1]) > 0) {
+    return { kind: "ai-transparency", version: Number(promptsVersionMatch[1]) };
   }
   if (path === "/file") return { kind: "file" };
   if (path === "/review") return { kind: "review" };
@@ -344,6 +368,7 @@ export function App() {
   const [builderReview, setBuilderReview] = useState<ReviewSetting>("ReviewAsRequired");
   const [clauseCopied, setClauseCopied] = useState<string>();
   const [rulesCatalog, setRulesCatalog] = useState<PlatformRulesCatalog>();
+  const [promptsCatalog, setPromptsCatalog] = useState<PromptSetCatalog>();
   const [rulesText, setRulesText] = useState<PublishedRulesText>();
   const [filingSeat, setFilingSeat] = useState("New York");
   const [filingCaSafeguards, setFilingCaSafeguards] = useState(false);
@@ -553,6 +578,13 @@ export function App() {
         setRulesVersion(catalog.inForceVersion);
         const current = catalog.versions.find((item) => item.version === catalog.inForceVersion);
         if (current !== undefined) setRulesText(current);
+      },
+      () => undefined,
+    );
+    loadPromptsCatalog().then(
+      (catalog) => {
+        if (changes.current !== before || catalog === undefined) return;
+        setPromptsCatalog(catalog);
       },
       () => undefined,
     );
@@ -1986,7 +2018,7 @@ export function App() {
                 aria-expanded={openMenu === "explore"}
                 aria-haspopup="true"
                 onClick={() => setOpenMenu((m) => (m === "explore" ? undefined : "explore"))}
-                className={dropdownTriggerClass(route.kind === "walkthrough" || route.kind === "demo" || route.kind === "verification")}
+                className={dropdownTriggerClass(route.kind === "walkthrough" || route.kind === "demo" || route.kind === "verification" || route.kind === "ai-transparency")}
               >
                 <span>Explore</span>
                 <svg
@@ -2033,6 +2065,15 @@ export function App() {
                     >
                       <span className="text-[13px] font-semibold text-white">Formal Verification</span>
                       <span className="text-[11.5px] text-faint">Process rules checked in VibeStack</span>
+                    </a>
+                    <a
+                      href="/ai-transparency"
+                      aria-current={route.kind === "ai-transparency" ? "page" : undefined}
+                      onClick={go("/ai-transparency")}
+                      className={dropdownItemClass(route.kind === "ai-transparency")}
+                    >
+                      <span className="text-[13px] font-semibold text-white">AI Transparency</span>
+                      <span className="text-[11.5px] text-faint">Run receipts, prompts &amp; verifiability</span>
                     </a>
                   </div>
                 </div>
@@ -2181,13 +2222,8 @@ export function App() {
               <Badge variant="default">Coming soon</Badge>
             </div>
             <h1 className="font-display text-m leading-[1.06] sm:text-l">Live Demo</h1>
-            <p className="max-w-[660px] text-lede leading-[1.55] text-ink-2">
-              An interactive sandbox where you can test real end-to-end dispute workflows with your own documents is coming soon,
-              once zero-retention, US-only AI data-processing terms are finalized.
-            </p>
-            <p className="max-w-[660px] text-sm leading-[1.55] text-muted">
-              In the meantime, explore the guided walkthrough to see how two symmetric AI advocates, automated legal citation
-              verification, a neutral settlement evaluation, and an inspectable AI Run Receipt work together.
+            <p className="max-w-[600px] text-lede leading-[1.5] text-ink-2">
+              An interactive sandbox for your own documents opens once zero-retention, US-only AI terms are finalized. Try the walkthrough in the meantime.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <a
@@ -2225,6 +2261,8 @@ export function App() {
         <ClauseBuilderScreen context={screenContext} onNavigate={navigateTo} />
       ) : route.kind === "rules" ? (
         <RulesScreen catalog={rulesCatalog} selectedVersion={route.version} asOf={route.asOf} onNavigate={navigateTo} />
+      ) : route.kind === "ai-transparency" ? (
+        <AiTransparencyScreen catalog={promptsCatalog} selectedVersion={route.version} asOf={route.asOf} onNavigate={navigateTo} />
       ) : route.kind === "file" ? (
         <FilingScreen context={screenContext} titleLevel={1} />
       ) : route.kind === "review" ? (
@@ -2267,25 +2305,49 @@ export function App() {
             <>
           {!(dispute.demo && demoRun !== undefined) && (
             <Section label="State" id="dispute-state" className={panel}>
-              <p className="flex flex-wrap items-baseline gap-2">
-                <Eyebrow>Dispute</Eyebrow> <code className="text-[13px] break-all text-ink-2" data-testid="dispute-id">{id}</code>
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex flex-wrap items-baseline gap-2">
+                  <Eyebrow>Dispute reference</Eyebrow>
+                  <code className="text-[12px] break-all text-muted" data-testid="dispute-id">{id}</code>
+                </p>
+                <Badge variant={dispute.phase === "Settled" || dispute.phase === "Awarded" ? "ok" : dispute.phase === "Released" ? "warn" : "claimant"}>
+                  <span data-testid="stage">{stage(dispute)}</span>
+                  <span className="sr-only"> (<code data-testid="phase">{dispute.phase}</code>)</span>
+                </Badge>
+              </div>
               {!dispute.demo && dispute.phase !== "Draft" && myRole !== undefined && (
                 <Steps
                   label="Dispute progress"
                   steps={disputeSteps(dispute, myRole === "respondent" ? "Respondent" : "Claimant")}
                 />
               )}
-              <p>
-                Stage: <strong data-testid="stage">{stage(dispute)}</strong> (phase <code data-testid="phase">{dispute.phase}</code>)
-              </p>
-              <p>
-                Fee per party: {dispute.fee === QUOTED ? "quoted (over $5M)" : dispute.fee}; proposal version: {dispute.current.version}; signatures:{" "}
-                {dispute.signatures.join(", ") || "none"}
-              </p>
+              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border border-line bg-paper/70 px-3.5 py-2.5">
+                  <dt className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">Status</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-ink">{stage(dispute)}</dd>
+                </div>
+                <div className="rounded-xl border border-line bg-paper/70 px-3.5 py-2.5">
+                  <dt className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">Fee per party</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-ink">
+                    {dispute.fee === QUOTED ? "Quoted (over $5M)" : dispute.fee === 0 ? "No fee set" : money(dispute.fee)}
+                  </dd>
+                </div>
+                <div className="rounded-xl border border-line bg-paper/70 px-3.5 py-2.5">
+                  <dt className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">Proposal</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-ink">
+                    {dispute.current.version === 0 ? "Not issued yet" : `Version ${dispute.current.version}`}
+                  </dd>
+                </div>
+                <div className="rounded-xl border border-line bg-paper/70 px-3.5 py-2.5">
+                  <dt className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">Signatures</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-ink">
+                    {dispute.signatures.length === 0 ? "None yet" : dispute.signatures.join(", ")}
+                  </dd>
+                </div>
+              </dl>
               {dispute.demo && (
                 <Badge variant="warn" data-testid="demo-stamp">
-                  <strong>Demo, not a proposal.</strong> Nothing in this demo can bind anyone, and signing is not offered in a demo dispute.
+                  <strong>Sample run · non-binding.</strong> Nothing in this sample dispute can bind anyone, and signing is not offered.
                 </Badge>
               )}
             </Section>
@@ -2310,18 +2372,23 @@ export function App() {
           <ReviewQueueScreen context={screenContext} />
           <DemoRunScreen context={screenContext} onNavigate={navigateTo} />
           {!dispute.demo && (
-            <Section label="Events" className="flex flex-row flex-wrap gap-2 rounded-card border border-line bg-card p-6 shadow-card sm:p-8">
-              {shownSteps.map((step) => (
-                <Button
-                  key={step.label}
-                  type="button"
-                  disabled={busy || !enabled(dispute, step.event, step.by)}
-                  onClick={() => void take(step)}
-                >
-                  {step.label} ({step.by.toLowerCase()})
-                </Button>
-              ))}
-            </Section>
+            <details className="rounded-card border border-line bg-card p-5 shadow-card">
+              <summary className="cursor-pointer text-sm font-semibold text-ink-2">
+                Advanced state transitions (developer controls)
+              </summary>
+              <Section label="Events" className="mt-4 flex flex-row flex-wrap gap-2">
+                {shownSteps.map((step) => (
+                  <Button
+                    key={step.label}
+                    type="button"
+                    disabled={busy || !enabled(dispute, step.event, step.by)}
+                    onClick={() => void take(step)}
+                  >
+                    {step.label} ({step.by.toLowerCase()})
+                  </Button>
+                ))}
+              </Section>
+            </details>
           )}
           {dispute.demo ? (
             <details className="rounded-card border border-line bg-card p-5 shadow-card">
@@ -2374,9 +2441,8 @@ export function App() {
                 </svg>
                 Judicalink Settle
               </a>
-              <p className="max-w-[320px] text-[13px] leading-relaxed text-soft">
-                Automated AI settlement conferences for US commercial and investment disputes—symmetric advocacy, neutral evaluation, and
-                human-only binding signatures.
+              <p className="max-w-[300px] text-[13px] leading-relaxed text-soft">
+                Automated AI settlement conferences for US commercial disputes. Equal AI advocacy, human-only binding signatures.
               </p>
               <span className="inline-flex w-fit items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[12px] font-medium text-soft">
                 <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-ok" />
@@ -2417,6 +2483,11 @@ export function App() {
                     Platform Rules
                   </a>
                 </li>
+                <li>
+                  <a href="/ai-transparency" onClick={go("/ai-transparency")} className="text-soft no-underline transition-colors hover:text-white">
+                    AI Transparency
+                  </a>
+                </li>
               </ul>
             </div>
 
@@ -2444,11 +2515,7 @@ export function App() {
             <div className="flex flex-col gap-3 lg:col-span-3">
               <h2 className="text-[11px] font-semibold uppercase tracking-[0.1em] text-faint">Disclosures</h2>
               <p className="text-[12px] leading-relaxed text-faint">
-                Judicalink Settle is not a law firm, does not provide legal advice, and does not represent either side. Draft contract
-                clauses should be reviewed by counsel before use.
-              </p>
-              <p className="text-[12px] leading-relaxed text-faint">
-                Settlement proposals bind only when every party signs the same version.
+                Not a law firm or legal advice. Draft clauses require counsel review. Proposals bind only when every party signs the same version.
               </p>
             </div>
           </div>

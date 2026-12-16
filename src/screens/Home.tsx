@@ -356,52 +356,52 @@ const FILED_AFTER: readonly FlowStep[] = [
 const PILLARS = [
   {
     title: "Symmetric AI Advocacy",
-    body: "Both sides receive the identical AI advocate process over the shared record before any neutral proposal is drafted.",
+    body: "Both sides get the identical AI advocate over the shared record.",
   },
   {
     title: "Three-Tier Confidentiality",
-    body: "Shared exhibits, confidential memos, and private settlement limits remain strictly partitioned.",
+    body: "Shared exhibits, confidential memos, and private limits stay separated.",
   },
   {
     title: "Inspectable Run Receipts",
-    body: "Every proposal exports model versions, tamper-evident record digests, verbatim prompts, and checked citations.",
+    body: "Exportable model versions, verbatim prompts, and checked citations.",
   },
   {
     title: "Human-Only Binding",
-    body: "Proposals bind only when every party signs the same version. Arbitrator awards require human adoption.",
+    body: "Binds only when every party signs, or a human arbitrator adopts it.",
   },
 ] as const;
 
 const PROCESS_STEPS = [
   {
     number: "01",
-    title: "Start pre-litigation or refer a live case",
-    body: "Begin under a contract clause, or invite opposing counsel to an AI settlement conference for a pending court or arbitration matter.",
+    title: "Start or refer a dispute",
+    body: "Trigger a contract clause or invite opposing counsel from a live case.",
   },
   {
     number: "02",
     title: "Notify, join, and fund",
-    body: "The other side receives formal notice, acknowledges it, and pays its share alongside the initiating party. No AI run starts on a real matter until required shares are paid.",
+    body: "The other side joins and pays its flat share before any AI run starts.",
   },
   {
     number: "03",
-    title: "Submit the record in three tiers",
-    body: "Each side uploads shared contracts, pleadings, or exhibits, plus optional confidential material and private settlement limits visible only to the neutral step.",
+    title: "Upload in three tiers",
+    body: "Submit shared exhibits, optional confidential memos, and private limits.",
   },
   {
     number: "04",
-    title: "Run symmetric advocates and the neutral step",
-    body: "Both sides' cases are built with the exact same advocate process over the shared record before the neutral step drafts a reasoned settlement proposal.",
+    title: "Run advocates and neutral",
+    body: "Equal AI advocates argue each side before the neutral drafts a proposal.",
   },
   {
     number: "05",
-    title: "Human review where required",
-    body: "When rules require human review, no proposal is delivered until a reviewer approves it. For an arbitrator award, the draft waits for the named human arbitrator to adopt it.",
+    title: "Human review if required",
+    body: "A licensed neutral approves required proposals; arbitrators adopt awards.",
   },
   {
     number: "06",
-    title: "Sign to settle, or move on",
-    body: "A settlement proposal binds only when every party signs the same version. At the deadline—or upon written notice of failure—the conference closes and each side is free to proceed.",
+    title: "Sign or move on",
+    body: "Binds only if every party signs the same version. Otherwise, the case releases.",
   },
 ] as const;
 
@@ -431,9 +431,8 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
                 Fair settlements, before court costs mount.
               </h1>
 
-              <p className="max-w-[560px] text-[17px] leading-[1.6] text-soft">
-                An automated settlement conference for commercial disputes—replacing informal pre-litigation meetings or running a
-                confidential conference for a live case. Both sides receive identical AI advocacy before a neutral proposal is drafted.
+              <p className="max-w-[520px] text-[17px] leading-[1.55] text-soft">
+                Automated settlement conferences for commercial disputes. Equal AI advocacy for both sides, followed by a reasoned neutral proposal.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -450,32 +449,17 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
                   onClick={go("/walkthrough")}
                   className="inline-flex min-h-12 items-center justify-center rounded-btn border border-night-line bg-night-2 px-5 py-3 text-[15px] font-semibold text-white no-underline transition-colors hover:border-soft hover:bg-[#242942]"
                 >
-                  Interactive walkthrough
+                  Walkthrough
                 </a>
                 <a
                   href="/clause"
                   onClick={go("/clause")}
                   className="inline-flex min-h-11 items-center gap-1.5 px-2 text-[14px] font-semibold text-claimant-hi no-underline hover:text-white"
                 >
-                  <span>Build a contract clause</span>
+                  <span>Build a clause</span>
                   <ArrowRightIcon />
                 </a>
               </div>
-
-              <ul className="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-5 text-[13px] text-soft">
-                <li className="flex items-center gap-2">
-                  <span aria-hidden="true" className="text-[#4ade80]">{"\u2713"}</span>
-                  Symmetric AI advocates
-                </li>
-                <li className="flex items-center gap-2">
-                  <span aria-hidden="true" className="text-[#4ade80]">{"\u2713"}</span>
-                  Human-only binding signatures
-                </li>
-                <li className="flex items-center gap-2">
-                  <span aria-hidden="true" className="text-[#4ade80]">{"\u2713"}</span>
-                  Verifiable run receipts
-                </li>
-              </ul>
             </div>
 
             <div className="lg:col-span-6">
@@ -498,29 +482,25 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
         </div>
       </section>
 
-      <section aria-label="Use cases" className="bg-paper py-16 sm:py-20">
-        <div className={`${containerClass} flex flex-col gap-10`}>
-          <div className="flex flex-col gap-2.5 max-w-[680px]">
-            <Eyebrow>Two ways to use Judicalink Settle</Eyebrow>
-            <h2 className="font-display text-[34px] leading-[1.08] font-normal tracking-[-0.015em] text-ink sm:text-[44px]">
-              Built for pre-litigation clauses and active dockets
+      <section aria-label="Use cases" className="bg-paper py-14 sm:py-16">
+        <div className={`${containerClass} flex flex-col gap-8`}>
+          <div className="flex flex-col gap-2 max-w-[640px]">
+            <Eyebrow>Use cases</Eyebrow>
+            <h2 className="font-display text-[34px] leading-[1.08] font-normal tracking-[-0.015em] text-ink sm:text-[42px]">
+              Pre-litigation clauses or active dockets
             </h2>
-            <p className="text-[16px] leading-relaxed text-ink-2">
-              Use Judicalink Settle as the first line of defense in commercial contracts, or refer an already-filed matter for a fast,
-              confidential evaluation.
-            </p>
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
             <ComparisonCard
               eyebrow="Pre-litigation"
               heading="Informal Dispute Resolution vs. AI Settlement"
-              beforeTitle="Informal Dispute Resolution Conference"
+              beforeTitle="Informal Dispute Resolution"
               beforeSteps={PRE_LIT_BEFORE}
-              beforeNote="Manual meet-and-confer clauses stall on scheduling and positional posturing with no neutral evaluation."
+              beforeNote="Stalls on scheduling and posturing, with no neutral evaluation."
               afterTitle="AI Settlement Conference"
               afterSteps={PRE_LIT_AFTER}
-              afterNote="Automates the pre-litigation step on a fixed clock: symmetric AI case-building, confidential tiers, and a reasoned proposal."
+              afterNote="Fixed clock, symmetric AI case-building, and a reasoned proposal."
               ctaLabel="Start a pre-litigation process"
               ctaHref="/file"
               onCtaClick={go("/file", "clause")}
@@ -530,10 +510,10 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
               heading="Settlement Conference vs. Referral to AI Settlement"
               beforeTitle="Traditional Settlement Conference"
               beforeSteps={FILED_BEFORE}
-              beforeNote="Court-annexed MSCs and private mediations wait months into discovery and burn full-day counsel fees."
+              beforeNote="Waits months into discovery and burns full-day counsel fees."
               afterTitle="Referral to AI Settlement"
               afterSteps={FILED_AFTER}
-              afterNote="Refer any pending case by stipulation or court order for a fast, confidential proposal—binding only if every party signs."
+              afterNote="Fast, confidential proposal by stipulation or court order—binds only if both sign."
               ctaLabel="Refer a live case"
               ctaHref="/file"
               onCtaClick={go("/file", "invitation")}
@@ -542,133 +522,121 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
         </div>
       </section>
 
-      <section aria-label="How AI settlement works" className="border-y border-line bg-white py-16 sm:py-20">
-        <div className={`${containerClass} flex flex-col gap-10`}>
-          <div className="flex flex-col gap-2.5 max-w-[680px]">
+      <section aria-label="How AI settlement works" className="border-y border-line bg-white py-14 sm:py-16">
+        <div className={`${containerClass} flex flex-col gap-8`}>
+          <div className="flex flex-col gap-2 max-w-[640px]">
             <Eyebrow>How it works</Eyebrow>
-            <h2 className="font-display text-[34px] leading-[1.08] font-normal tracking-[-0.015em] text-ink sm:text-[44px]">
-              Six structured steps from notice to signature
+            <h2 className="font-display text-[34px] leading-[1.08] font-normal tracking-[-0.015em] text-ink sm:text-[42px]">
+              Six steps from notice to signature
             </h2>
-            <p className="text-[16px] leading-relaxed text-ink-2">
-              Every conference runs on clear procedural rules, transparent funding gates, and a fixed deadline—so neither side gets stuck in
-              endless limbo.
-            </p>
           </div>
 
-          <ol className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+          <ol className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             {PROCESS_STEPS.map((step) => (
-              <li key={step.number} className="flex flex-col gap-3 rounded-card border border-line bg-paper/60 p-6">
-                <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-line-2 bg-white font-mono text-[13px] font-semibold text-claimant">
+              <li key={step.number} className="flex flex-col gap-2.5 rounded-card border border-line bg-paper/60 p-5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line-2 bg-white font-mono text-[12px] font-semibold text-claimant">
                   {step.number}
                 </span>
-                <h3 className="text-[16px] font-semibold leading-snug text-ink">{step.title}</h3>
-                <p className="text-[14px] leading-relaxed text-ink-2">{step.body}</p>
+                <h3 className="text-[15.5px] font-semibold leading-snug text-ink">{step.title}</h3>
+                <p className="text-[13.5px] leading-relaxed text-ink-2">{step.body}</p>
               </li>
             ))}
           </ol>
 
-          <p className="rounded-xl border border-line bg-paper px-5 py-4 text-[13.5px] leading-relaxed text-ink-2">
-            <strong className="text-ink">Non-participation under a clause:</strong> In a clause matter where the other side does not join
-            after proper notice and the joining deadline, the step can proceed without them; any resulting settlement proposal binds nobody.
+          <p className="rounded-xl border border-line bg-paper px-5 py-3.5 text-[13px] leading-relaxed text-ink-2">
+            <strong className="text-ink">Non-participation under a clause:</strong> If the other side does not join after notice, the
+            step can still proceed; any resulting proposal binds nobody.
           </p>
         </div>
       </section>
 
-      <section aria-label="AI transparency and verifiability" className="on-dark bg-ink py-16 text-white sm:py-20">
-        <div className={`${containerClass} flex flex-col gap-10`}>
-          <div className="flex flex-col gap-2.5 max-w-[700px]">
+      <section aria-label="AI transparency and verifiability" className="on-dark bg-ink py-14 text-white sm:py-16">
+        <div className={`${containerClass} flex flex-col gap-8`}>
+          <div className="flex flex-col gap-2 max-w-[660px]">
             <span className="text-eyebrow font-semibold uppercase tracking-[0.08em] text-claimant-hi">
-              AI transparency &amp; verifiability
+              Transparency &amp; verification
             </span>
-            <h2 className="font-display text-[34px] leading-[1.08] font-normal tracking-[-0.015em] text-white sm:text-[44px]">
-              Every run is inspectable, hashed, and formally verified
+            <h2 className="font-display text-[34px] leading-[1.08] font-normal tracking-[-0.015em] text-white sm:text-[42px]">
+              Every run is inspectable and formally verified
             </h2>
-            <p className="text-[16px] leading-relaxed text-soft">
-              Counsel should never have to take an AI process on faith. Judicalink Settle records cryptographic proof of what ran, on which
-              record, and under which version of the rules.
-            </p>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <article className="flex flex-col gap-2.5 rounded-card border border-night-line bg-night-2/85 p-6">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
+            <article className="flex flex-col gap-2 rounded-card border border-night-line bg-night-2/85 p-5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
                 <StepIcon d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5" />
               </span>
-              <h3 className="text-[16px] font-semibold text-white">Inspectable AI Run Receipts</h3>
-              <p className="text-[14px] leading-relaxed text-soft">
-                Every proposal includes an exportable receipt with the model version, tamper-evident record digests, verbatim merits
-                prompts, citation checks, and any leak-check regenerations.
+              <h3 className="text-[15.5px] font-semibold text-white">Inspectable AI Run Receipts</h3>
+              <p className="text-[13.5px] leading-relaxed text-soft">
+                Exportable receipts record model versions, verbatim merits prompts, citation checks, and leak checks.
               </p>
             </article>
 
-            <article className="flex flex-col gap-2.5 rounded-card border border-night-line bg-night-2/85 p-6">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
+            <article className="flex flex-col gap-2 rounded-card border border-night-line bg-night-2/85 p-5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
                 <StepIcon d="M12 3v18M7 21h10M5 7h14M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z" />
               </span>
-              <h3 className="text-[16px] font-semibold text-white">Symmetric AI &amp; checked authorities</h3>
-              <p className="text-[14px] leading-relaxed text-soft">
-                Both sides get the identical advocate prompt over the shared record alone, every legal citation is checked before display,
-                and both parties receive the exact same sealed proposal.
+              <h3 className="text-[15.5px] font-semibold text-white">Symmetric AI &amp; checked citations</h3>
+              <p className="text-[13.5px] leading-relaxed text-soft">
+                Identical advocate prompts over the shared file, automated citation checks, and one sealed proposal for both sides.
               </p>
             </article>
 
-            <article className="flex flex-col gap-2.5 rounded-card border border-night-line bg-night-2/85 p-6">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
+            <article className="flex flex-col gap-2 rounded-card border border-night-line bg-night-2/85 p-5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
                 <StepIcon d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               </span>
-              <h3 className="text-[16px] font-semibold text-white">Versioned rules &amp; cryptographic sealing</h3>
-              <p className="text-[14px] leading-relaxed text-soft">
+              <h3 className="text-[15.5px] font-semibold text-white">Versioned rules &amp; prompts</h3>
+              <p className="text-[13.5px] leading-relaxed text-soft">
                 <a href="/rules" onClick={go("/rules")} className="font-semibold text-claimant-hi underline underline-offset-2 hover:text-white">
                   Platform Rules
                 </a>{" "}
-                are permanently versioned with as-of date lookup. Rejected proposals under a cost-penalty clause can be hashed, RFC 3161
-                timestamped, and optionally anchored on-chain.
+                and{" "}
+                <a href="/prompts" onClick={go("/prompts")} className="font-semibold text-claimant-hi underline underline-offset-2 hover:text-white">
+                  AI Prompt Templates
+                </a>{" "}
+                are permanently versioned and locked at filing. Rejected proposals under cost-penalty clauses can be sealed and timestamped.
               </p>
             </article>
 
-            <article className="flex flex-col gap-2.5 rounded-card border border-night-line bg-night-2/85 p-6">
-              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
+            <article className="flex flex-col gap-2 rounded-card border border-night-line bg-night-2/85 p-5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-claimant/20 text-claimant-hi">
                 <StepIcon d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
               </span>
-              <h3 className="text-[16px] font-semibold text-white">Verified process rules (VibeStack)</h3>
-              <p className="text-[14px] leading-relaxed text-soft">
-                Core safeguards—locked rules and fees, shared-record-only merits, human-only binding signatures, unbypassable review, and
-                90-day auto-deletion—are mathematically verified in VibeStack and compiled into the engine.{" "}
+              <h3 className="text-[15.5px] font-semibold text-white">Verified process rules (VibeStack)</h3>
+              <p className="text-[13.5px] leading-relaxed text-soft">
+                Core safeguards—privacy walls, mutual signing, review gates, and 90-day deletion—are checked in VibeStack.{" "}
                 <a href="/verification" onClick={go("/verification")} className="font-semibold text-claimant-hi underline underline-offset-2 hover:text-white">
-                  See how VibeStack verification works →
+                  How it works →
                 </a>
               </p>
             </article>
           </div>
 
-          <p className="rounded-xl border border-white/10 bg-white/5 px-5 py-4 text-[13px] leading-relaxed text-soft">
-            <strong className="text-white">Planned:</strong> published, version-hashed prompt templates and independent cryptographic
-            execution proofs (verifiable TLS / confidential-computing attestation) so parties can verify model calls without having to trust
-            our servers.
+          <p className="rounded-xl border border-white/10 bg-white/5 px-5 py-3.5 text-[13px] leading-relaxed text-soft">
+            <strong className="text-white">Planned:</strong> verifiable execution proofs so parties can confirm model calls independently.
           </p>
         </div>
       </section>
 
-      <section aria-label="Scope and legal clarity" className="bg-paper py-16 sm:py-20">
-        <div className={`${containerClass} flex flex-col gap-10`}>
+      <section aria-label="Scope and legal clarity" className="bg-paper py-14 sm:py-16">
+        <div className={`${containerClass} flex flex-col gap-8`}>
           <div className="flex flex-col gap-2 max-w-[620px]">
-            <Eyebrow>Scope &amp; legal clarity</Eyebrow>
+            <Eyebrow>Scope &amp; boundaries</Eyebrow>
             <h2 className="font-display text-[34px] leading-[1.08] font-normal tracking-[-0.015em] text-ink sm:text-[42px]">
               Clear boundaries from day one
             </h2>
           </div>
 
           <div className="grid gap-5 lg:grid-cols-3">
-            <section aria-label="What binds, and what does not" className="flex flex-col gap-3 rounded-card border border-line bg-white p-6 shadow-card">
-              <h3 className="font-display text-[24px] leading-tight font-normal text-ink">What binds, and what does not</h3>
-              <ul className="flex list-disc flex-col gap-2.5 pl-5 text-[14px] leading-relaxed text-ink-2">
+            <section aria-label="What binds, and what does not" className="flex flex-col gap-3 rounded-card border border-line bg-white p-5 shadow-card">
+              <h3 className="font-display text-[22px] leading-tight font-normal text-ink">What binds</h3>
+              <ul className="flex list-disc flex-col gap-2 pl-5 text-[13.5px] leading-relaxed text-ink-2">
                 <li>
-                  <strong className="text-ink">Settlement proposal:</strong> binds only when every party signs the same version. One
-                  signature alone does not bind anyone.
+                  <strong className="text-ink">Settlement proposal:</strong> binds only when every party signs the same version.
                 </li>
                 <li>
-                  <strong className="text-ink">Arbitrator award:</strong> party signatures do not bind it; a named human arbitrator reviews,
-                  adopts, and signs the award as their own.
+                  <strong className="text-ink">Arbitrator award:</strong> binds only after a named human arbitrator adopts and signs it.
                 </li>
                 <li>
                   <strong className="text-ink">Demo:</strong> never binds anyone.
@@ -676,24 +644,24 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
               </ul>
             </section>
 
-            <section aria-label="Who this is for" className="flex flex-col justify-between gap-4 rounded-card border border-line bg-white p-6 shadow-card">
+            <section aria-label="Who this is for" className="flex flex-col justify-between gap-3 rounded-card border border-line bg-white p-5 shadow-card">
               <div className="flex flex-col gap-3">
-                <h3 className="font-display text-[24px] leading-tight font-normal text-ink">Who this is for</h3>
-                <ul className="flex list-disc flex-col gap-2.5 pl-5 text-[14px] leading-relaxed text-ink-2">
-                  <li>Transactional counsel drafting contracts or term sheets who want an automated pre-litigation settlement conference.</li>
-                  <li>Litigators, in-house counsel, and parties resolving an active dispute before filing or by referral from a live case.</li>
+                <h3 className="font-display text-[22px] leading-tight font-normal text-ink">Who it&apos;s for</h3>
+                <ul className="flex list-disc flex-col gap-2 pl-5 text-[13.5px] leading-relaxed text-ink-2">
+                  <li>Counsel adding pre-litigation settlement clauses to contracts or term sheets.</li>
+                  <li>Litigators and companies resolving active disputes before or during suit.</li>
                 </ul>
               </div>
-              <p className="border-t border-line pt-3 text-[13px] leading-relaxed text-muted">
-                Available for eligible commercial and investment disputes between US parties.
+              <p className="border-t border-line pt-2.5 text-[12.5px] text-muted">
+                Eligible US commercial and investment disputes.
               </p>
             </section>
 
-            <section aria-label="What this is not" className="flex flex-col gap-3 rounded-card border border-line bg-white p-6 shadow-card">
-              <h3 className="font-display text-[24px] leading-tight font-normal text-ink">What this is not</h3>
-              <ul className="flex list-disc flex-col gap-2.5 pl-5 text-[14px] leading-relaxed text-ink-2">
-                <li>Judicalink Settle is not legal advice, and it does not represent either side.</li>
-                <li>The clause wording offered here is a draft until a lawyer approves it.</li>
+            <section aria-label="What this is not" className="flex flex-col gap-3 rounded-card border border-line bg-white p-5 shadow-card">
+              <h3 className="font-display text-[22px] leading-tight font-normal text-ink">What it&apos;s not</h3>
+              <ul className="flex list-disc flex-col gap-2 pl-5 text-[13.5px] leading-relaxed text-ink-2">
+                <li>Not legal advice, and does not represent either side.</li>
+                <li>Draft clause wording requires lawyer review before use.</li>
               </ul>
             </section>
           </div>
@@ -702,31 +670,26 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
 
       <section
         aria-label="Settle with AI"
-        className="on-dark relative overflow-hidden border-t border-white/10 bg-linear-to-br from-[#0f1222] via-[#151b38] to-[#1e2759] py-16 text-white sm:py-20"
+        className="on-dark relative overflow-hidden border-t border-white/10 bg-linear-to-br from-[#0f1222] via-[#151b38] to-[#1e2759] py-14 text-white sm:py-16"
       >
-        <div className={`${containerClass} flex flex-col gap-8`}>
-          <div className="flex flex-col gap-3 max-w-[680px]">
-            <span className="text-eyebrow font-semibold uppercase tracking-[0.08em] text-claimant-hi">Get started · Settle with AI</span>
-            <h2 className="font-display text-[36px] leading-[1.06] font-normal tracking-[-0.015em] text-white sm:text-[48px]">
+        <div className={`${containerClass} flex flex-col gap-7`}>
+          <div className="flex flex-col gap-2 max-w-[640px]">
+            <span className="text-eyebrow font-semibold uppercase tracking-[0.08em] text-claimant-hi">Get started</span>
+            <h2 className="font-display text-[34px] leading-[1.06] font-normal tracking-[-0.015em] text-white sm:text-[44px]">
               Bring AI settlement to your next dispute
             </h2>
-            <p className="text-[16px] leading-relaxed text-soft">
-              Start an AI settlement conference for a dispute today, or include our contract clause now to prevent costly lawsuits later.
-            </p>
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
             <a
               href="/file"
               onClick={go("/file")}
-              className="group flex items-center justify-between gap-4 rounded-card border border-white/15 bg-white/8 p-6 text-left text-white no-underline backdrop-blur-xs transition-all hover:border-white/35 hover:bg-white/12"
+              className="group flex items-center justify-between gap-4 rounded-card border border-white/15 bg-white/8 p-5 text-left text-white no-underline backdrop-blur-xs transition-all hover:border-white/35 hover:bg-white/12"
             >
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-1">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-claimant-hi">Resolve now</span>
-                <span className="font-display text-[26px] leading-tight font-normal text-white">Start a dispute</span>
-                <span className="text-[14px] leading-relaxed text-soft">
-                  Open an AI settlement conference now—under a contract clause or by mutual agreement.
-                </span>
+                <span className="font-display text-[24px] leading-tight font-normal text-white">Start a dispute</span>
+                <span className="text-[13.5px] text-soft">Open a conference under a clause or by mutual agreement.</span>
               </div>
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-ink transition-transform group-hover:translate-x-1">
                 <ArrowRightIcon />
@@ -736,16 +699,14 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
             <a
               href="/clause"
               onClick={go("/clause")}
-              className="group flex items-center justify-between gap-4 rounded-card border border-white/15 bg-white/8 p-6 text-left text-white no-underline backdrop-blur-xs transition-all hover:border-white/35 hover:bg-white/12"
+              className="group flex items-center justify-between gap-4 rounded-card border border-white/15 bg-white/8 p-5 text-left text-white no-underline backdrop-blur-xs transition-all hover:border-white/35 hover:bg-white/12"
             >
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-1">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-claimant-hi">Prevent a lawsuit</span>
-                <span className="font-display text-[26px] leading-tight font-normal text-white">
+                <span className="font-display text-[24px] leading-tight font-normal text-white">
                   Include the clause now
                 </span>
-                <span className="text-[14px] leading-relaxed text-soft">
-                  Add a pre-litigation settlement clause to your contracts so future disputes settle before court costs mount.
-                </span>
+                <span className="text-[13.5px] text-soft">Add a pre-litigation clause to your contracts.</span>
               </div>
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-ink transition-transform group-hover:translate-x-1">
                 <ArrowRightIcon />
@@ -753,16 +714,16 @@ export function HomeScreen({ context }: { readonly context: ScreenContext }) {
             </a>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-white/10 pt-6 text-[14px]">
-            <span className="text-faint">Want to explore first?</span>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-white/10 pt-5 text-[13.5px]">
+            <span className="text-faint">Explore first:</span>
             <a href="/walkthrough" onClick={go("/walkthrough")} className="font-semibold text-white underline underline-offset-4 hover:text-claimant-hi">
-              Interactive walkthrough
+              Walkthrough
             </a>
             <a href="/verification" onClick={go("/verification")} className="font-semibold text-white underline underline-offset-4 hover:text-claimant-hi">
               Formal Verification
             </a>
             <a href="/rules" onClick={go("/rules")} className="font-semibold text-white underline underline-offset-4 hover:text-claimant-hi">
-              Read Platform Rules
+              Platform Rules
             </a>
           </div>
         </div>

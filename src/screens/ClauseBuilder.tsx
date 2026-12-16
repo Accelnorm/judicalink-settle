@@ -72,14 +72,9 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
         <div className="flex max-w-[800px] flex-col gap-3">
           <Eyebrow>Model clause{version !== undefined ? ` · Platform Rules version ${version}` : ""}</Eyebrow>
           <p className="font-display text-[40px] leading-[1.02] tracking-[-0.01em] sm:text-[60px]">Put AI settlement in your contract</p>
-          <p className="text-[17px] leading-relaxed text-ink-2">
-            Tick the options and copy the resulting clause into your contract, so that Judicalink Settle — administered by Judicalink under the
-            Judicalink Platform Rules — is the first step in a dispute. {DRAFT_MARKER} No sign-up is needed to use this builder.
-          </p>
-          <p className="text-[17px] leading-relaxed text-ink-2">
-            Once this clause is in a contract, a dispute filed under it takes the settings ticked here — mode, cost penalty, fee split, model and
-            review — and Judicalink Settle is the first step before arbitration or court on the merits. The defaults marked below are a sensible
-            starting point when the contract says nothing more. This builder is not legal advice, and the wording is DRAFT until a lawyer approves it.
+          <p className="text-[16px] leading-relaxed text-ink-2">
+            Pick your options and copy the clause into your contract to make AI settlement the first step before arbitration or court.{" "}
+            {DRAFT_MARKER} Not legal advice; no sign-up needed.
           </p>
         </div>
         <div className="grid items-start gap-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
@@ -89,11 +84,11 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
               label="Clause for"
               value={clauseVariant}
               onChange={setClauseVariant}
-              help="Which contract is this clause going into? Default on this page: a term sheet or SAFE."
-              meaningsLabel="What each Clause for choice means"
+              help="Contract type (default: term sheet or SAFE)."
+              meaningsLabel="Details"
               explain={{
-                TermSheetSafe: "Use this for a term sheet or a SAFE. The opening words name disputes about that document, including its price, cap, discount and pro-rata terms.",
-                MsaSaasServices: "Use this for an MSA, SaaS or services agreement. The opening words name disputes about this agreement, including any SaaS subscription or services supplied under it.",
+                TermSheetSafe: "Covers disputes over a term sheet or SAFE, including price, cap, discount, and pro-rata terms.",
+                MsaSaasServices: "Covers disputes over an MSA, SaaS subscription, or services agreement.",
               }}
               options={[
                 ["TermSheetSafe", "A term sheet or SAFE"],
@@ -105,11 +100,11 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
               label="Resolution type"
               value={builderMode}
               onChange={setBuilderMode}
-              help="How does a result become binding? Default: Settlement proposal."
-              meaningsLabel="What each resolution type means"
+              help="How the outcome binds (default: settlement proposal)."
+              meaningsLabel="Details"
               explain={{
-                ModeB: "The platform proposes a settlement, and it binds only when every party has signed the same version. Pick this when both sides signing the same proposal is the way you want a settlement to become binding.",
-                ModeD: "A named human arbitrator reviews the AI-drafted award, adopts it as their own reasoned award, and signs it; the award binds as that arbitrator's award. Pick this when you want a named human arbitrator to decide. An arbitrator award also adds a fixed arbitrator fee for the tier of the dispute, on top of the platform fee.",
+                ModeB: "Binds only when every party signs the same proposal.",
+                ModeD: "A named human arbitrator reviews, adopts, and signs the award. Adds a fixed arbitrator fee.",
               }}
               options={[
                 ["ModeB", "Settlement proposal: binding when both parties sign"],
@@ -122,11 +117,11 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
               value={builderCostPenalty ? "on" : "off"}
               onChange={(next) => setBuilderCostPenalty(next === "on")}
               testIds={{ on: "clause-cost-penalty" }}
-              help="What if a side rejects the final proposal and does worse later? Default: off."
-              meaningsLabel="What each Cost penalty choice means"
+              help="Shift costs if a party rejects and does worse later (default: off)."
+              meaningsLabel="Details"
               explain={{
-                off: "The clause has no cost-penalty paragraph, and no rejected final proposal is sealed for a later tribunal under this choice.",
-                on: "If a party rejects the final proposal and does not do better in the later proceeding, that party bears the costs consequences the Platform Rules provide, in the style of an offer of judgment. The rejected proposal is sealed and may be shown to a later tribunal only after the merits are decided. Pick this when the parties want a rejected final proposal preserved, sealed, so costs can follow the result.",
+                off: "No cost-penalty paragraph; rejected proposals are not sealed for a later tribunal.",
+                on: "Offer-of-judgment style: a rejected proposal is sealed and shown to a later tribunal only after merits are decided.",
               }}
               options={[
                 ["off", "Off"],
@@ -138,12 +133,12 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
               label="Who pays the fee"
               value={builderFeeAllocation === "100" || builderFeeAllocation === "0" ? builderFeeAllocation : "50"}
               onChange={setBuilderFeeAllocation}
-              help="Who pays the platform fee? Default: split it 50/50. The fee is fixed at filing and does not depend on the outcome."
-              meaningsLabel="What each fee choice means"
+              help="Fixed upfront fee split (default: 50/50)."
+              meaningsLabel="Details"
               explain={{
-                "50": "The claimant pays half and the respondent pays half of the total fee, and the two shares add up to the total. Pick the split when neither side is to carry the whole fee under the clause.",
-                "100": "The claimant pays all of the total fee and the respondent pays none of it under this allocation. Pick this only when the parties have agreed the claimant carries the whole fee.",
-                "0": "The respondent pays all of the total fee and the claimant pays none of it under this allocation. Pick this only when the parties have agreed the respondent carries the whole fee.",
+                "50": "Claimant and respondent each pay half.",
+                "100": "Claimant pays the full fee.",
+                "0": "Respondent pays the full fee.",
               }}
               options={[
                 ["50", "Split 50/50"],
@@ -156,12 +151,12 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
               label="Model (optional)"
               value={builderModel}
               onChange={setBuilderModel}
-              help="Which AI model runs the work for both sides? Default: no model named — the default model is Claude."
-              meaningsLabel="What each Model choice means"
+              help="AI model for both sides (default: Claude)."
+              meaningsLabel="Details"
               explain={{
-                DefaultModel: "The clause names no model, so the default applies: Claude runs both advocates and the neutral step. Leave it unnamed when the parties have no reason to fix a different provider in the clause itself.",
-                Claude: "The clause names Claude explicitly, with its model version recorded. Claude is also the default provider, and it runs both advocates and the neutral step. Pick a named model when the parties want the clause itself to fix that provider for both sides.",
-                Gemini: "The clause names Gemini, with its model version recorded, and Gemini runs both advocates and the neutral step. Naming Gemini here is the clause route; without a clause, a non-default provider takes both parties choosing it together before the first run. Pick a named model when the parties want the clause itself to fix that provider for both sides.",
+                DefaultModel: "Uses the platform default (Claude) for both advocates and the neutral step.",
+                Claude: "Pins Claude explicitly in the clause for both sides.",
+                Gemini: "Pins Gemini explicitly in the clause for both sides.",
               }}
               options={[
                 ["DefaultModel", "No model named (the default applies)"],
@@ -174,12 +169,12 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
               label="Human review (optional)"
               value={builderReview}
               onChange={setBuilderReview}
-              help="Does a person check the proposal before it goes out? Default: as the Platform Rules require."
-              meaningsLabel="What each Human review choice means"
+              help="Licensed human check before delivery (default: per Platform Rules)."
+              meaningsLabel="Details"
               explain={{
-                ReviewAsRequired: "A licensed human reviews the proposal before delivery where the Platform Rules require it, including from $50,000 and where a proposal is flagged, sampled, or an escalated cross-check needs approval. Every delivered proposal says whether a person reviewed it.",
-                ReviewAlways: "Every proposal is reviewed by a licensed human reviewer before it is delivered or adopted, whatever the amount. Pick this when you want a person to check every proposal.",
-                ReviewOff: "This clause does not require human review, so the amount-based requirement is turned off. The clause can turn review off, and both parties together can too — one party alone cannot — but review may still be required where a proposal is escalated, flagged or sampled.",
+                ReviewAsRequired: "Human review runs when required by Platform Rules (e.g., $50k+, flagged, or escalated).",
+                ReviewAlways: "A licensed human reviews every proposal regardless of amount.",
+                ReviewOff: "Turns off amount-based review; flagged or escalated proposals may still be reviewed.",
               }}
               options={[
                 ["ReviewAsRequired", "As the Platform Rules require"],
@@ -243,8 +238,7 @@ export function ClauseBuilderScreen({ context, onNavigate }: { readonly context:
                   .{" "}
                 </>
               )}
-              {DRAFT_MARKER} A dispute pins the version in force at filing and it never changes for that dispute; every published version stays
-              permanently readable and citable by version or effective date on the{" "}
+              {DRAFT_MARKER} Disputes lock the rules version in force at filing; all versions stay archived on the{" "}
               <a
                 href="/rules"
                 className="underline underline-offset-4"

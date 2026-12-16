@@ -12,15 +12,15 @@ const demoKind: Record<string, string> = {
 const walkthroughSteps = [
   {
     step: "01 · Shared record",
-    text: "Both sides see the exact same contract clauses and evidence — nothing hidden.",
+    text: "Both sides see the exact same contract and evidence.",
   },
   {
     step: "02 · Two AI advocates",
-    text: "Identical advocate setups argue each side in full, with every legal citation verified before display.",
+    text: "Identical AI setups argue each side with checked citations.",
   },
   {
     step: "03 · Neutral proposal",
-    text: "A neutral step calculates a reasoned settlement figure with an inspectable SHA-256 run receipt.",
+    text: "A neutral step drafts a reasoned figure with an exportable receipt.",
   },
 ];
 
@@ -36,9 +36,8 @@ export function DemoCasesScreen({ context }: { readonly context: ScreenContext }
             <p className="font-display text-[36px] leading-[1.08] sm:text-[42px]">
               Both sides argued in full. <span className="italic text-muted">Then a fair settlement.</span>
             </p>
-            <p className="max-w-[700px] text-lede leading-[1.55] text-ink-2">
-              Pick a sample dispute to walk through the full advocate-and-neutral pipeline on recorded model responses.
-              Nothing in a sample run is legal advice or can bind anyone.
+            <p className="max-w-[640px] text-lede leading-[1.5] text-ink-2">
+              Pick a sample dispute to inspect the full advocate-and-neutral run. Sample runs are non-binding and not legal advice.
             </p>
           </div>
 

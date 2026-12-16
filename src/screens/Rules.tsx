@@ -94,14 +94,13 @@ export function RulesScreen({ catalog, selectedVersion, asOf, onNavigate }: Rule
       <div className="flex max-w-[780px] flex-col gap-3">
         <Eyebrow>Governing rules &amp; version archive</Eyebrow>
         <p className="text-base leading-relaxed text-ink-2">
-          A dispute is governed by the Platform Rules version in force on the day it is filed. Published versions never
-          change, and every version remains permanently readable at its own citable URL.
+          Disputes lock the version in force on filing day. Published versions never change.
         </p>
       </div>
 
       <Card className="flex flex-col gap-5 p-6 sm:p-7">
         <div className="grid gap-5 md:grid-cols-2">
-          <Field htmlFor="rules-version-select" label="Select a specific version">
+          <Field htmlFor="rules-version-select" label="Version">
             <select
               id="rules-version-select"
               data-testid="rules-version-select"
@@ -139,7 +138,7 @@ export function RulesScreen({ catalog, selectedVersion, asOf, onNavigate }: Rule
               }
             }}
           >
-            <Field htmlFor="rules-as-of-date" label="Or look up rules in force on a date">
+            <Field htmlFor="rules-as-of-date" label="In force on date">
               <input
                 id="rules-as-of-date"
                 data-testid="rules-as-of-date"
@@ -316,6 +315,31 @@ export function RulesScreen({ catalog, selectedVersion, asOf, onNavigate }: Rule
           </Card>
         </div>
       )}
+      <div className="flex flex-wrap items-center gap-4 border-t border-line pt-4 text-sm text-ink-2">
+        <span>Related governance &amp; transparency:</span>
+        <a
+          href="/ai-transparency"
+          className="font-semibold text-claimant underline underline-offset-4 hover:text-ink"
+          onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onNavigate("/ai-transparency");
+          }}
+        >
+          AI Transparency &amp; Prompt Templates →
+        </a>
+        <a
+          href="/clause"
+          className="font-semibold text-claimant underline underline-offset-4 hover:text-ink"
+          onClick={(event) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onNavigate("/clause");
+          }}
+        >
+          Clause builder →
+        </a>
+      </div>
     </Section>
   );
 }
